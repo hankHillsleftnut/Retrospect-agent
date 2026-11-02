@@ -1,0 +1,240 @@
+/**
+ * BR.goals-bridge: goals appear by themselves. Stated goals from onboarding
+ * and stated_goal facts from entries become goal rows; the existing lifecycle
+ * job dedupes them; a quit closes one. No network: embeddings, the model and
+ * the spend gate are injected fakes.
+ */
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { bridgeGoals, MAX_FACT_GOALS_PER_RUN } from '../src/goals/bridge';
+import { applyGoalLifecycle } from '../src/goals/lifecycle';
+import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
+import { supabaseOnPglite } from './support/supabase-on-pglite';
+import { supabase } from '../src/db/supabase';
+
+const DIM = 3072;
+/** A unit vector along axis k, nudged by j so two goals can be "nearly the same". */
+const vec = (k: number, j = 0): number[] => Array.from({ length: DIM }, (_, d) => (d === k ? 1 : 0) + (d === k + 1 ? j : 0));
+
+let db: PGlite;
+before(async () => {
+  ({ db } = await freshDatabase());
+  const fake = supabaseOnPglite(db);
+  Object.assign(supabase, { from: fake.from, rpc: fake.rpc });
+});
+
+async function one<T extends Record<string, unknown>>(sql: string, params: unknown[]): Promise<T> {
+  return (await db.query<T>(sql, params)).rows[0]!;
+}
+
+async function person() {
+  const user = await insertUser(db);
+  const { id: self } = await one<{ id: string }>(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'self') RETURNING id`, [user]);
+  return { user, self };
+}
+
+/** A fact as the extractor writes it: stated_goal with the person's words in object_value. */
+async function fact(user: string, self: string, predicate: string, raw: string, extra: { status?: string; validTo?: string | null } = {}) {
+  const key = `k-${Math.random().toString(36).slice(2)}`;
+  const { id } = await one<{ id: string }>(
+    `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, status, valid_to)
+     VALUES ($1, $2, $3, $4, 0.8, $5, 'observed', $6, $7) RETURNING id`,
+    [user, self, predicate, JSON.stringify({ raw, normalized: raw.toLowerCase() }), key, extra.status ?? 'active', extra.validTo ?? null],
+  );
+  return id;
+}
+
+async function supersede(user: string, from: string, to: string) {
+  await db.query(`UPDATE assertions SET status = 'superseded', valid_to = now() WHERE id = $1`, [to]);
+  await db.query(`INSERT INTO assertion_relations (user_id, from_assertion_id, to_assertion_id, relation_type) VALUES ($1, $2, $3, 'supersedes')`, [user, from, to]);
+}
+
+async function goals(user: string) {
+  return (await db.query<{ id: string; title: string; origin_key: string | null; status: string; is_active: boolean; status_reason: string | null; merged_into: string | null; created_at: string }>(
+    `SELECT id, title, origin_key, status, is_active, status_reason, merged_into, created_at FROM goals WHERE user_id = $1 ORDER BY created_at, title`, [user],
+  )).rows;
+}
+
+/** Deps with counters; embeddings by title so a test can make two goals near-identical. */
+function deps(opts: { vectors?: Record<string, number[]>; failEmbed?: boolean; allowed?: boolean; goals?: Array<{ title: string; description: string; quote: string }> } = {}) {
+  const calls = { model: 0, embed: 0, spend: 0 };
+  let nextAxis = 100;
+  return {
+    calls,
+    deps: {
+      db: supabase,
+      embed: async (text: string) => {
+        calls.embed += 1;
+        if (opts.failEmbed) throw new Error('embedding service down');
+        return opts.vectors?.[text] ?? vec(nextAxis++);
+      },
+      statedGoalsModel: async () => {
+        calls.model += 1;
+        return { data: { goals: opts.goals ?? [] }, usage: { inputTokens: 100, outputTokens: 50 } };
+      },
+      checkSpend: async () => (opts.allowed === false
+        ? { allowed: false as const, spentUsd: 9, capUsd: 1, scope: 'person' as const, message: 'over' }
+        : { allowed: true as const, spentUsd: 0, capUsd: 1 }),
+      recordSpend: async () => { calls.spend += 1; return 0.001; },
+    },
+  };
+}
+
+test('(a) two active stated_goal facts become two fact: rows; a second run inserts none', async () => {
+  const { user, self } = await person();
+  const a = await fact(user, self, 'stated_goal', 'Run a half marathon in spring');
+  const b = await fact(user, self, 'stated_goal', 'Read one book a month');
+  const d = deps();
+  const first = await bridgeGoals(user, d.deps);
+  assert.equal(first.facts, 2);
+  const rows = await goals(user);
+  assert.deepEqual(rows.map((r) => r.origin_key).sort(), [`fact:${a}`, `fact:${b}`].sort());
+  assert.ok(rows.every((r) => r.status === 'active' && r.is_active === true));
+  assert.deepEqual(rows.map((r) => r.title).sort(), ['Read one book a month', 'Run a half marathon in spring']);
+  const second = await bridgeGoals(user, d.deps);
+  assert.equal(second.facts, 0);
+  assert.equal((await goals(user)).length, 2, 'origin_key is unique per person: no double insert');
+  assert.equal(d.calls.embed, 2, 'embeddings only for what was inserted');
+});
+
+test('(b) a superseded stated_goal does not create a row', async () => {
+  const { user, self } = await person();
+  await fact(user, self, 'stated_goal', 'Learn to sail', { status: 'superseded', validTo: '2026-09-01T00:00:00Z' });
+  await fact(user, self, 'felt', 'tired');
+  const r = await bridgeGoals(user, deps().deps);
+  assert.equal(r.facts, 0);
+  assert.equal((await goals(user)).length, 0);
+});
+
+test('(c) a quit supersession closes the bridged goal; a refinement does not', async () => {
+  const { user, self } = await person();
+  const sail = await fact(user, self, 'stated_goal', 'Learn to sail');
+  const paint = await fact(user, self, 'stated_goal', 'Paint every Sunday');
+  await bridgeGoals(user, deps().deps);
+  assert.equal((await goals(user)).length, 2);
+
+  const quit = await fact(user, self, 'quit_or_stopped', 'stopped sailing lessons');
+  await supersede(user, quit, sail);
+  const refined = await fact(user, self, 'stated_goal', 'Paint every Sunday morning');
+  await supersede(user, refined, paint);
+
+  const r = await bridgeGoals(user, deps().deps);
+  assert.equal(r.quit, 1);
+  const rows = await goals(user);
+  const closed = rows.find((g) => g.origin_key === `fact:${sail}`)!;
+  assert.equal(closed.status, 'quit');
+  assert.equal(closed.is_active, false);
+  assert.equal(closed.status_reason, 'stopped: a later entry says you stopped');
+  assert.ok(!/[0-9a-f]{8}-/.test(closed.status_reason ?? ''), 'plain words, no ids');
+  const kept = rows.find((g) => g.origin_key === `fact:${paint}`)!;
+  assert.equal(kept.status, 'active', 'a refinement closes nothing');
+  assert.ok(rows.some((g) => g.origin_key === `fact:${refined}`), 'the refined goal is bridged as its own row; the lifecycle merges');
+  assert.equal(rows.length, 3, 'nothing deleted');
+  // Running again changes nothing.
+  const again = await bridgeGoals(user, deps().deps);
+  assert.deepEqual([again.facts, again.quit], [0, 0]);
+});
+
+test('(d) onboarding answers -> up to 5 rows once; the model is called once across two runs; over cap, zero times', async () => {
+  const { user } = await person();
+  const answers = 'I want to get fitter this year. I also want to write a novel. And I want to call my parents more often.';
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', $2)`, [user, answers]);
+  const stated = [
+    { title: 'Get fitter', description: 'Fitness this year', quote: 'I want to get fitter this year' },
+    { title: 'Write a novel', description: 'A book', quote: 'I also want to write a novel' },
+    { title: 'Call your parents more', description: 'Family', quote: 'call my parents more often' },
+    { title: 'Invented', description: 'x', quote: 'these words are not in the answers' },
+    { title: 'Also invented', description: 'x', quote: 'nor are these' },
+    { title: 'Sixth', description: 'x', quote: 'I want to get fitter' },
+  ];
+  const d = deps({ goals: stated });
+  const r = await bridgeGoals(user, d.deps);
+  assert.equal(r.onboarding, 4, 'verified quotes only; the two invented goals are dropped');
+  assert.equal(d.calls.model, 1);
+  assert.equal(d.calls.spend, 1, 'the model call is recorded as onboarding_goals spend');
+  const rows = await goals(user);
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((g) => g.origin_key?.startsWith('onboarding:') && g.status === 'active'));
+  assert.ok(rows.every((g) => /^onboarding:[0-9a-f]{40}$/.test(g.origin_key!)), 'the key is a hash, never the words');
+  assert.ok(rows.length <= 5);
+
+  const r2 = await bridgeGoals(user, d.deps);
+  assert.equal(r2.onboarding, 0);
+  assert.equal(d.calls.model, 1, 'the answers are read once, ever');
+
+  // A person over the daily cap: no model call, nothing inserted, tomorrow it retries.
+  const { user: capped } = await person();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', $2)`, [capped, answers]);
+  const over = deps({ goals: stated, allowed: false });
+  const r3 = await bridgeGoals(capped, over.deps);
+  assert.equal(r3.onboarding, 0);
+  assert.equal(over.calls.model, 0);
+  assert.equal((await goals(capped)).length, 0);
+});
+
+test('(e) two people never see each other\'s rows', async () => {
+  const p1 = await person();
+  const p2 = await person();
+  await fact(p1.user, p1.self, 'stated_goal', 'Climb a mountain');
+  await fact(p2.user, p2.self, 'stated_goal', 'Bake bread');
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', 'I want to sleep more')`, [p2.user]);
+  const d1 = deps({ goals: [{ title: 'Sleep more', description: '', quote: 'I want to sleep more' }] });
+  await bridgeGoals(p1.user, d1.deps);
+  assert.equal(d1.calls.model, 0, 'p1 has no onboarding row: no call');
+  await bridgeGoals(p2.user, deps({ goals: [{ title: 'Sleep more', description: '', quote: 'I want to sleep more' }] }).deps);
+  assert.deepEqual((await goals(p1.user)).map((g) => g.title), ['Climb a mountain']);
+  assert.deepEqual((await goals(p2.user)).map((g) => g.title).sort(), ['Bake bread', 'Sleep more']);
+  // A quit by p2 cannot close p1's goal.
+  const quit = await fact(p2.user, p2.self, 'quit_or_stopped', 'stopped');
+  const p1Goal = (await db.query<{ id: string }>(`SELECT id FROM assertions WHERE user_id = $1 AND predicate = 'stated_goal'`, [p1.user])).rows[0]!.id;
+  await db.query(`INSERT INTO assertion_relations (user_id, from_assertion_id, to_assertion_id, relation_type) VALUES ($1, $2, $3, 'supersedes')`, [p2.user, quit, p1Goal]);
+  await bridgeGoals(p2.user, deps().deps);
+  assert.equal((await goals(p1.user))[0]!.status, 'active');
+});
+
+test('(f) a failed embedding inserts nothing; a later run does', async () => {
+  const { user, self } = await person();
+  await fact(user, self, 'stated_goal', 'Swim twice a week');
+  const r = await bridgeGoals(user, deps({ failEmbed: true }).deps);
+  assert.equal(r.facts, 0);
+  assert.equal(r.skipped, 1);
+  assert.equal((await goals(user)).length, 0, 'the origin key is not taken');
+  const r2 = await bridgeGoals(user, deps().deps);
+  assert.equal(r2.facts, 1);
+  assert.equal((await goals(user)).length, 1);
+});
+
+test('(f2) at most 20 fact goals per run; the rest come the next day', async () => {
+  const { user, self } = await person();
+  for (let i = 0; i < MAX_FACT_GOALS_PER_RUN + 3; i++) await fact(user, self, 'stated_goal', `Goal number ${i}`);
+  const r = await bridgeGoals(user, deps().deps);
+  assert.equal(r.facts, MAX_FACT_GOALS_PER_RUN);
+  const r2 = await bridgeGoals(user, deps().deps);
+  assert.equal(r2.facts, 3);
+});
+
+test('(g) after the bridge, applyGoalLifecycle merges two near-identical bridged goals into the earliest', async () => {
+  const { user, self } = await person();
+  const a = await fact(user, self, 'stated_goal', 'Raise a seed round');
+  const b = await fact(user, self, 'stated_goal', 'Raise the seed round');
+  await bridgeGoals(user, deps({ vectors: { 'Raise a seed round': vec(0), 'Raise the seed round': vec(0, 0.01) } }).deps);
+  const summary = await applyGoalLifecycle(user, { db: supabase });
+  assert.equal(summary.merged, 1);
+  const rows = await goals(user);
+  assert.deepEqual(rows.map((g) => g.origin_key).sort(), [`fact:${a}`, `fact:${b}`].sort(), 'both bridged, nothing deleted');
+  // Which one is "earliest" is the lifecycle's call (created_at, then id when two inserts share an instant).
+  const kept = rows.find((g) => g.status === 'active')!;
+  const merged = rows.find((g) => g.status === 'merged')!;
+  assert.ok(kept && merged, 'one stays active, the other is merged');
+  assert.equal(merged.merged_into, kept.id, 'the copy points at the one that stays');
+  assert.equal(merged.is_active, false);
+});
+
+test('a title longer than 120 characters is trimmed; an empty one is skipped', async () => {
+  const { user, self } = await person();
+  await fact(user, self, 'stated_goal', 'x'.repeat(200));
+  await fact(user, self, 'stated_goal', '   ');
+  const r = await bridgeGoals(user, deps().deps);
+  assert.equal(r.facts, 1);
+  assert.equal((await goals(user))[0]!.title.length, 120);
+});

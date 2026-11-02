@@ -17,6 +17,7 @@ import { SENT_TYPES } from '../planner/daily';
 import { refreshRecordBehaviour } from '../brain/record-patterns';
 import { placeUnrecognisedEvents } from '../brain/place-events';
 import { applyGoalLifecycle } from '../goals/lifecycle';
+import { bridgeGoals } from '../goals/bridge';
 
 /**
  * Daily cron job — runs the ingestion pipeline for every active user
@@ -49,11 +50,16 @@ export async function runDailyIngestion(): Promise<void> {
         // Ambient off: only what they sent is read; nothing else runs for them.
         const ids = await pendingSentIds(userId, SENT_TYPES);
         if (ids.length) await runIngest({ userId, rawContentIds: ids, triggeredBy: 'cron', notes: 'ambient off: sent only' });
+        // Goals from their own stated words (BR.goals-bridge); a failure never stops ingestion.
+        await bridgeGoals(userId).catch((err) => console.warn(`[goals-bridge] user=${userId} ${(err as Error).message}`));
         continue;
       }
       const result = await runIngest({ userId, daysBack: 7, triggeredBy: 'cron' });
       await placeUnrecognisedEvents(userId);
       await refreshRecordBehaviour(userId, 14);
+      // Goals from their own stated words (BR.goals-bridge): onboarding answers once, stated_goal facts daily,
+      // a quit closes one. Inserted here so the lifecycle below dedupes them. A failure never stops ingestion.
+      await bridgeGoals(userId).catch((err) => console.warn(`[goals-bridge] user=${userId} ${(err as Error).message}`));
       // Goals merge and expire (goal 7); deterministic, no model cost.
       await applyGoalLifecycle(userId);
       // Anything still without a meaning vector becomes searchable (S1.3).
