@@ -368,6 +368,14 @@ ${onboardingProfile.content.slice(0, 8000)}`;
 // ============================================
 // Main pipeline
 // ============================================
+/** The old writer with too little to say anything from: no episode, no model call, trace completed. */
+function quietResult(trace: Trace): PodcastResult {
+  return {
+    outcome: 'quiet_week', traceId: trace.id, episodeId: null, script: '', audioPath: null, audioUrl: null, summary: '', title: '', description: '',
+    mood: 'reflective', durationSeconds: 0, cost: costLines(trace.snapshot().cost_breakdown),
+  };
+}
+
 export async function runPodcast(options: PodcastOptions): Promise<PodcastResult> {
   // W6.4: the planner + writer + fact check, per person, off by default.
   if (plannerV2For(options.userId)) {
@@ -423,6 +431,9 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
         .eq('id', trace.id);
     }
 
+    // Nothing to work from yet: a quiet week, not a failure (BR.quiet). The trace
+    // completes and the result says so, so the onboarding pipeline records it once
+    // instead of trying again every tick, the way planner v2's quiet_week is handled.
     if (
       ctx.insights.length === 0 &&
       ctx.observations.length === 0 &&
@@ -430,9 +441,8 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
       !ctx.userUnderstandingDocument &&
       !options.outlineV1
     ) {
-      throw new Error(
-        'Not enough data to generate a podcast episode. Add onboarding context, run ingestion, or seed demo data first.'
-      );
+      await trace.complete();
+      return quietResult(trace);
     }
 
     // PASS A — Cook A
