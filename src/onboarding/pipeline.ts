@@ -31,6 +31,12 @@ export const FIRST_EPISODE_TRIES_PER_DAY = 3;
 export const FIRST_EPISODE_TRY = 'first_episode_try';
 /** Marks that end the first episode: a state, not a failure. */
 export const QUIET_OUTCOMES = ['quiet_week', 'nothing_safe_to_say'] as const;
+/**
+ * The note every first-episode podcast run carries in its trace: the fallback
+ * try count matches on it, so a weekly or manual run never uses up a try.
+ * (Planner v2 prefixes its own tag, hence a contains match.)
+ */
+export const FIRST_EPISODE_NOTE = 'first episode (onboarding pipeline)';
 
 export interface OnboardingFacts {
   /** Integration jobs still queued or running. */
@@ -124,9 +130,11 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
     count(db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').eq('status', 'running').gte('started_at', recent)),
     db.from(Tables.SPEND_LEDGER).select('at').eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).in('model', [...QUIET_OUTCOMES]).order('at', { ascending: false }).limit(1).maybeSingle(),
     countOrThrow('first-episode tries', db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).gte('at', dayAgo)),
-    countOrThrow('podcast runs', db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').gte('started_at', dayAgo)),
+    countOrThrow('first-episode runs', db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').like('notes', `%${FIRST_EPISODE_NOTE}%`).gte('started_at', dayAgo)),
   ]);
   if (quietMark.error) throw new Error(`could not read the quiet mark code=${quietMark.error.code ?? 'unknown'}`);
+  // An unknown latest arrival must not pass a stale quiet mark off as current.
+  if (latest.error) throw new Error(`could not read the latest arrival code=${latest.error.code ?? 'unknown'}`);
   const quietAt = (quietMark.data as { at?: string } | null)?.at ?? null;
   const lastArrivalAt = (latest.data as { created_at?: string } | null)?.created_at ?? null;
   return {

@@ -1,6 +1,6 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { advanceOnboarding, loadOnboardingFacts, stageFor, QUIET_MS, type AdvanceDeps } from '../src/onboarding/pipeline';
+import { advanceOnboarding, loadOnboardingFacts, stageFor, QUIET_MS, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../src/onboarding/pipeline';
 import { makeEpisodeStep } from '../src/jobs/onboarding-pipeline';
 import { runPodcast, type PodcastResult } from '../src/pipelines/podcast';
 import { supabase } from '../src/db/supabase';
@@ -157,13 +157,61 @@ test('material that arrives after a quiet mark reopens the first episode, bounde
 test('a mark that keeps failing to write cannot rerun the writer every tick: the trace the run wrote counts too', async () => {
   const userId = await readyForEpisode();
   for (let i = 0; i < 3; i++) {
-    await db.query(`INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by) VALUES ($1, 'podcast', 'completed', 'cron')`, [userId]);
+    // Two legacy first-episode traces and one planner-v2 one (v2 prefixes its own tag).
+    const notes = i === 2 ? `planner v2: ${FIRST_EPISODE_NOTE}` : FIRST_EPISODE_NOTE;
+    await db.query(`INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by, notes) VALUES ($1, 'podcast', 'completed', 'cron', $2)`, [userId, notes]);
   }
   const f = await loadOnboardingFacts(userId, supabase);
   assert.equal(f.firstEpisodeTries24h, 3);
   const { runs, tick } = ticker(async () => quietRun('quiet_week'));
   assert.deepEqual(await tick(userId), { stage: 'making_episode', action: 'tries_used_today' });
   assert.equal(runs.length, 0);
+});
+
+test('weekly and manual podcast runs are not first-episode tries: three of them never use up the day', async () => {
+  const userId = await readyForEpisode();
+  await db.query(`INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by, notes) VALUES ($1, 'podcast', 'completed', 'cron', NULL)`, [userId]);
+  await db.query(`INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by, notes) VALUES ($1, 'podcast', 'failed', 'http', 'POST /podcasts')`, [userId]);
+  await db.query(`INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by, notes) VALUES ($1, 'podcast', 'completed', 'cron', 'planner v2')`, [userId]);
+  const f = await loadOnboardingFacts(userId, supabase);
+  assert.equal(f.firstEpisodeTries24h, 0);
+  const { runs, tick } = ticker(async () => madeRun());
+  assert.deepEqual(await tick(userId), { stage: 'making_episode', action: 'made_episode' });
+  assert.equal(runs.length, 1);
+});
+
+test('a failed latest-arrival read stops the tick instead of passing a quiet mark off as current', async () => {
+  const userId = await readyForEpisode();
+  await db.query(`INSERT INTO spend_ledger (user_id, kind, usd, model) VALUES ($1, 'first_episode_try', 0, 'quiet_week')`, [userId]);
+  // raw_content: the outstanding-rows count still works; the latest-arrival read (order/limit/maybeSingle) fails.
+  const failing = {
+    from: (table: string) => {
+      if (table !== 'raw_content') return supabase.from(table as never);
+      const real = supabase.from(table as never) as unknown as { select: (...a: unknown[]) => Record<string, unknown> };
+      return {
+        select: (...args: unknown[]) => {
+          const q = real.select(...args);
+          q.order = () => ({ limit: () => ({ maybeSingle: async () => ({ data: null, error: { code: '57P01' } }) }) });
+          return q;
+        },
+      };
+    },
+  } as unknown as typeof supabase;
+  await assert.rejects(loadOnboardingFacts(userId, failing), /could not read the latest arrival code=57P01/);
+});
+
+test('the quiet mark carries the run start time: material arriving mid-run reopens the first episode', async () => {
+  const userId = await readyForEpisode();
+  const start = new Date('2026-10-19T22:00:00Z');
+  const step = makeEpisodeStep({ run: async () => quietRun('quiet_week'), now: () => start, db: supabase });
+  await step(userId);
+  const rows = (await db.query<{ at: string }>(`SELECT at FROM spend_ledger WHERE user_id = $1 AND kind = 'first_episode_try'`, [userId])).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(new Date(rows[0]!.at).getTime(), start.getTime(), 'stamped with the start, not when the writer came back');
+  // A row that arrived 30 seconds into the run is newer than the mark: the mark no longer holds.
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, processing_status, created_at) VALUES ($1, 'journal_entry', 'late', 'completed', $2)`, [userId, new Date(start.getTime() + 30_000).toISOString()]);
+  const f = await loadOnboardingFacts(userId, supabase, new Date(start.getTime() + 30 * 60 * 1000));
+  assert.equal(f.firstEpisodeQuiet, false);
 });
 
 test('a failed ledger read stops the tick instead of counting as zero', async () => {
