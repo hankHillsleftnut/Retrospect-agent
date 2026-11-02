@@ -17,7 +17,8 @@
  *
  * No model call, no spend. Every query filters user_id (BEA.2). Retired,
  * superseded and rejected claims never appear: currentTruth filters
- * status = 'active', valid_to IS NULL; patterns status = 'live'.
+ * status = 'active', valid_to IS NULL; patterns status = 'live'; and a live
+ * pattern's sources come only from its live, supporting facts.
  *
  * Evidence excerpts are the person's own words: the route is internal-secret
  * only, and nothing here logs them.
@@ -25,7 +26,7 @@
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
-import { chunks } from '../db/paged';
+import { chunks, selectAll } from '../db/paged';
 import { buildPortrait, PORTRAIT_SLOTS, type PortraitSlot } from './portrait';
 
 export const MAX_SOURCES_PER_ITEM = 5;
@@ -81,36 +82,54 @@ export async function readPortrait(userId: string, db: Db = supabase): Promise<P
   }
 
   // The facts each pattern rests on, so their evidence can be its sources.
+  // Only supporting links: a counter_evidence or weakly_related fact is not a
+  // source for the pattern. selectAll: a pattern can rest on more than 1,000 facts.
   const patternFacts = new Map<string, string[]>();
   for (const ids of chunks([...patternIds])) {
-    const { data, error } = await db.from(Tables.BEHAVIOR_PATTERN_FACTS)
-      .select('pattern_id,assertion_id').eq('user_id', userId).in('pattern_id', ids);
-    if (error) throw new Error(`readPortrait pattern facts: ${error.message}`);
-    for (const r of (data ?? []) as Array<{ pattern_id: string; assertion_id: string }>) {
+    let rows: Array<{ pattern_id: string; assertion_id: string }>;
+    try {
+      rows = await selectAll((from, to) => db.from(Tables.BEHAVIOR_PATTERN_FACTS)
+        .select('pattern_id,assertion_id').eq('user_id', userId).eq('role', 'supports').in('pattern_id', ids)
+        .order('pattern_id').order('assertion_id').range(from, to));
+    } catch (e) {
+      throw new Error(`readPortrait pattern facts: ${(e as Error).message}`);
+    }
+    for (const r of rows) {
       (patternFacts.get(r.pattern_id) ?? patternFacts.set(r.pattern_id, []).get(r.pattern_id)!).push(r.assertion_id);
       factIds.add(r.assertion_id);
     }
   }
 
-  // When each fact was said, for `at`.
+  // When each fact was said, for `at`; and which facts are still live. Nothing
+  // unlinks behavior_pattern_facts when a fact is retired ('not right') or
+  // superseded, so a live pattern may still point at one: its evidence must not
+  // come back as the pattern's sources.
   const factAt = new Map<string, string | null>();
+  const liveFacts = new Set<string>();
   for (const ids of chunks([...factIds])) {
     const { data, error } = await db.from(Tables.ASSERTIONS)
-      .select('id,event_time,observed_at').eq('user_id', userId).in('id', ids);
+      .select('id,event_time,observed_at,status,valid_to').eq('user_id', userId).in('id', ids);
     if (error) throw new Error(`readPortrait facts: ${error.message}`);
-    for (const r of (data ?? []) as Array<{ id: string; event_time: string | null; observed_at: string | null }>) {
+    for (const r of (data ?? []) as Array<{ id: string; event_time: string | null; observed_at: string | null; status: string; valid_to: string | null }>) {
       factAt.set(r.id, r.event_time ?? r.observed_at ?? null);
+      if (r.status === 'active' && r.valid_to === null) liveFacts.add(r.id);
     }
   }
+  for (const [patternId, ids] of patternFacts) patternFacts.set(patternId, ids.filter((id) => liveFacts.has(id)));
 
-  // Evidence per fact, newest first; a pattern can rest on hundreds of facts, so in chunks.
+  // Evidence per fact, newest first; a pattern can rest on hundreds of facts, so
+  // in chunks, and selectAll past PostgREST's 1,000-row cap (src/db/paged.ts).
   const evidenceByFact = new Map<string, EvidenceRow[]>();
   for (const ids of chunks([...factIds])) {
-    const { data, error } = await db.from(Tables.ASSERTION_EVIDENCE)
-      .select('assertion_id,raw_content_id,source_item_id,excerpt,created_at').eq('user_id', userId).in('assertion_id', ids)
-      .order('created_at', { ascending: false });
-    if (error) throw new Error(`readPortrait evidence: ${error.message}`);
-    for (const r of (data ?? []) as EvidenceRow[]) {
+    let rows: EvidenceRow[];
+    try {
+      rows = await selectAll<EvidenceRow>((from, to) => db.from(Tables.ASSERTION_EVIDENCE)
+        .select('assertion_id,raw_content_id,source_item_id,excerpt,created_at').eq('user_id', userId).in('assertion_id', ids)
+        .order('created_at', { ascending: false }).order('id').range(from, to));
+    } catch (e) {
+      throw new Error(`readPortrait evidence: ${(e as Error).message}`);
+    }
+    for (const r of rows) {
       if (!r.raw_content_id && !r.source_item_id) continue;
       (evidenceByFact.get(r.assertion_id) ?? evidenceByFact.set(r.assertion_id, []).get(r.assertion_id)!).push(r);
     }

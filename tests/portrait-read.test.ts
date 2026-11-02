@@ -52,12 +52,13 @@ async function evidence(user: string, assertion: string, rawContentId: string, e
   await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt, created_at) VALUES ($1, $2, $3, 'supports', $4, $5)`, [user, assertion, rawContentId, excerpt, createdAt]);
 }
 
-async function pattern(user: string, label: string, o: { status?: string; lastSeen?: string | null; facts?: string[] } = {}) {
+async function pattern(user: string, label: string, o: { status?: string; lastSeen?: string | null; facts?: string[]; counterFacts?: string[] } = {}) {
   const { id } = await one<{ id: string }>(
     `INSERT INTO behavior_patterns (user_id, slug, label, status, confidence, grouping_key, promoter_version, last_seen_at) VALUES ($1, $2, $3, $4, 0.8, $5, 'v1', $6) RETURNING id`,
     [user, label.toLowerCase().replace(/\s+/g, '_'), label, o.status ?? 'live', `g-${Math.random().toString(36).slice(2)}`, o.lastSeen === undefined ? '2026-03-05T00:00:00Z' : o.lastSeen],
   );
   for (const f of o.facts ?? []) await db.query(`INSERT INTO behavior_pattern_facts (pattern_id, assertion_id, user_id) VALUES ($1, $2, $3)`, [id, f, user]);
+  for (const f of o.counterFacts ?? []) await db.query(`INSERT INTO behavior_pattern_facts (pattern_id, assertion_id, user_id, role) VALUES ($1, $2, $3, 'counter_evidence')`, [id, f, user]);
   return id;
 }
 
@@ -111,7 +112,7 @@ test('(a) facts and a pattern land in the right slots, text is the buildPortrait
   assert.equal(items(r, 'what_changed').length, 0);
 });
 
-test('(b) a superseded fact and a retired pattern do not appear', async () => {
+test('(b) a superseded fact and a retired pattern do not appear; a live pattern cites only its live, supporting facts', async () => {
   const { user, self } = await person();
   await fact(user, self, 'stated_goal', 'learn to sail', { status: 'superseded', validTo: '2026-03-01T00:00:00Z' });
   await fact(user, self, 'stated_goal', 'learn to row');
@@ -121,6 +122,54 @@ test('(b) a superseded fact and a retired pattern do not appear', async () => {
   assert.deepEqual(items(r, 'current_goals').map((i) => i.text), ['learn to row']);
   assert.equal(items(r, 'live_tensions').length, 0);
   assert.ok(r.emptySlots.includes('live_tensions'));
+
+  // A live pattern still linked (behavior_pattern_facts is never unlinked) to a
+  // fact the person rejected, a superseded one, and a counter_evidence one:
+  // only the active, supporting fact's evidence is its sources.
+  const p2 = await person();
+  const eLive = await entry(p2.user, 'I keep starting things on Sunday night');
+  const eRetired = await entry(p2.user, 'the words of the rejected fact');
+  const eSuperseded = await entry(p2.user, 'the words of the superseded fact');
+  const eCounter = await entry(p2.user, 'the words of the counter fact');
+  const live = await fact(p2.user, p2.self, 'felt', 'restless on Sundays');
+  const retired = await fact(p2.user, p2.self, 'felt', 'calm on Sundays', { status: 'retired' });
+  const superseded = await fact(p2.user, p2.self, 'felt', 'bored on Sundays', { status: 'superseded', validTo: '2026-03-01T00:00:00Z' });
+  const counter = await fact(p2.user, p2.self, 'felt', 'finished things on Sunday');
+  await evidence(p2.user, live, eLive, 'starting things on Sunday night', '2026-03-01T00:00:00Z');
+  await evidence(p2.user, retired, eRetired, 'rejected words', '2026-03-03T00:00:00Z');
+  await evidence(p2.user, superseded, eSuperseded, 'superseded words', '2026-03-04T00:00:00Z');
+  await evidence(p2.user, counter, eCounter, 'counter words', '2026-03-05T00:00:00Z');
+  const p = await pattern(p2.user, 'Sunday night starts', { facts: [live, retired, superseded], counterFacts: [counter] });
+  const r2 = await readPortrait(p2.user, supabase);
+  const tension = items(r2, 'live_tensions').find((i) => i.id === p)!;
+  assert.ok(tension, 'the live pattern is still shown');
+  assert.deepEqual(tension.sources.map((s) => s.id), [eLive], 'only the active, supporting fact\'s evidence');
+  const text = JSON.stringify(r2);
+  assert.ok(!text.includes('rejected words') && !text.includes(eRetired), 'a rejected fact\'s evidence is nowhere');
+  assert.ok(!text.includes('superseded words') && !text.includes(eSuperseded), 'a superseded fact\'s evidence is nowhere');
+  // The counter fact is live, so it is its own current_state item; it is just not the pattern's source.
+  assert.ok(items(r2, 'current_state').some((i) => i.id === counter && i.sources[0]?.id === eCounter));
+});
+
+test('(b2) evidence past PostgREST\'s 1,000-row page is still read', async () => {
+  const { user, self } = await person();
+  const busy = await fact(user, self, 'stated_goal', 'write every day');
+  const quiet = await fact(user, self, 'stated_goal', 'swim once a week');
+  const eQuiet = await entry(user, 'swam');
+  // 1,000 newer rows (one per entry) for the busy fact fill the first page; the quiet fact's one older row is on the second.
+  await db.query(
+    `WITH e AS (
+       INSERT INTO raw_content (user_id, content_type, content)
+       SELECT $1, 'journal_entry', 'wrote again ' || g FROM generate_series(1, 1000) g RETURNING id, content)
+     INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt, created_at)
+     SELECT $1, $2, e.id, 'supports', 'wrote again', '2026-03-02T00:00:00Z'::timestamptz + (substring(e.content from '[0-9]+$') || ' seconds')::interval FROM e`,
+    [user, busy],
+  );
+  await evidence(user, quiet, eQuiet, 'swam', '2026-03-01T00:00:00Z');
+  const r = await readPortrait(user, supabase);
+  const goals = items(r, 'current_goals');
+  assert.deepEqual(goals.find((i) => i.id === quiet)!.sources.map((s) => s.id), [eQuiet], 'the older row past the first page');
+  assert.equal(goals.find((i) => i.id === busy)!.sources.length, 5);
 });
 
 test('(c) a fact with no evidence is returned with sources: [], never dropped', async () => {
