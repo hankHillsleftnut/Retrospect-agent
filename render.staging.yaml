@@ -22,7 +22,7 @@ services:
       - { key: ENABLE_DAILY_BRIEF, value: "false" }
       - { key: ENABLE_MATERIAL_ARRIVALS, value: "false" }
       - { key: ENABLE_QUESTION_RESEARCH, value: "false" }
-      - { key: EPISODE_PLANNER, value: v2 }
+      # EPISODE_PLANNER: unset, as in render.yaml, until BR.quiet lands.
       - { key: ENABLE_INTEGRATION_RUNTIME, value: "true" }
       - { key: INTEGRATION_SCHEDULER_POLL_MINUTES, value: "15" }
       - { key: INTEGRATION_SYNC_INTERVAL_MINUTES, value: "360" }

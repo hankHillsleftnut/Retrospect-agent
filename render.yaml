@@ -76,16 +76,16 @@ services:
       # same answers. Set "true" to add it back as a daily net.
       - key: ENABLE_QUESTION_RESEARCH
         value: "false"
-      # Which writer makes the weekly episode: "v2" is the new brain for
-      # everyone (founder's pick, 23 Oct). DEPLOY ORDER: sync this blueprint
-      # only in W1, together with BR.quiet (a quiet or too-thin first episode
-      # is recorded once, at most 3 tries per person per day). BEA.8 (#139,
-      # quiet weeks are a state) is merged; BR.quiet itself is not yet. Until
-      # it is, v2 can loop on a quiet week. Anything other than "v2" means the
-      # legacy Cook A/B/C writer, except for the ids in EPISODE_PLANNER_V2_USERS
-      # (comma-separated), unset in production: v2 is for everyone, not a few.
-      - key: EPISODE_PLANNER
-        value: v2
+      # Which writer makes the weekly episode. The founder's pick (23 Oct) is
+      # EPISODE_PLANNER=v2, the new brain for everyone, but it is NOT set here
+      # yet: main now auto-deploys (BR.autodeploy, #148), so a value here is
+      # live on merge, and v2 is only safe once BR.quiet is deployed (a quiet
+      # or too-thin first episode recorded once, at most 3 tries per person
+      # per day; BEA.8 #139 is related but not it). Until then v2 can loop on
+      # a quiet week, so unset means the legacy Cook A/B/C writer. The BR.quiet
+      # PR adds `EPISODE_PLANNER: v2` here. EPISODE_PLANNER_V2_USERS
+      # (comma-separated ids) stays unset in production: v2 is for everyone,
+      # not a few.
       # Which planner writes the daily brief. Left unset (legacy writer) until
       # v2 is signed off: v2 (src/briefs/run-daily-brief-v2.ts) calls the
       # writer model every day for each person, even when there is nothing
