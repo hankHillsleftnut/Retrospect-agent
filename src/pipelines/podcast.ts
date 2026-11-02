@@ -280,6 +280,11 @@ async function loadContext(userId: string, daysBack: number) {
       .maybeSingle(),
   ]);
 
+  // The thin-data check below reads these four as "nothing there". A failed read must
+  // not pass for an empty one: it would be recorded as a quiet week and never retried (BR.quiet).
+  for (const [name, res] of [['insights', insightsRes], ['observations', observationsRes], ['onboarding profile', onboardingRes], ['understanding', understandingRes]] as const) {
+    if (res.error) throw new Error(`could not read ${name} code=${res.error.code ?? 'unknown'}`);
+  }
   const understanding = (understandingRes.data ?? null) as DbUserUnderstanding | null;
 
   return {

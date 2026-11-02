@@ -1,6 +1,6 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { advanceOnboarding, loadOnboardingFacts, stageFor, type AdvanceDeps } from '../src/onboarding/pipeline';
+import { advanceOnboarding, loadOnboardingFacts, stageFor, QUIET_MS, type AdvanceDeps } from '../src/onboarding/pipeline';
 import { makeEpisodeStep } from '../src/jobs/onboarding-pipeline';
 import { runPodcast, type PodcastResult } from '../src/pipelines/podcast';
 import { supabase } from '../src/db/supabase';
@@ -136,6 +136,44 @@ test('(c2) failed tries older than 24 hours do not count: the person is tried ag
   const { runs, tick } = ticker(async () => madeRun());
   assert.equal((await tick(userId)).action, 'made_episode');
   assert.equal(runs.length, 1);
+});
+
+test('material that arrives after a quiet mark reopens the first episode, bounded by the daily tries', async () => {
+  const userId = await readyForEpisode();
+  const quiet = ticker(async () => quietRun('quiet_week'));
+  await quiet.tick(userId);
+  assert.equal((await quiet.tick(userId)).stage, 'quiet');
+  // A slow import lands after the mark (the reading timeout had moved them on).
+  await db.query(
+    `INSERT INTO raw_content (user_id, content_type, content, processing_status, created_at) VALUES ($1, 'journal_entry', 'late material', 'completed', NOW() + INTERVAL '1 second')`,
+    [userId],
+  );
+  const f = await loadOnboardingFacts(userId, supabase, new Date(Date.now() + QUIET_MS + 2000));
+  assert.equal(f.firstEpisodeQuiet, false);
+  assert.equal(stageFor(f, new Date(Date.now() + QUIET_MS + 2000)), 'making_episode');
+  assert.equal(f.firstEpisodeTries24h, 1, 'the quiet try still counts toward the day');
+});
+
+test('a mark that keeps failing to write cannot rerun the writer every tick: the trace the run wrote counts too', async () => {
+  const userId = await readyForEpisode();
+  for (let i = 0; i < 3; i++) {
+    await db.query(`INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by) VALUES ($1, 'podcast', 'completed', 'cron')`, [userId]);
+  }
+  const f = await loadOnboardingFacts(userId, supabase);
+  assert.equal(f.firstEpisodeTries24h, 3);
+  const { runs, tick } = ticker(async () => quietRun('quiet_week'));
+  assert.deepEqual(await tick(userId), { stage: 'making_episode', action: 'tries_used_today' });
+  assert.equal(runs.length, 0);
+});
+
+test('a failed ledger read stops the tick instead of counting as zero', async () => {
+  const failing = {
+    from: (table: string) => table === 'spend_ledger'
+      ? { select: () => ({ eq: () => ({ eq: () => ({ gte: async () => ({ count: null, error: { code: 'XX000' } }), in: () => ({ order: () => ({ limit: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }) }) }) }) }
+      : supabase.from(table as never),
+  } as unknown as typeof supabase;
+  const userId = await readyForEpisode();
+  await assert.rejects(loadOnboardingFacts(userId, failing), /could not count first-episode tries code=XX000/);
 });
 
 test("(d) another person's marks never stop a person", async () => {

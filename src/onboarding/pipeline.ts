@@ -53,11 +53,18 @@ export interface OnboardingFacts {
   episodeRunning: boolean;
   /**
    * A first-episode try ended quiet (spend_ledger kind 'first_episode_try',
-   * model quiet_week or nothing_safe_to_say): the first episode is over, no
-   * writer runs again for it.
+   * model quiet_week or nothing_safe_to_say) and nothing has arrived since:
+   * the first episode is over, no writer runs again for it. Material that
+   * lands after the mark (a slow import past the reading timeout) reopens it,
+   * bounded by firstEpisodeTries24h.
    */
   firstEpisodeQuiet: boolean;
-  /** First-episode tries (any outcome) in the last 24 hours: at most FIRST_EPISODE_TRIES_PER_DAY run. */
+  /**
+   * First-episode tries in the last 24 hours: at most FIRST_EPISODE_TRIES_PER_DAY
+   * run. The larger of the ledger marks and the podcast traces the runs write
+   * themselves, so a mark that keeps failing to write still cannot rerun the
+   * writer every tick.
+   */
   firstEpisodeTries24h: number;
   /**
    * users.access (backend migration 007). 'approved' or 'waitlisted' means they
@@ -97,9 +104,15 @@ export function stageFor(f: OnboardingFacts, now: Date): OnboardingStage {
 
 export async function loadOnboardingFacts(userId: string, db: typeof supabase = supabase, now = new Date()): Promise<OnboardingFacts> {
   const count = async (q: PromiseLike<{ count: number | null }>) => (await q).count ?? 0;
+  // The gates that stop model spend fail closed: an unknown count stops this tick rather than counting as zero.
+  const countOrThrow = async (what: string, q: PromiseLike<{ count: number | null; error: { code?: string } | null }>) => {
+    const r = await q;
+    if (r.error) throw new Error(`could not count ${what} code=${r.error.code ?? 'unknown'}`);
+    return r.count ?? 0;
+  };
   const recent = new Date(now.getTime() - 15 * 60 * 1000).toISOString();
   const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const [user, access, outstandingJobs, outstandingRows, latest, answers, firstPassRuns, episodesReady, running, quietMarks, tries24h] = await Promise.all([
+  const [user, access, outstandingJobs, outstandingRows, latest, answers, firstPassRuns, episodesReady, running, quietMark, ledgerTries24h, traceTries24h] = await Promise.all([
     db.from(Tables.USERS).select('created_at').eq('id', userId).single(),
     loadAccess(userId, db),
     count(db.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running'])),
@@ -109,20 +122,24 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
     count(db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'first_pass')),
     count(db.from(Tables.PODCAST_EPISODES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'ready')),
     count(db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').eq('status', 'running').gte('started_at', recent)),
-    count(db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).in('model', [...QUIET_OUTCOMES])),
-    count(db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).gte('at', dayAgo)),
+    db.from(Tables.SPEND_LEDGER).select('at').eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).in('model', [...QUIET_OUTCOMES]).order('at', { ascending: false }).limit(1).maybeSingle(),
+    countOrThrow('first-episode tries', db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).gte('at', dayAgo)),
+    countOrThrow('podcast runs', db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').gte('started_at', dayAgo)),
   ]);
+  if (quietMark.error) throw new Error(`could not read the quiet mark code=${quietMark.error.code ?? 'unknown'}`);
+  const quietAt = (quietMark.data as { at?: string } | null)?.at ?? null;
+  const lastArrivalAt = (latest.data as { created_at?: string } | null)?.created_at ?? null;
   return {
     outstandingJobs,
     outstandingRows,
-    lastArrivalAt: (latest.data as { created_at?: string } | null)?.created_at ?? null,
+    lastArrivalAt,
     startedAt: (user.data as { created_at?: string } | null)?.created_at ?? now.toISOString(),
     answers,
     firstPassRuns,
     episodesReady,
     episodeRunning: running > 0,
-    firstEpisodeQuiet: quietMarks > 0,
-    firstEpisodeTries24h: tries24h,
+    firstEpisodeQuiet: quietAt !== null && (lastArrivalAt === null || new Date(lastArrivalAt).getTime() <= new Date(quietAt).getTime()),
+    firstEpisodeTries24h: Math.max(ledgerTries24h, traceTries24h),
     access,
   };
 }
