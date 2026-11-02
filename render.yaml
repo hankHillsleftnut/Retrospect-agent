@@ -19,7 +19,15 @@ services:
     env: node
     region: oregon
     plan: starter
-    autoDeploy: false
+    # Code deploys itself on every merge to main (BR.autodeploy). Neither the
+    # build nor the start command runs a migration: migrations are applied by
+    # hand with `npm run db:migrate -- --apply` (scripts/migrate.ts; see also
+    # src/health/schema-diff.ts for what production has), keys stay in the
+    # dashboard. So a PR that
+    # needs a new migration merges only AFTER that migration is applied to
+    # production, and anything the retrospect-api backend calls stays backward
+    # compatible with the backend that is deployed now.
+    autoDeploy: true
     # --include=dev: NODE_ENV=production makes npm skip devDependencies. The build-time
     # type packages live in dependencies (see package.json), so this is belt and braces:
     # a future dev-only type package can't stop the build. It matches the Render dashboard.
