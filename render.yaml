@@ -19,7 +19,10 @@ services:
     env: node
     region: oregon
     plan: starter
-    autoDeploy: false
+    # Code deploys itself on every merge to main (BR.autodeploy). Safe because
+    # neither the build nor the start command runs a migration: migrations are
+    # applied by hand (src/health/schema-diff.ts), keys stay in the dashboard.
+    autoDeploy: true
     buildCommand: npm install && npm run build
     startCommand: npm start
     envVars:
