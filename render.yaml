@@ -21,7 +21,9 @@ services:
     plan: starter
     # Code deploys itself on every merge to main (BR.autodeploy). Neither the
     # build nor the start command runs a migration: migrations are applied by
-    # hand (src/health/schema-diff.ts), keys stay in the dashboard. So a PR that
+    # hand with `npm run db:migrate -- --apply` (scripts/migrate.ts; see also
+    # src/health/schema-diff.ts for what production has), keys stay in the
+    # dashboard. So a PR that
     # needs a new migration merges only AFTER that migration is applied to
     # production, and anything the retrospect-api backend calls stays backward
     # compatible with the backend that is deployed now.
