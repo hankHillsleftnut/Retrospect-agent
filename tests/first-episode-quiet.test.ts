@@ -202,12 +202,14 @@ test('a failed latest-arrival read stops the tick instead of passing a quiet mar
 
 test('the quiet mark carries the run start time: material arriving mid-run reopens the first episode', async () => {
   const userId = await readyForEpisode();
-  const start = new Date('2026-10-19T22:00:00Z');
+  // After the fixture's content (10 minutes ago), so the mark is current until something newer lands.
+  const start = new Date();
   const step = makeEpisodeStep({ run: async () => quietRun('quiet_week'), now: () => start, db: supabase });
   await step(userId);
   const rows = (await db.query<{ at: string }>(`SELECT at FROM spend_ledger WHERE user_id = $1 AND kind = 'first_episode_try'`, [userId])).rows;
   assert.equal(rows.length, 1);
   assert.equal(new Date(rows[0]!.at).getTime(), start.getTime(), 'stamped with the start, not when the writer came back');
+  assert.equal((await loadOnboardingFacts(userId, supabase, start)).firstEpisodeQuiet, true, 'nothing newer than the mark yet: it holds');
   // A row that arrived 30 seconds into the run is newer than the mark: the mark no longer holds.
   await db.query(`INSERT INTO raw_content (user_id, content_type, content, processing_status, created_at) VALUES ($1, 'journal_entry', 'late', 'completed', $2)`, [userId, new Date(start.getTime() + 30_000).toISOString()]);
   const f = await loadOnboardingFacts(userId, supabase, new Date(start.getTime() + 30 * 60 * 1000));
