@@ -21,7 +21,7 @@ import { Tables } from '../db/tables';
 import { config } from '../config';
 import { chatCompletion } from '../services/openai';
 import { generateEmbedding } from '../services/embeddings';
-import { textToSpeech, estimateDuration, VOICE_PERSONAS } from '../services/elevenlabs';
+import { textToSpeechOrPlain, spokenEpisode, estimateDuration, VOICE_PERSONAS, type EpisodeTts, type EpisodeTimings } from '../services/elevenlabs';
 import { episodeAudioPath, legacyPublicAudioUrl, storeEpisodeAudio } from '../services/audio-storage';
 import { EPISODE_SUMMARY_SYSTEM_PROMPT } from '../prompts/episode-summary';
 import { Trace, costLines } from './trace';
@@ -50,7 +50,8 @@ export interface PodcastV2Deps {
   write: typeof writeEpisode;
   summarise: (title: string, script: string) => Promise<{ text: string; usage: { promptTokens: number; completionTokens: number } }>;
   embed: typeof generateEmbedding;
-  tts: typeof textToSpeech;
+  /** Timed speech (BR.timings); a plain Buffer is still accepted and stores no timings. */
+  tts: EpisodeTts;
 }
 
 export const defaultPodcastV2Deps: PodcastV2Deps = {
@@ -81,7 +82,7 @@ export const defaultPodcastV2Deps: PodcastV2Deps = {
     return { text: r.text, usage: r.usage };
   },
   embed: generateEmbedding,
-  tts: textToSpeech,
+  tts: textToSpeechOrPlain,
 };
 
 /** A run that made no episode: the plan and the guard's numbers, so the caller can say why. */
@@ -145,8 +146,11 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
 
     // The object path is what is kept; the public URL only for app versions before X07 (BEA.7).
     let audioPath: string | null = null;
+    let timings: EpisodeTimings | null = null;
     if (!options.skipTTS && !options.dryRun) {
-      const audio = await deps.tts(script, { persona });
+      const spoken = spokenEpisode(await deps.tts(script, { persona }));
+      const { audio } = spoken;
+      timings = spoken.timings;
       if (audio.length > 0) {
         trace.addCost({ elevenlabs_chars: script.length });
         audioPath = await storeEpisodeAudio(episodeAudioPath(options.userId, trace.id ?? String(Date.now())), audio);
@@ -165,7 +169,7 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
         episode_number: (count ?? 0) + 1, covers_period_start: new Date(now.getTime() - 28 * 864e5).toISOString(), covers_period_end: now.toISOString(),
         outline: { planner: 'v2', style, plan } as unknown as Record<string, unknown>,
         topics_covered: plan.items.map((i) => i.kind), summary, summary_embedding: await deps.embed(summary),
-        metadata: { planner: 'v2', writer_style: style, voice_persona: persona, word_count: script.split(/\s+/).length, guard: episode.stats, withheld: plan.withheld.length },
+        metadata: { planner: 'v2', writer_style: style, voice_persona: persona, word_count: script.split(/\s+/).length, guard: episode.stats, withheld: plan.withheld.length, ...(timings ? { timings } : {}) },
       }).select('id').single();
       if (error) throw new Error(`Insert podcast episode failed: ${error.message}`);
       episodeId = (row as { id: string }).id;

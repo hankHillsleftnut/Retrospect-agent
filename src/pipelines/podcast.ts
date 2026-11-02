@@ -5,7 +5,7 @@ import { config } from '../config';
 import { chatCompletion, jsonChatCompletion } from '../services/openai';
 import { claudeCompletion } from '../services/anthropic';
 import { generateEmbedding } from '../services/embeddings';
-import { textToSpeech, estimateDuration, VOICE_PERSONAS } from '../services/elevenlabs';
+import { textToSpeechOrPlain, spokenEpisode, estimateDuration, VOICE_PERSONAS, type EpisodeTimings } from '../services/elevenlabs';
 import { episodeAudioPath, legacyPublicAudioUrl, storeEpisodeAudio } from '../services/audio-storage';
 import { CURRENT_CONTEXT_OUTLINE_SYSTEM_PROMPT } from '../prompts/current-context-outline';
 import { FINAL_TRANSCRIPT_SYSTEM_PROMPT, PERSONA_PROMPT_STYLES } from '../prompts/final-transcript';
@@ -524,8 +524,11 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     // TTS: the object path is what is kept; the public URL only for app versions before X07 (BEA.7).
     let audioPath: string | null = null;
     let durationSeconds = estimateDuration(script);
+    let timings: EpisodeTimings | null = null;
     if (!options.skipTTS && !options.dryRun) {
-      const audioBuf = await textToSpeech(script, { persona });
+      const spoken = spokenEpisode(await textToSpeechOrPlain(script, { persona }));
+      const audioBuf = spoken.audio;
+      timings = spoken.timings;
       if (audioBuf.length === 0) {
         console.warn('[podcast] TTS returned empty buffer — the episode will have no audio');
       } else {
@@ -570,6 +573,7 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
             voice_persona: persona,
             onboarding_profile_id: ctx.onboardingProfile?.id ?? null,
             tool_call_count: trace.snapshot().agent_tool_calls.length,
+            ...(timings ? { timings } : {}),
           },
         })
         .select()
