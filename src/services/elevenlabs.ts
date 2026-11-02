@@ -266,7 +266,15 @@ export async function textToSpeechTimed(script: string, options: TtsOptions = {}
       lastSeconds = Math.max(lastSeconds, offsetSeconds + s);
       words.push([chunks[k]!.at + at, lastSeconds]);
     }
-    if (k < made.length - 1) offsetSeconds += await measureSeconds(stripFrameMetadata(audio));
+    if (k < made.length - 1) {
+      try {
+        offsetSeconds += await measureSeconds(stripFrameMetadata(audio));
+      } catch (err) {
+        // Paid audio is kept; without a measurable chunk the later starts cannot be placed, so no words.
+        console.warn(`[elevenlabs] timed chunk ${k} unmeasurable, no word starts: ${(err as Error).message}`);
+        return { audio: Buffer.concat(made.map((m) => m.audio)), words: [] };
+      }
+    }
   }
   return { audio: Buffer.concat(made.map((m) => m.audio)), words };
 }
@@ -274,8 +282,8 @@ export async function textToSpeechTimed(script: string, options: TtsOptions = {}
 /**
  * Timed speech when the voice gives timestamps, plain speech otherwise (words
  * empty). The episode is made either way; only the lit lines are lost. The
- * plain re-run happens only when the timed path threw as a whole (unmeasurable
- * audio, both doors down for a chunk); a refused chunk is already spoken plain.
+ * plain re-run happens only when the timed path threw as a whole (both doors
+ * down for a chunk); a refused or unmeasurable chunk keeps its paid audio.
  */
 export async function textToSpeechOrPlain(script: string, options: TtsOptions = {}): Promise<TimedSpeech> {
   try {
