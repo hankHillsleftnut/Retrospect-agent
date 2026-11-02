@@ -56,7 +56,7 @@ async function goals(user: string) {
 }
 
 /** Deps with counters; embeddings by title so a test can make two goals near-identical. */
-function deps(opts: { vectors?: Record<string, number[]>; failEmbed?: boolean; allowed?: boolean; goals?: Array<{ title: string; description: string; quote: string }> } = {}) {
+function deps(opts: { vectors?: Record<string, number[]>; failEmbed?: boolean; failEmbedFor?: string[]; allowed?: boolean; goals?: Array<{ title: string; description: string; quote: string }> } = {}) {
   const calls = { model: 0, embed: 0, spend: 0 };
   let nextAxis = 100;
   return {
@@ -65,7 +65,7 @@ function deps(opts: { vectors?: Record<string, number[]>; failEmbed?: boolean; a
       db: supabase,
       embed: async (text: string) => {
         calls.embed += 1;
-        if (opts.failEmbed) throw new Error('embedding service down');
+        if (opts.failEmbed || opts.failEmbedFor?.includes(text)) throw new Error('embedding service down');
         return opts.vectors?.[text] ?? vec(nextAxis++);
       },
       statedGoalsModel: async () => {
@@ -135,6 +135,63 @@ test('(c) a quit supersession closes the bridged goal; a refinement does not', a
   assert.deepEqual([again.facts, again.quit], [0, 0]);
 });
 
+test('(c2) a quit after a restatement closes the goal: merged by the lifecycle, and unmerged', async () => {
+  // Merged: fact A restated as fact B, both bridged, the lifecycle merges B into A; a quit on B closes A.
+  const m = await person();
+  const vectors = { 'Paint every Sunday': vec(0), 'Paint every Sunday morning': vec(0, 0.01) };
+  const a = await fact(m.user, m.self, 'stated_goal', 'Paint every Sunday');
+  await bridgeGoals(m.user, deps({ vectors }).deps);
+  const b = await fact(m.user, m.self, 'stated_goal', 'Paint every Sunday morning');
+  await supersede(m.user, b, a);
+  await bridgeGoals(m.user, deps({ vectors }).deps);
+  assert.equal((await applyGoalLifecycle(m.user, { db: supabase })).merged, 1);
+  const quit = await fact(m.user, m.self, 'quit_or_stopped', 'stopped painting');
+  await supersede(m.user, quit, b);
+  const r = await bridgeGoals(m.user, deps({ vectors }).deps);
+  assert.equal(r.quit, 1);
+  const rows = await goals(m.user);
+  const kept = rows.find((g) => g.status !== 'merged')!;
+  const merged = rows.find((g) => g.status === 'merged')!;
+  assert.equal(kept.status, 'quit', 'the surviving row is closed by the quit on the merged copy\'s fact');
+  assert.equal(kept.status_reason, 'stopped: a later entry says you stopped');
+  assert.ok(merged, 'the merged copy keeps its status and reason');
+  assert.equal(merged.merged_into, kept.id);
+  assert.deepEqual([(await bridgeGoals(m.user, deps({ vectors }).deps)).quit], [0], 'nothing closes twice');
+
+  // Unmerged: A restated as B, both active rows; a quit on B closes both.
+  const u = await person();
+  const a2 = await fact(u.user, u.self, 'stated_goal', 'Learn to sail');
+  await bridgeGoals(u.user, deps().deps);
+  const b2 = await fact(u.user, u.self, 'stated_goal', 'Learn to sail a dinghy');
+  await supersede(u.user, b2, a2);
+  await bridgeGoals(u.user, deps().deps);
+  assert.ok((await goals(u.user)).every((g) => g.status === 'active'), 'a restatement closes nothing');
+  const quit2 = await fact(u.user, u.self, 'quit_or_stopped', 'gave up sailing');
+  await supersede(u.user, quit2, b2);
+  assert.equal((await bridgeGoals(u.user, deps().deps)).quit, 2);
+  assert.ok((await goals(u.user)).every((g) => g.status === 'quit' && g.is_active === false), 'the original and the restatement both close');
+});
+
+test('(c3) a quit never overwrites a goal that is no longer active', async () => {
+  // Restated and merged (as in c2), then the surviving row expires; the quit on the restatement must leave it expired.
+  const { user, self } = await person();
+  const vectors = { 'Learn to sail': vec(0), 'Learn to sail a dinghy': vec(0, 0.01) };
+  const a = await fact(user, self, 'stated_goal', 'Learn to sail');
+  await bridgeGoals(user, deps({ vectors }).deps);
+  const b = await fact(user, self, 'stated_goal', 'Learn to sail a dinghy');
+  await supersede(user, b, a);
+  await bridgeGoals(user, deps({ vectors }).deps);
+  assert.equal((await applyGoalLifecycle(user, { db: supabase })).merged, 1);
+  await db.query(`UPDATE goals SET status = 'expired', is_active = false, status_reason = 'stated long ago' WHERE user_id = $1 AND status = 'active'`, [user]);
+  const quit = await fact(user, self, 'quit_or_stopped', 'stopped');
+  await supersede(user, quit, b);
+  assert.equal((await bridgeGoals(user, deps({ vectors }).deps)).quit, 0, 'counts rows actually changed');
+  const rows = await goals(user);
+  const kept = rows.find((g) => g.status !== 'merged')!;
+  assert.deepEqual([kept.status, kept.status_reason], ['expired', 'stated long ago']);
+  assert.equal(rows.filter((g) => g.status === 'merged').length, 1);
+});
+
 test('(d) onboarding answers -> up to 5 rows once; the model is called once across two runs; over cap, zero times', async () => {
   const { user } = await person();
   const answers = 'I want to get fitter this year. I also want to write a novel. And I want to call my parents more often.';
@@ -170,6 +227,56 @@ test('(d) onboarding answers -> up to 5 rows once; the model is called once acro
   assert.equal(r3.onboarding, 0);
   assert.equal(over.calls.model, 0);
   assert.equal((await goals(capped)).length, 0);
+});
+
+async function bridgedAt(user: string): Promise<string | null> {
+  const { metadata } = await one<{ metadata: Record<string, unknown> | null }>(`SELECT metadata FROM raw_content WHERE user_id = $1 AND content_type = 'onboarding_profile'`, [user]);
+  const v = metadata?.goals_bridged_at;
+  return typeof v === 'string' ? v : null;
+}
+
+test('(d2) one failed onboarding embedding inserts nothing and stamps nothing; the next run inserts all', async () => {
+  const { user } = await person();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, 'onboarding_profile', $2, $3)`, [user, 'I want to get fitter. I want to write a novel. I want to call my parents.', JSON.stringify({ source: 'app' })]);
+  const stated = [
+    { title: 'Get fitter', description: '', quote: 'I want to get fitter' },
+    { title: 'Write a novel', description: '', quote: 'I want to write a novel' },
+    { title: 'Call your parents', description: '', quote: 'I want to call my parents' },
+  ];
+  const first = deps({ goals: stated, failEmbedFor: ['Write a novel'] });
+  const r = await bridgeGoals(user, first.deps);
+  assert.deepEqual([r.onboarding, r.skipped], [0, 3], 'all or nothing: no goal is lost behind an onboarding: key');
+  assert.equal((await goals(user)).length, 0);
+  assert.equal(await bridgedAt(user), null, 'not stamped: the answers are read again tomorrow');
+  const second = deps({ goals: stated });
+  const r2 = await bridgeGoals(user, second.deps);
+  assert.equal(second.calls.model, 1, 'the model is called again');
+  assert.equal(r2.onboarding, 3);
+  assert.deepEqual((await goals(user)).map((g) => g.title).sort(), ['Call your parents', 'Get fitter', 'Write a novel']);
+  const { metadata } = await one<{ metadata: Record<string, unknown> }>(`SELECT metadata FROM raw_content WHERE user_id = $1`, [user]);
+  assert.equal(metadata.source, 'app', 'the stamp keeps the row\'s other metadata');
+  assert.ok(await bridgedAt(user));
+});
+
+test('(h) zero verified goals still stamps the answers as read: the model is not called again tomorrow', async () => {
+  const { user } = await person();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', 'Nothing in particular, just curious.')`, [user]);
+  const d = deps({ goals: [{ title: 'Invented', description: '', quote: 'not in the answers' }] });
+  const r = await bridgeGoals(user, d.deps);
+  assert.deepEqual([r.onboarding, d.calls.model], [0, 1]);
+  assert.equal((await goals(user)).length, 0);
+  const at = await bridgedAt(user);
+  assert.ok(at, 'metadata.goals_bridged_at is set with zero goals');
+  await bridgeGoals(user, d.deps);
+  await bridgeGoals(user, d.deps);
+  assert.equal(d.calls.model, 1, 'read once, ever');
+  assert.equal(await bridgedAt(user), at, 'the stamp is not rewritten');
+  // Already stamped from elsewhere: never read.
+  const { user: stamped } = await person();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, 'onboarding_profile', 'I want to run', $2)`, [stamped, JSON.stringify({ goals_bridged_at: '2026-10-01T00:00:00Z' })]);
+  const d2 = deps({ goals: [{ title: 'Run', description: '', quote: 'I want to run' }] });
+  await bridgeGoals(stamped, d2.deps);
+  assert.equal(d2.calls.model, 0);
 });
 
 test('(e) two people never see each other\'s rows', async () => {
