@@ -60,4 +60,11 @@ export const Tables = {
   DOMAIN_COVERAGE: 'domain_coverage',
   EVIDENCE_KINDS: 'evidence_kinds',
   QUESTION_RESEARCH_LOG: 'question_research_log',
+  DAILY_BRIEFS: 'daily_briefs',
+  DAILY_SUMMARIES: 'daily_summaries',
+  EVENT_CATEGORIES: 'event_categories',
+  REFERENCE_ITEMS: 'reference_items',
+  CLAIM_EDGES: 'claim_edges',
+  // NEW (153): every model call with no trace of its own, summed by the spend guard (BEA.4).
+  SPEND_LEDGER: 'spend_ledger',
 } as const;

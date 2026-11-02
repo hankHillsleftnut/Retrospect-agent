@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { before, test } from 'node:test';
 import { freshDatabase, insertUser, type MigrationResult, type PGlite } from './support/fresh-database';
@@ -548,4 +549,289 @@ test('127: a fact with no note is re-saved exactly as before', async () => {
   const { rows: [row] } = await db.query<{ metadata: Record<string, unknown> }>(
     `SELECT metadata FROM assertions WHERE id = $1`, [id]);
   assert.deepEqual(row!.metadata, { model: 'b' });
+});
+
+// ── 130: evidence weighs its trust class (W1.4) ──────────────────────────────
+async function mail(user: string, trustClass: string | null, content: string): Promise<string> {
+  return (await db.query<{ id: string }>(
+    `INSERT INTO raw_content (user_id, content_type, content, authorship, trust_class) VALUES ($1, 'gmail', $2, 'other', $3) RETURNING id`,
+    [user, content, trustClass],
+  )).rows[0]!.id;
+}
+const kindsOf = async (answerId: string) =>
+  (await db.query<{ kind_id: string }>(`SELECT kind_id FROM answer_evidence WHERE answer_id = $1`, [answerId])).rows.map((r) => r.kind_id);
+
+test("130: another assistant's mail counts as 'automated', not as mail from a person", async () => {
+  const user = await insertUser(db);
+  const id = await record(answer(user, 1, [{ raw_content_id: await mail(user, 'automated', 'Your morning brief: finish the deck') }]));
+  assert.deepEqual(await kindsOf(id), ['automated']);
+});
+
+test("130: an assistant's mail can never be someone's own words", async () => {
+  const user = await insertUser(db);
+  // Question 6 ("what have they said they want") needs their own words.
+  assert.equal(await refusal(answer(user, 6, [{ raw_content_id: await mail(user, 'automated', 'You want to raise money') }])), CHECK_VIOLATION);
+});
+
+test('130: mail they sent counts as their own words', async () => {
+  const user = await insertUser(db);
+  const id = await record(answer(user, 6, [{ raw_content_id: await mail(user, 'own_words', 'I want to go all in on this') }]));
+  assert.deepEqual(await kindsOf(id), ['sent_mail']);
+});
+
+test('130: an item with no trust class yet behaves exactly as before', async () => {
+  const user = await insertUser(db);
+  const id = await record(answer(user, 1, [{ raw_content_id: await mail(user, null, 'Meeting notes from Priya') }]));
+  assert.deepEqual(await kindsOf(id), ['mail']);
+});
+
+test('130: automated evidence alone weighs far less than a person\'s message', async () => {
+  const user = await insertUser(db);
+  const auto = await record(answer(user, 1, [{ raw_content_id: await mail(user, 'automated', 'Daily brief: product designer') }]));
+  const human = await record(answer(user, 1, [{ raw_content_id: await mail(user, 'third_party', 'Great working with you on the design') }]));
+  assert.ok((await confidenceOf(auto)) < (await confidenceOf(human)));
+});
+
+// ── 131: one lineage graph over every claim (F1.2) ───────────────────────────
+test('131: answer -> pattern -> fact -> source, and why -> pattern/fact, all appear once in claim_edges', async () => {
+  const s = await factSetup();
+  const factId = await writeFact(fact(s, [{ raw_content_id: s.entry, excerpt: 'I skipped standup' }]));
+  const { rows: [pat] } = await db.query<{ id: string }>(
+    `INSERT INTO behavior_patterns (user_id, slug, label, grouping_key, status) VALUES ($1, 'skips-standup', 'Skips standup', 'skipped_or_avoided:standup', 'live') RETURNING id`, [s.user]);
+  await db.query(`INSERT INTO behavior_pattern_facts (pattern_id, assertion_id, user_id) VALUES ($1, $2, $3)`, [pat!.id, factId, s.user]);
+  const { rows: [why] } = await db.query<{ id: string }>(
+    `INSERT INTO behavior_pattern_whys (pattern_id, user_id, mechanism, evidence_assertion_ids) VALUES ($1, $2, 'avoidance', ARRAY[$3::uuid]) RETURNING id`,
+    [pat!.id, s.user, factId]);
+  const answerId = await record(answer(s.user, 13, [{ pattern_id: pat!.id }]));
+
+  const { rows } = await db.query<{ claim_kind: string; claim_id: string; evidence_kind: string; evidence_id: string }>(
+    `SELECT claim_kind, claim_id, evidence_kind, evidence_id FROM claim_edges WHERE user_id = $1 ORDER BY claim_kind, evidence_kind`, [s.user]);
+  assert.deepEqual(rows.map((r) => [r.claim_kind, r.evidence_kind, r.evidence_id]), [
+    ['answer', 'pattern', pat!.id],
+    ['fact', 'raw_content', s.entry],
+    ['pattern', 'fact', factId],
+    ['why', 'fact', factId],
+    ['why', 'pattern', pat!.id],
+  ]);
+  assert.ok(rows.some((r) => r.claim_kind === 'answer' && r.claim_id === answerId));
+  assert.ok(rows.some((r) => r.claim_kind === 'why' && r.claim_id === why!.id));
+});
+
+test('131: the app roles cannot read lineage', async () => {
+  const { rows } = await db.query<{ anon: boolean; authed: boolean }>(
+    `SELECT has_table_privilege('anon', 'claim_edges', 'SELECT') AS anon, has_table_privilege('authenticated', 'claim_edges', 'SELECT') AS authed`);
+  assert.deepEqual(rows[0], { anon: false, authed: false });
+});
+
+// ── 132: material arrived — the event that starts reading (F3.1) ────────────
+const arrivalOf = async (user: string) =>
+  (await db.query<{ arrivals: number; claimed_at: string | null }>(`SELECT arrivals, claimed_at FROM material_arrivals WHERE user_id = $1`, [user])).rows[0];
+const claimAll = async (quiet = '0 seconds', maxWait = '1 hour') =>
+  (await db.query<{ user_id: string; claimed_at: string }>(`SELECT * FROM claim_material_arrivals($1::interval, $2::interval, '15 minutes'::interval, 1000)`, [quiet, maxWait])).rows;
+const finish = async (user: string, claimedAt: unknown, ok: boolean) =>
+  (await db.query<{ r: string }>(`SELECT finish_material_arrival($1, $2, $3) AS r`, [user, claimedAt, ok])).rows[0]!.r;
+
+test('132: a batch upload is one arrival for that person, counting every item', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'calendar', 'a'), ($1, 'calendar', 'b'), ($1, 'calendar', 'c')`, [user]);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'd')`, [user]);
+  assert.deepEqual(await arrivalOf(user), { arrivals: 4, claimed_at: null });
+});
+
+test('132: someone still sending is not claimed until quiet; a long wait is claimed anyway', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'x')`, [user]);
+  assert.ok(!(await claimAll('1 hour', '1 hour')).some((r) => r.user_id === user), 'not quiet yet');
+  await db.query(`UPDATE material_arrivals SET first_pending_at = now() - interval '11 minutes' WHERE user_id = $1`, [user]);
+  assert.ok((await claimAll('1 hour', '10 minutes')).some((r) => r.user_id === user), 'waited too long');
+});
+
+test('132: a claim is taken once; finishing spends it, or keeps it if more arrived meanwhile', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'one')`, [user]);
+  await db.query(`UPDATE material_arrivals SET last_arrival_at = now() - interval '1 minute' WHERE user_id = $1`, [user]);
+  const [c] = (await claimAll()).filter((r) => r.user_id === user);
+  assert.ok(c);
+  assert.ok(!(await claimAll()).some((r) => r.user_id === user), 'not claimed twice');
+  assert.equal(await finish(user, c!.claimed_at, true), 'done');
+  assert.equal(await arrivalOf(user), undefined);
+
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'two')`, [user]);
+  await db.query(`UPDATE material_arrivals SET last_arrival_at = now() - interval '1 minute' WHERE user_id = $1`, [user]);
+  const [c2] = (await claimAll()).filter((r) => r.user_id === user);
+  await db.query(`UPDATE material_arrivals SET last_arrival_at = now() + interval '1 second' WHERE user_id = $1`, [user]);
+  assert.equal(await finish(user, c2!.claimed_at, true), 'more_arrived');
+  assert.equal((await arrivalOf(user))!.claimed_at, null, 'released, still pending');
+});
+
+test('132: a failed run releases the claim so it is tried again', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'x')`, [user]);
+  await db.query(`UPDATE material_arrivals SET last_arrival_at = now() - interval '1 minute' WHERE user_id = $1`, [user]);
+  const [c] = (await claimAll()).filter((r) => r.user_id === user);
+  assert.equal(await finish(user, c!.claimed_at, false), 'released');
+  assert.ok((await claimAll()).some((r) => r.user_id === user));
+});
+
+test('132: if the arrival record cannot be written, the upload still lands', async () => {
+  const user = await insertUser(db);
+  await db.query(`ALTER TABLE material_arrivals RENAME TO material_arrivals_away`);
+  try {
+    await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'kept')`, [user]);
+    assert.equal(await countWhere(`SELECT count(*) AS n FROM raw_content WHERE user_id = $1`, [user]), 1);
+  } finally {
+    await db.query(`ALTER TABLE material_arrivals_away RENAME TO material_arrivals`);
+  }
+});
+
+test('132: the app roles cannot see or touch the arrival queue', async () => {
+  const { rows } = await db.query<{ anon: boolean; authed: boolean }>(
+    `SELECT has_table_privilege('anon', 'material_arrivals', 'SELECT') AS anon, has_table_privilege('authenticated', 'material_arrivals', 'SELECT') AS authed`);
+  assert.deepEqual(rows[0], { anon: false, authed: false });
+});
+
+// ── 134: daily summaries (W3.1) ──────────────────────────────────────────────
+test('134: one summary per person, day and domain; the app roles cannot read it', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO daily_summaries (user_id, day, domain, metrics, items) VALUES ($1, '2026-10-14', 'calendar', '{"events":3}', 3)`, [user]);
+  assert.equal(await failureCode(`INSERT INTO daily_summaries (user_id, day, domain) VALUES ($1, '2026-10-14', 'calendar')`, [user]), UNIQUE_VIOLATION);
+  assert.equal(await failureCode(`INSERT INTO daily_summaries (user_id, day, domain) VALUES ($1, '2026-10-14', 'vibes')`, [user]), CHECK_VIOLATION);
+  const { rows } = await db.query<{ anon: boolean; authed: boolean }>(
+    `SELECT has_table_privilege('anon', 'daily_summaries', 'SELECT') AS anon, has_table_privilege('authenticated', 'daily_summaries', 'SELECT') AS authed`);
+  assert.deepEqual(rows[0], { anon: false, authed: false });
+});
+
+// ── 135: pattern trajectory (W3.3b) ──────────────────────────────────────────
+test('135: a pattern can only carry a known trajectory', async () => {
+  const user = await insertUser(db);
+  const { rows: [p] } = await db.query<{ id: string }>(
+    `INSERT INTO behavior_patterns (user_id, slug, label, grouping_key, status, trajectory) VALUES ($1, 'x', 'x', 'k:x', 'live', 'holding') RETURNING id`, [user]);
+  assert.ok(p);
+  assert.equal(await failureCode(`UPDATE behavior_patterns SET trajectory = 'vibes' WHERE id = $1`, [p!.id]), CHECK_VIOLATION);
+});
+
+// ── 136: event categories (W3.5b) ────────────────────────────────────────────
+test('136: one decision per title; only known categories; app roles shut out', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO event_categories (user_id, title_key, category, decided_by) VALUES ($1, 'atelier', 'learning', 'model')`, [user]);
+  assert.equal(await failureCode(`INSERT INTO event_categories (user_id, title_key, category, decided_by) VALUES ($1, 'atelier', 'social', 'model')`, [user]), UNIQUE_VIOLATION);
+  assert.equal(await failureCode(`INSERT INTO event_categories (user_id, title_key, category, decided_by) VALUES ($1, 'x', 'vibes', 'model')`, [user]), CHECK_VIOLATION);
+  const { rows } = await db.query<{ anon: boolean }>(`SELECT has_table_privilege('anon', 'event_categories', 'SELECT') AS anon`);
+  assert.equal(rows[0]!.anon, false);
+});
+
+// ── 137: existing evidence takes its trust-based kind (W1.5) ─────────────────
+test('137: evidence recorded before 130 is reclassified by trust; untouched rows keep their kind', async () => {
+  const user = await insertUser(db);
+  const mail = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, authorship, trust_class) VALUES ($1, 'gmail', 'Your brief', 'other', 'automated') RETURNING id`, [user])).rows[0]!.id;
+  const journal = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'I want to build') RETURNING id`, [user])).rows[0]!.id;
+  const a = await record(answer(user, 6, [{ raw_content_id: mail }, { raw_content_id: journal }]));
+  // As if recorded before 130: the mail counted as ordinary mail.
+  await db.query(`UPDATE answer_evidence SET kind_id = 'mail' WHERE answer_id = $1 AND raw_content_id = $2`, [a, mail]);
+  const before = await countWhere(`SELECT count(*) AS n FROM answer_evidence WHERE answer_id = $1 AND kind_id = 'mail'`, [a]);
+  const sql = readFileSync('supabase/migrations/137_reclassify_answer_evidence.sql', 'utf8');
+  await db.exec(sql);
+  const { rows } = await db.query<{ raw_content_id: string; kind_id: string }>(`SELECT raw_content_id, kind_id FROM answer_evidence WHERE answer_id = $1 ORDER BY kind_id`, [a]);
+  assert.equal(before, 1);
+  assert.equal(rows.find((r) => r.raw_content_id === mail)!.kind_id, 'automated');
+  assert.equal(rows.find((r) => r.raw_content_id === journal)!.kind_id, 'journal', 'an item without a trust class keeps its kind');
+});
+
+// ── 138: evidence is retired, never deleted (F1.4b) ──────────────────────────
+test('138: a re-derivation retires what it no longer cites; current support ignores it; citing it again revives it', async () => {
+  const p = await person();
+  const e1 = await p.item('journal_entry', 'I want to build something');
+  const e2 = await p.item('journal_entry', 'Still thinking about starting a company');
+  const key = `d-${Math.random()}`;
+  const a = await record(answer(p.user, 6, [{ raw_content_id: e1 }, { raw_content_id: e2 }], { derivation_key: key }));
+  const both = (await confidenceOf(a));
+  await record(answer(p.user, 6, [{ raw_content_id: e1 }], { derivation_key: key }));
+  const rows = (await db.query<{ raw_content_id: string; retired: boolean }>(`SELECT raw_content_id, retired_at IS NOT NULL AS retired FROM answer_evidence WHERE answer_id = $1`, [a])).rows;
+  assert.equal(rows.length, 2, 'nothing deleted');
+  assert.equal(rows.find((r) => r.raw_content_id === e2)!.retired, true);
+  assert.ok((await confidenceOf(a)) < both, 'confidence counts only current support');
+  assert.equal(await countWhere(`SELECT count(*) AS n FROM claim_edges WHERE claim_id = $1`, [a]), 1, 'lineage shows current support only');
+  await record(answer(p.user, 6, [{ raw_content_id: e1 }, { raw_content_id: e2 }], { derivation_key: key }));
+  assert.equal(await countWhere(`SELECT count(*) AS n FROM answer_evidence WHERE answer_id = $1 AND retired_at IS NULL`, [a]), 2, 'cited again: counts again');
+  assert.equal((await confidenceOf(a)).toFixed(3), both.toFixed(3));
+});
+
+// ── 139: goal lifecycle ──────────────────────────────────────────────────────
+test('139: goals carry a status from a fixed set; existing inactive goals read as expired', async () => {
+  const user = await insertUser(db);
+  const { rows: [g] } = await db.query<{ status: string }>(`INSERT INTO goals (user_id, title) VALUES ($1, 'x') RETURNING status`, [user]);
+  assert.equal(g!.status, 'active');
+  assert.equal(await failureCode(`INSERT INTO goals (user_id, title, status) VALUES ($1, 'y', 'vibes')`, [user]), CHECK_VIOLATION);
+});
+
+// ── 140: citing retired evidence again moves the answer (review finding 10) ──
+test('140: re-citing retired evidence updates last_moved_at', async () => {
+  const p = await person();
+  const e1 = await p.item('journal_entry', 'I want to build a company');
+  const e2 = await p.item('journal_entry', 'Still want to build');
+  const key = `d-${Math.random()}`;
+  const a = await record(answer(p.user, 6, [{ raw_content_id: e1 }, { raw_content_id: e2 }], { derivation_key: key }));
+  await record(answer(p.user, 6, [{ raw_content_id: e1 }], { derivation_key: key }));
+  await db.query(`UPDATE question_answers SET last_moved_at = '2000-01-01' WHERE id = $1`, [a]);
+  await record(answer(p.user, 6, [{ raw_content_id: e1 }, { raw_content_id: e2 }], { derivation_key: key }));
+  const { rows } = await db.query<{ moved: boolean }>(`SELECT last_moved_at > '2000-01-02' AS moved FROM question_answers WHERE id = $1`, [a]);
+  assert.equal(rows[0]!.moved, true);
+});
+
+// ── 142: reference items (R1.1) ──────────────────────────────────────────────
+test('142: a link is stored once per message; app roles are shut out', async () => {
+  const user = await insertUser(db);
+  const rc = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'text_entry', 'x') RETURNING id`, [user])).rows[0]!.id;
+  await db.query(`INSERT INTO reference_items (user_id, raw_content_id, url) VALUES ($1, $2, 'https://a.com')`, [user, rc]);
+  assert.equal(await failureCode(`INSERT INTO reference_items (user_id, raw_content_id, url) VALUES ($1, $2, 'https://a.com')`, [user, rc]), UNIQUE_VIOLATION);
+  const { rows } = await db.query<{ anon: boolean }>(`SELECT has_table_privilege('anon', 'reference_items', 'SELECT') AS anon`);
+  assert.equal(rows[0]!.anon, false);
+});
+
+// ── 144–145: hybrid search (S1.1) ───────────────────────────────────────────
+test('144: search finds a person\'s items, facts and saved links by keyword, and never another person\'s', async () => {
+  const s = await factSetup();
+  const other = await insertUser(db);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'Talked to Priya about the seed round'), ($2, 'journal_entry', 'My own seed round notes')`, [s.user, other]);
+  await writeFact(fact(s, [{ raw_content_id: s.entry, excerpt: 'I skipped standup' }]));
+  const rc = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'text_entry', 'x') RETURNING id`, [s.user])).rows[0]!.id;
+  await db.query(`INSERT INTO reference_items (user_id, raw_content_id, url, title, intent) VALUES ($1, $2, 'https://a.com', 'Pricing handmade furniture', 'for the side business')`, [s.user, rc]);
+  const find = async (q: string) => (await db.query<{ kind: string; snippet: string }>(`SELECT kind, snippet FROM search_person($1, $2)`, [s.user, q])).rows;
+  assert.ok((await find('seed round')).some((r) => r.kind === 'item' && r.snippet.includes('Priya')));
+  assert.ok(!(await find('seed round')).some((r) => r.snippet.includes('My own')), 'another person\'s notes never appear');
+  assert.deepEqual([...new Set((await find('standup')).map((r) => r.kind))].sort(), ['fact', 'item'], 'the entry and the fact drawn from it');
+  assert.equal((await find('furniture'))[0]!.kind, 'saved');
+  assert.deepEqual(await find('zebra'), []);
+});
+
+test('145: facts and answers are not crowded out by many matching items', async () => {
+  const s = await factSetup();
+  for (let i = 0; i < 15; i++) await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', $2)`, [s.user, `standup again ${i}`]);
+  await writeFact(fact(s, [{ raw_content_id: s.entry, excerpt: 'I skipped standup' }]));
+  const { rows } = await db.query<{ kind: string }>(`SELECT kind FROM search_person($1, 'standup', NULL, 12)`, [s.user]);
+  assert.ok(rows.some((r) => r.kind === 'fact'), JSON.stringify(rows));
+  assert.ok(rows.filter((r) => r.kind === 'item').length <= 10);
+});
+
+test('146: keyword search matches any word, so a rewritten query still finds what was written', async () => {
+  const s = await factSetup();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'Signed up for the Oakland half marathon in November')`, [s.user]);
+  const { rows } = await db.query<{ snippet: string }>(`SELECT snippet FROM search_person($1, 'marathon registration race')`, [s.user]);
+  assert.ok(rows.some((r) => r.snippet.includes('half marathon')));
+});
+
+test('147: a saved link is found by meaning when no word is shared', async () => {
+  const s = await factSetup();
+  const v = (hot: number) => `[${Array.from({ length: 3072 }, (_, i) => (i === hot ? 1 : 0)).join(',')}]`;
+  const { rows: [raw] } = await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, trust_class) VALUES ($1, 'shared_link', 'https://x.test/cold', 'reference') RETURNING id`, [s.user]);
+  await db.query(`INSERT INTO reference_items (user_id, raw_content_id, url, title, status, embedding) VALUES ($1, $2, 'https://x.test/cold', 'Cold exposure protocol', 'enriched', $3)`, [s.user, raw!.id, v(7)]);
+  const { rows } = await db.query<{ kind: string; snippet: string }>(`SELECT kind, snippet FROM search_person($1, 'ice bath routine', $2::vector)`, [s.user, v(7)]);
+  assert.ok(rows.some((r) => r.kind === 'saved' && r.snippet.includes('Cold exposure')));
+});
+
+test('147: a "contradicted" marker copy of a fact is never a search result', async () => {
+  const s = await factSetup();
+  await db.query(`INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, assertion_kind, status, origin_key, confidence) VALUES ($1, $2, 'values', '{"normalized":"hustle culture"}', 'contradicted', 'active', 'user_feedback:x', 1)`, [s.user, s.self]);
+  const { rows } = await db.query<{ kind: string }>(`SELECT kind FROM search_person($1, 'hustle culture')`, [s.user]);
+  assert.equal(rows.filter((r) => r.kind === 'fact').length, 0);
 });

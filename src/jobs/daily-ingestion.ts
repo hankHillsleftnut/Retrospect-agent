@@ -1,6 +1,22 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { runIngest } from '../pipelines/ingest';
+import { embedMissing } from '../pipelines/batch-outputs';
+import { runLint, persistFindings } from '../brain/lint';
+import { refreshAppetite } from '../appetite/appetite';
+import { seedAppetite } from '../appetite/seed';
+import { applyWritingToContacts } from '../people/run-resolution';
+import { refreshLearning } from '../learning/reception';
+import { expireHypotheses, readHypothesisDial } from '../hypotheses/offer';
+import { isAmbientOn, pendingSentIds } from '../ambient/switch';
+import { captureReferences } from '../reference/capture';
+import { enrichPending } from '../reference/enrich';
+import { relatePending } from '../reference/relevance';
+import { embedSaved } from '../reference/embed';
+import { SENT_TYPES } from '../planner/daily';
+import { refreshRecordBehaviour } from '../brain/record-patterns';
+import { placeUnrecognisedEvents } from '../brain/place-events';
+import { applyGoalLifecycle } from '../goals/lifecycle';
 
 /**
  * Daily cron job — runs the ingestion pipeline for every active user
@@ -25,7 +41,36 @@ export async function runDailyIngestion(): Promise<void> {
 
   for (const userId of userIds) {
     try {
+      await captureReferences(userId);
+      await enrichPending(userId);
+      await relatePending(userId);
+      await embedSaved(userId).catch((err) => console.warn(`[embed-saved] user=${userId} ${(err as Error).message}`));
+      if (!(await isAmbientOn(userId))) {
+        // Ambient off: only what they sent is read; nothing else runs for them.
+        const ids = await pendingSentIds(userId, SENT_TYPES);
+        if (ids.length) await runIngest({ userId, rawContentIds: ids, triggeredBy: 'cron', notes: 'ambient off: sent only' });
+        continue;
+      }
       const result = await runIngest({ userId, daysBack: 7, triggeredBy: 'cron' });
+      await placeUnrecognisedEvents(userId);
+      await refreshRecordBehaviour(userId, 14);
+      // Goals merge and expire (goal 7); deterministic, no model cost.
+      await applyGoalLifecycle(userId);
+      // Anything still without a meaning vector becomes searchable (S1.3).
+      await embedMissing(userId);
+      // Lint on a schedule (goal 5): finds rot and records it; never repairs. A failure here never stops ingestion.
+      // Appetite re-read from yesterday's behaviour (goal 22); the person's own setting is never touched.
+      // Goal 19: its scorecard on its own questions; never a claim about the person.
+      await refreshLearning(userId).catch((err) => console.warn(`[learning] user=${userId} ${(err as Error).message}`));
+      // W2 (founder, 20 Oct: go ahead): people you write about are matched to your contacts, strictly.
+      // Decisive links apply; anything ambiguous is held for you; nothing is guessed.
+      await applyWritingToContacts(userId).then((r) => console.log(`[people] user=${userId} linked=${r.linked} held=${r.held}`)).catch((err) => console.warn(`[people] user=${userId} ${(err as Error).message}`));
+      // Goal 21: unconfirmed hypotheses past the dial's window are retired, never quietly kept.
+      await readHypothesisDial().then((dial) => expireHypotheses(userId, dial)).catch((err) => console.warn(`[hypotheses] user=${userId} ${(err as Error).message}`));
+      // Goal 22: a first guess from their own words, once there are enough of them.
+      await seedAppetite(userId).catch((err) => console.warn(`[appetite-seed] user=${userId} ${(err as Error).message}`));
+      await refreshAppetite(userId).catch((err) => console.warn(`[appetite] user=${userId} ${(err as Error).message}`));
+      await runLint({ userId }).then(persistFindings).catch((err) => console.warn(`[lint] user=${userId} ${(err as Error).message}`));
       console.log(
         `[daily-ingestion] user=${userId} obs=${result.observations_created} ins=${result.insights_created} cand=${result.goal_candidates_created}`
       );

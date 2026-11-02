@@ -22,11 +22,16 @@ const ident = (name: string) => {
   return `"${name}"`;
 };
 
+/** Production's limits, so code that only works below them fails here too (findings 40, F-L1). */
+export const MAX_ROWS = 1000;
+export const MAX_IN_LIST = 300;
+
 class Query implements PromiseLike<Result> {
   private where: string[] = [];
   private params: unknown[] = [];
   private orderBy: string[] = [];
   private limitN: number | null = null;
+  private offsetN = 0;
   private columns = '*';
   private countMode: { head: boolean } | null = null;
   private mode: 'select' | 'update' | 'insert' | 'upsert' | 'delete' = 'select';
@@ -57,6 +62,7 @@ class Query implements PromiseLike<Result> {
   lt(c: string, v: unknown) { this.where.push(`${ident(c)} < ${this.bind(v)}`); return this; }
   lte(c: string, v: unknown) { this.where.push(`${ident(c)} <= ${this.bind(v)}`); return this; }
   like(c: string, v: string) { this.where.push(`${ident(c)} LIKE ${this.bind(v)}`); return this; }
+  ilike(c: string, v: string) { this.where.push(`${ident(c)} ILIKE ${this.bind(v)}`); return this; }
   is(c: string, v: null | boolean) {
     this.where.push(`${ident(c)} IS ${v === null ? 'NULL' : v ? 'TRUE' : 'FALSE'}`);
     return this;
@@ -68,6 +74,8 @@ class Query implements PromiseLike<Result> {
   }
   in(c: string, values: unknown[]) {
     if (values.length === 0) { this.where.push('FALSE'); return this; }
+    // Like production: filters travel in the URL, and a long id list fails (a 400-id lookup did, finding 40).
+    if (values.length > MAX_IN_LIST) this.tooLong = values.length;
     this.where.push(`${ident(c)} IN (${values.map((v) => this.bind(v)).join(', ')})`);
     return this;
   }
@@ -86,6 +94,8 @@ class Query implements PromiseLike<Result> {
     return this;
   }
   limit(n: number) { this.limitN = n; return this; }
+  /** PostgREST's inclusive range: rows from..to. */
+  range(from: number, to: number) { this.offsetN = from; this.limitN = to - from + 1; return this; }
   single() { this.cardinality = 'single'; return this; }
   maybeSingle() { this.cardinality = 'maybeSingle'; return this; }
 
@@ -105,19 +115,25 @@ class Query implements PromiseLike<Result> {
     const type = (await this.types(this.table)).get(column);
     if (!type) throw new Error(`supabase-on-pglite: ${this.table} has no column "${column}"`);
     const isJson = type === 'json' || type === 'jsonb';
-    return this.bind(isJson && v !== null && v !== undefined ? JSON.stringify(v) : v);
+    // pgvector (a user-defined type) takes "[1,2,3]", as PostgREST sends it.
+    const isVector = type === 'USER-DEFINED' && Array.isArray(v);
+    return this.bind((isJson || isVector) && v !== null && v !== undefined ? JSON.stringify(v) : v);
   }
 
   private whereSql() { return this.where.length ? ` WHERE ${this.where.join(' AND ')}` : ''; }
 
+  private tooLong = 0;
+
   private async sql(): Promise<string> {
+    if (this.tooLong) throw Object.assign(new Error(`URI too long: in() with ${this.tooLong} values (production rejects lists this long)`), { code: '414' });
     const t = ident(this.table);
     const ret = this.returning || this.mode === 'select' ? ` RETURNING ${this.columns}` : '';
     switch (this.mode) {
       case 'select': {
         if (this.countMode) return `SELECT count(*)::int AS count FROM ${t}${this.whereSql()}`;
         const order = this.orderBy.length ? ` ORDER BY ${this.orderBy.join(', ')}` : '';
-        const limit = this.limitN !== null ? ` LIMIT ${Number(this.limitN)}` : '';
+        // Like production: PostgREST returns at most MAX_ROWS rows, silently.
+        const limit = ` LIMIT ${Math.min(this.limitN ?? MAX_ROWS, MAX_ROWS)}` + (this.offsetN ? ` OFFSET ${Number(this.offsetN)}` : '');
         return `SELECT ${this.columns} FROM ${t}${this.whereSql()}${order}${limit}`;
       }
       case 'update': {
@@ -182,7 +198,9 @@ class Query implements PromiseLike<Result> {
       return { data: this.countMode.head ? null : [], error: null, count };
     }
     if (this.mode !== 'select' && !this.returning) return { data: null, error: null };
-    const rows = res.rows;
+    // PostgREST sends timestamps as ISO strings; PGlite hands back Dates.
+    const rows = res.rows.map((r) => Object.fromEntries(
+      Object.entries(r).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))) as Row[];
     if (this.cardinality === 'single') {
       return rows.length === 1
         ? { data: rows[0], error: null }
@@ -224,6 +242,12 @@ export function supabaseOnPglite(db: PGlite) {
         return v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
       });
       try {
+        // PostgREST returns a list for set-returning functions, a value otherwise.
+        const { rows: [proc] } = await db.query<{ set: boolean }>(`SELECT bool_or(proretset) AS set FROM pg_proc WHERE proname = $1`, [fn]);
+        if (proc?.set) {
+          const { rows } = await db.query<Row>(`SELECT * FROM ${call}`, values);
+          return { data: rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), error: null };
+        }
         const { rows } = await db.query<Row>(`SELECT ${call} AS result`, values);
         return { data: rows[0]?.result ?? null, error: null };
       } catch (e) {

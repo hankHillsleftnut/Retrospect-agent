@@ -3,18 +3,30 @@ import './services/telemetry';
 import cors from 'cors';
 import path from 'path';
 import cron from 'node-cron';
+import { runMaterialArrivals } from './jobs/material-arrivals';
+import { runOnboardingPipeline } from './jobs/onboarding-pipeline';
+import { runDailyBriefs } from './jobs/daily-brief';
+import { briefsRouter } from './routes/briefs';
+import { searchRouter } from './routes/search';
+import { settingsRouter } from './routes/settings';
 import { config } from './config';
-import { requireInternalSecret } from './middleware/internal-auth';
+import { requireInternalSecret, requireInternalSecretOrLocalDev } from './middleware/internal-auth';
 import { healthRouter } from './routes/health';
 import { ingestRouter } from './routes/ingest';
 import { cook0Router } from './routes/cook0';
 import { podcastsRouter } from './routes/podcasts';
 import { preferencesRouter } from './routes/preferences';
+import { peopleRouter } from './routes/people';
+import { correctionsRouter } from './routes/corrections';
+import { actionsRouter } from './routes/actions';
+import { hypothesesRouter } from './routes/hypotheses';
+import { conversationRouter } from './routes/conversation';
 import { feedbackRouter } from './routes/feedback';
 import { onboardingRouter } from './routes/onboarding';
 import { notificationsRouter } from './routes/notifications';
 import { runsRouter } from './routes/runs';
 import { integrationsRouter } from './routes/integrations';
+import { usersRouter } from './routes/users';
 import { runDailyIngestion } from './jobs/daily-ingestion';
 import { runWeeklyPodcasts } from './jobs/weekly-podcast';
 import { startIntegrationSchedulerLoop } from './jobs/integration-scheduler';
@@ -28,11 +40,10 @@ app.use(express.json({ limit: '10mb' }));
 const publicDir = path.join(__dirname, 'public');
 app.use('/public', express.static(publicDir));
 
-// Open routes (no auth): health checks + the developer-only /runs dashboard.
-// /runs is not exposed publicly because the service is deployed as a Render
-// private service (see render.yaml). In local dev it's reachable at localhost.
+// Open route: health checks. The developer /runs dashboard needs the internal
+// secret, except from localhost outside production (M14 B0.7).
 app.use('/health', healthRouter);
-app.use('/runs', runsRouter);
+app.use('/runs', requireInternalSecretOrLocalDev, runsRouter);
 
 app.get('/podcast-test', (_req, res) => {
   res.sendFile(path.join(publicDir, 'podcast-test.html'));
@@ -43,11 +54,20 @@ app.get('/podcast-test', (_req, res) => {
 app.use('/ingest', requireInternalSecret, ingestRouter);
 app.use('/cook0', requireInternalSecret, cook0Router);
 app.use('/podcasts', requireInternalSecret, podcastsRouter);
+app.use('/search', requireInternalSecret, searchRouter);
+app.use('/settings', requireInternalSecret, settingsRouter);
 app.use('/preferences', requireInternalSecret, preferencesRouter);
 app.use('/feedback', requireInternalSecret, feedbackRouter);
+app.use('/people', requireInternalSecret, peopleRouter);
+app.use('/corrections', requireInternalSecret, correctionsRouter);
+app.use('/actions', requireInternalSecret, actionsRouter);
+app.use('/hypotheses', requireInternalSecret, hypothesesRouter);
+app.use('/conversation', requireInternalSecret, conversationRouter);
 app.use('/onboarding', requireInternalSecret, onboardingRouter);
 app.use('/notifications', requireInternalSecret, notificationsRouter);
 app.use('/integrations', requireInternalSecret, integrationsRouter);
+app.use('/briefs', requireInternalSecret, briefsRouter);
+app.use('/users', requireInternalSecret, usersRouter);
 
 app.get('/', (_req, res) => {
   res.redirect('/runs');
@@ -74,6 +94,35 @@ function envFlag(name: string, fallback = false): boolean {
   if (raw === 'true') return true;
   if (raw === 'false') return false;
   return fallback;
+}
+
+// The daily brief: 8am UTC for each person who switched it on. Off unless
+// ENABLE_DAILY_BRIEF=true; each person's switch is also off by default.
+if (envFlag('ENABLE_DAILY_BRIEF')) {
+  cron.schedule('0 8 * * *', () => {
+    runDailyBriefs().catch((err) => console.error('[cron] daily-brief error:', err));
+  });
+  console.log('[cron] daily brief enabled (8am UTC, for people who switched it on)');
+}
+
+// "Material arrived" (F3): every minute, read and research for each person
+// whose new material has settled. Off unless ENABLE_MATERIAL_ARRIVALS=true; the
+// daily crons stay on as the net.
+if (envFlag('ENABLE_MATERIAL_ARRIVALS')) {
+  cron.schedule('* * * * *', () => {
+    runMaterialArrivals().catch((err) => console.error('[cron] material-arrivals error:', err));
+  });
+  console.log('[cron] material arrivals enabled (every minute)');
+}
+
+// The onboarding pipeline: every 2 minutes, move each new account one step
+// toward its first episode (read -> first pass -> episode). Off unless
+// ENABLE_ONBOARDING_PIPELINE=true, so it can be switched on deliberately.
+if (envFlag('ENABLE_ONBOARDING_PIPELINE')) {
+  cron.schedule('*/2 * * * *', () => {
+    runOnboardingPipeline().catch((err) => console.error('[cron] onboarding-pipeline error:', err));
+  });
+  console.log('[cron] onboarding pipeline enabled (every 2 minutes)');
 }
 
 // In-process cron jobs. Gated behind ENABLE_AGENT_CRONS so we can deploy the

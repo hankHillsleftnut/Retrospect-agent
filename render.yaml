@@ -20,7 +20,10 @@ services:
     region: oregon
     plan: starter
     autoDeploy: false
-    buildCommand: npm install && npm run build
+    # --include=dev: NODE_ENV=production makes npm skip devDependencies. The build-time
+    # type packages live in dependencies (see package.json), so this is belt and braces:
+    # a future dev-only type package can't stop the build. It matches the Render dashboard.
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     envVars:
       - key: NODE_ENV

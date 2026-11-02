@@ -6,6 +6,7 @@
  * judgment separate from the plumbing so the risky part stays testable.
  */
 
+import { refreshTrajectories } from './run-trajectory';
 import { createHash } from 'node:crypto';
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
@@ -27,6 +28,8 @@ export interface PromoterRunResult {
   updated: number;
   whysCreated: number;
   whysRetired: number;
+  /** Patterns by trajectory after this pass (W3.3). */
+  trajectories?: Record<string, number>;
 }
 
 function labelFor(key: string, facts: FactForPromotion[]): string {
@@ -72,9 +75,11 @@ export async function runPromoter(options: {
     eventTime: r.event_time ?? r.observed_at,
     // Falls back to the row id -- exactly the previous behaviour -- if the
     // content could not be read, so this can never count worse than before.
-    sourceId: String(
-      contentKeyByRow.get(r.metadata?.raw_content_id) ?? r.metadata?.raw_content_id ?? r.id,
-    ),
+    // A detected day (W3.2) is one instance per day by construction; two days
+    // with identical readings are still two days, not two copies of one upload.
+    sourceId: r.metadata?.content_type === 'daily_summary' && r.metadata?.day
+      ? `daily:${r.metadata.detector}:${r.metadata.day}`
+      : String(contentKeyByRow.get(r.metadata?.raw_content_id) ?? r.metadata?.raw_content_id ?? r.id),
     contentType: String(r.metadata?.content_type ?? 'journal_entry'),
     severity: (r.metadata?.severity_hint ?? 'standard') as Severity,
     namesOwnLoop: r.metadata?.names_own_loop === true,
@@ -201,6 +206,14 @@ export async function runPromoter(options: {
         console.error(`[promoter] why insert failed for pattern ${draft.patternId}: ${whyErr.message}`);
       }
     }
+  }
+
+  // Trajectory is derived from the pattern's instances; a failure here must
+  // never undo or block the promotion itself.
+  try {
+    result.trajectories = await refreshTrajectories(options.userId);
+  } catch (err) {
+    console.error('[promoter] trajectory refresh failed:', err instanceof Error ? err.message : err);
   }
 
   return result;

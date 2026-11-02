@@ -1,3 +1,4 @@
+import { completeDocument } from '../brain/complete-document';
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { config } from '../config';
@@ -5,6 +6,7 @@ import { chatCompletion, jsonChatCompletion } from '../services/openai';
 import { claudeCompletion } from '../services/anthropic';
 import { generateEmbedding } from '../services/embeddings';
 import { textToSpeech, estimateDuration, VOICE_PERSONAS } from '../services/elevenlabs';
+import { episodeAudioPath, legacyPublicAudioUrl, storeEpisodeAudio } from '../services/audio-storage';
 import { CURRENT_CONTEXT_OUTLINE_SYSTEM_PROMPT } from '../prompts/current-context-outline';
 import { FINAL_TRANSCRIPT_SYSTEM_PROMPT, PERSONA_PROMPT_STYLES } from '../prompts/final-transcript';
 import {
@@ -12,6 +14,8 @@ import {
   EPISODE_TITLE_DESC_SYSTEM_PROMPT,
 } from '../prompts/episode-summary';
 import { runPodcastAgent } from '../agents/podcast-agent';
+import { runPodcastV2 } from './podcast-v2';
+import type { EpisodePlan } from '../planner/plan';
 import { Trace, TraceTrigger, costLines, type CostLine } from './trace';
 import { formatUnderstanding, loadUnderstanding } from '../questions/understanding';
 import type {
@@ -47,12 +51,26 @@ export interface PodcastOptions {
   parentRunId?: string | null;
 }
 
+/**
+ * What a run came to (BEA.8). 'made' is an episode; the other two are states,
+ * not errors: nothing cleared the bar to be said, or the fact check cut every
+ * sentence. Only the planner (v2) can end in them.
+ */
+export type EpisodeOutcome = 'made' | 'quiet_week' | 'nothing_safe_to_say';
+
 export interface PodcastResult {
+  outcome: EpisodeOutcome;
   traceId: string | null;
   episodeId: string | null;
-  outlineV1: OutlineV1;
-  outlineV2: OutlineV2;
+  /** The old path's outlines; absent when the episode came from the planner (v2). */
+  outlineV1?: OutlineV1;
+  outlineV2?: OutlineV2;
+  /** The new path (W6.4): what was planned and what the fact check cut. */
+  v2?: { plan: EpisodePlan; guard: { sentences: number; kept: number; cut: number } };
   script: string;
+  /** The object path in the private bucket; routes sign a link from it (BEA.7). */
+  audioPath: string | null;
+  /** The public URL old app versions read, until X07. */
   audioUrl: string | null;
   summary: string;
   title: string;
@@ -61,6 +79,12 @@ export interface PodcastResult {
   durationSeconds: number;
   /** Where the money went: provider, model, calls, tokens, price. */
   cost: CostLine[];
+}
+
+/** EPISODE_PLANNER=v2 for everyone, or EPISODE_PLANNER_V2_USERS=<id,id> for a few. */
+export function plannerV2For(userId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.EPISODE_PLANNER === 'v2') return true;
+  return (env.EPISODE_PLANNER_V2_USERS ?? '').split(',').map((s) => s.trim()).filter(Boolean).includes(userId);
 }
 
 // ============================================
@@ -272,7 +296,7 @@ async function loadContext(userId: string, daysBack: number) {
     lastEpisode: (lastEpisodeRes.data ?? null) as DbPodcastEpisode | null,
     onboardingProfile: (onboardingRes.data ?? null) as DbRawContent | null,
     userUnderstanding: understanding,
-    userUnderstandingDocument: (understanding?.document ?? null) as UserUnderstandingDocument | null,
+    userUnderstandingDocument: completeDocument(understanding?.document as Partial<UserUnderstandingDocument> | null),
   };
 }
 
@@ -345,6 +369,10 @@ ${onboardingProfile.content.slice(0, 8000)}`;
 // Main pipeline
 // ============================================
 export async function runPodcast(options: PodcastOptions): Promise<PodcastResult> {
+  // W6.4: the planner + writer + fact check, per person, off by default.
+  if (plannerV2For(options.userId)) {
+    return runPodcastV2(options);
+  }
   const daysBack = options.daysBack ?? 14;
   const trace = options.dryRun
     ? Trace.memoryOnly()
@@ -493,30 +521,19 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
       persona = ctx.user.voice_persona as VoicePersona;
     }
 
-    // TTS
-    let audioUrl: string | null = null;
+    // TTS: the object path is what is kept; the public URL only for app versions before X07 (BEA.7).
+    let audioPath: string | null = null;
     let durationSeconds = estimateDuration(script);
     if (!options.skipTTS && !options.dryRun) {
       const audioBuf = await textToSpeech(script, { persona });
       if (audioBuf.length === 0) {
-        console.warn('[podcast] TTS returned empty buffer — audio_url will be null');
+        console.warn('[podcast] TTS returned empty buffer — the episode will have no audio');
       } else {
         trace.addCost({ elevenlabs_chars: script.length });
-      }
-      if (audioBuf.length > 0) {
-        const episodeIdPlaceholder = trace.id ?? Date.now().toString();
-        const audioPath = `podcasts/${options.userId}/${episodeIdPlaceholder}.mp3`;
-        const { error: uploadErr } = await supabase.storage
-          .from('podcast-audio')
-          .upload(audioPath, audioBuf, { contentType: 'audio/mpeg', upsert: true });
-        if (uploadErr) {
-          console.warn(`[podcast] Audio upload failed: ${uploadErr.message}`);
-        } else {
-          const { data: pub } = supabase.storage.from('podcast-audio').getPublicUrl(audioPath);
-          audioUrl = pub.publicUrl;
-        }
+        audioPath = await storeEpisodeAudio(episodeAudioPath(options.userId, trace.id ?? Date.now().toString()), audioBuf);
       }
     }
+    const audioUrl = audioPath ? legacyPublicAudioUrl(audioPath) : null;
     trace.setAudioUrl(audioUrl);
 
     // Persist episode (unless dry-run)
@@ -531,6 +548,7 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
           title: titleDesc.title,
           description: titleDesc.description,
           script,
+          audio_path: audioPath,
           audio_url: audioUrl,
           duration_seconds: durationSeconds,
           mood: titleDesc.mood,
@@ -594,11 +612,13 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     await trace.complete();
 
     return {
+      outcome: 'made',
       traceId: trace.id,
       episodeId,
       outlineV1,
       outlineV2,
       script,
+      audioPath,
       audioUrl,
       summary,
       title: titleDesc.title,
