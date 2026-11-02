@@ -22,9 +22,15 @@
 --           entry and to the deleted claims (excerpts go with the edge rows);
 --           nothing raises their confidence
 --
+-- The plan is made outside this transaction. One forget at a time per person
+-- (advisory lock), and a plan that no longer matches the rows (a claim written
+-- from the entry since, another entry forgotten meanwhile) raises 40001 and
+-- rolls back: the caller re-plans and calls again.
+--
 -- Kept, by rule (src/forget/entry.ts KEPT_ON_FORGET): past briefs and
 -- episodes (already-made outputs), claim_rejections (the person's own "not
--- right" history), spend_ledger and pipeline_run_traces (counts and ids only).
+-- right" history), spend_ledger (counts only), user_understanding and
+-- goal_candidates (prose the scope does not cover: founder question).
 --
 -- SECURITY DEFINER, search_path pinned, executable by service_role only.
 -- Additive: no table changes.
@@ -48,7 +54,9 @@ DECLARE
     v_empty_inferences UUID[];
     n_facts INT := 0; n_patterns INT := 0; n_whys INT := 0; n_answers INT := 0;
     n_turns INT := 0; n_inferences INT := 0; n_actions INT := 0; n_references INT := 0;
-    n_summaries INT := 0; n_legacy INT := 0; n_edges INT := 0; v_n INT;
+    n_summaries INT := 0; n_legacy INT := 0; n_edges INT := 0; n_traces INT := 0; n_goals INT := 0; v_n INT;
+    v_gone TEXT[];
+    v_type TEXT;
 BEGIN
     IF p_user IS NULL OR p_raw IS NULL THEN
         RAISE EXCEPTION 'forget_entry: p_user and p_raw are required' USING ERRCODE = '22023';
@@ -56,11 +64,48 @@ BEGIN
 
     -- This person's row, locked for the rest of the transaction. Absent, already
     -- forgotten or someone else's: the same answer, and nothing changes.
-    PERFORM 1 FROM raw_content WHERE id = p_raw AND user_id = p_user FOR UPDATE;
+    SELECT content_type INTO v_type FROM raw_content WHERE id = p_raw AND user_id = p_user FOR UPDATE;
     IF NOT FOUND THEN
         RETURN jsonb_build_object('already_gone', TRUE,
             'facts', 0, 'patterns', 0, 'whys', 0, 'answers', 0, 'turns', 0, 'inferences', 0,
-            'actions', 0, 'references', 0, 'summaries', 0, 'legacy', 0, 'edges', 0);
+            'actions', 0, 'references', 0, 'summaries', 0, 'legacy', 0, 'edges', 0, 'traces', 0, 'goals', 0);
+    END IF;
+
+    -- 0. The plan was made outside this transaction. One forget at a time per
+    --    person, and a plan that no longer matches the rows is refused with
+    --    40001 (everything rolls back; the caller re-plans). Stale means: an
+    --    edge from this entry, or from a claim being deleted, leads to a claim
+    --    the plan does not name (it would keep its words with no evidence), or
+    --    a claim the plan only weakens would be left with no evidence at all.
+    PERFORM pg_advisory_xact_lock(hashtextextended('forget_entry:' || p_user::text, 0));
+    IF EXISTS (SELECT 1 FROM assertion_evidence
+                WHERE user_id = p_user AND raw_content_id = p_raw
+                  AND assertion_id <> ALL(d_facts || w_facts))
+       OR EXISTS (SELECT 1 FROM behavior_pattern_facts
+                WHERE user_id = p_user AND assertion_id = ANY(d_facts)
+                  AND pattern_id <> ALL(d_patterns || w_patterns))
+       OR EXISTS (SELECT 1 FROM behavior_pattern_whys
+                WHERE user_id = p_user AND (pattern_id = ANY(d_patterns) OR evidence_assertion_ids && d_facts)
+                  AND id <> ALL(d_whys || w_whys))
+       OR EXISTS (SELECT 1 FROM answer_evidence
+                WHERE user_id = p_user AND retired_at IS NULL
+                  AND (raw_content_id = p_raw OR assertion_id = ANY(d_facts) OR pattern_id = ANY(d_patterns))
+                  AND answer_id <> ALL(d_answers || w_answers))
+       OR EXISTS (SELECT 1 FROM unnest(w_facts) AS f(id)
+                WHERE NOT EXISTS (SELECT 1 FROM assertion_evidence ae
+                                   WHERE ae.user_id = p_user AND ae.assertion_id = f.id
+                                     AND ae.raw_content_id IS DISTINCT FROM p_raw))
+       OR EXISTS (SELECT 1 FROM unnest(w_patterns) AS p(id)
+                WHERE NOT EXISTS (SELECT 1 FROM behavior_pattern_facts bf
+                                   WHERE bf.user_id = p_user AND bf.pattern_id = p.id
+                                     AND bf.assertion_id <> ALL(d_facts)))
+       OR EXISTS (SELECT 1 FROM unnest(w_answers) AS a(id)
+                WHERE NOT EXISTS (SELECT 1 FROM answer_evidence ae
+                                   WHERE ae.user_id = p_user AND ae.answer_id = a.id AND ae.retired_at IS NULL
+                                     AND ae.raw_content_id IS DISTINCT FROM p_raw
+                                     AND (ae.assertion_id IS NULL OR ae.assertion_id <> ALL(d_facts))
+                                     AND (ae.pattern_id IS NULL OR ae.pattern_id <> ALL(d_patterns)))) THEN
+        RAISE EXCEPTION 'forget_entry: plan is stale' USING ERRCODE = '40001';
     END IF;
 
     -- 1. Weakened claims lose their edges to this entry and to the deleted
@@ -104,6 +149,31 @@ BEGIN
     DELETE FROM assertions WHERE user_id = p_user AND id = ANY(d_facts);
     GET DIAGNOSTICS n_facts = ROW_COUNT;
 
+    -- 2b. Goals the bridge made from the person's own words (156, BR.goals-bridge):
+    --     origin_key 'fact:<assertion id>' from a deleted fact, or
+    --     'onboarding:<sha1 of the title>' from the onboarding answers when the
+    --     forgotten row is the onboarding profile. The words live in the title
+    --     and its embedding, so the row goes (observations and insights on it
+    --     cascade; a goal_candidates row accepted as it is unlinked first: its
+    --     FK has no action). Guarded: until 156 is applied no goal carries an
+    --     origin, and the statement must not even be planned.
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'goals' AND column_name = 'origin_key') THEN
+        EXECUTE $q$
+            UPDATE goal_candidates SET accepted_as_goal_id = NULL
+             WHERE user_id = $1 AND accepted_as_goal_id IN (
+                SELECT id FROM goals WHERE user_id = $1
+                   AND (origin_key = ANY(SELECT 'fact:' || f::text FROM unnest($2::uuid[]) AS f)
+                        OR ($3 = 'onboarding_profile' AND origin_key LIKE 'onboarding:%')))
+        $q$ USING p_user, d_facts, v_type;
+        EXECUTE $q$
+            DELETE FROM goals WHERE user_id = $1
+               AND (origin_key = ANY(SELECT 'fact:' || f::text FROM unnest($2::uuid[]) AS f)
+                    OR ($3 = 'onboarding_profile' AND origin_key LIKE 'onboarding:%'))
+        $q$ USING p_user, d_facts, v_type;
+        GET DIAGNOSTICS n_goals = ROW_COUNT;
+    END IF;
+
     -- 3. The words: the person's turn(s) for this entry, and the companion
     --    reply that answered each (the next companion row before the next
     --    person row). 150 would only SET NULL and keep the text.
@@ -130,6 +200,16 @@ BEGIN
        AND (t.id IN (SELECT id FROM mine) OR t.id IN (SELECT id FROM replies WHERE id IS NOT NULL));
     GET DIAGNOSTICS n_turns = ROW_COUNT;
 
+    -- A later companion reply that drew on the entry or on a claim deleted
+    -- above (its `used` list, written by reply.ts) can repeat their words: it
+    -- goes too. `used` is jsonb, so the schema sweep cannot see this edge; it
+    -- is listed by hand in tests/forget-entry.test.ts.
+    v_gone := ARRAY[p_raw::text] || d_facts::text[] || d_patterns::text[] || d_whys::text[] || d_answers::text[];
+    DELETE FROM conversation_turns t
+     WHERE t.user_id = p_user AND t.role = 'companion' AND jsonb_typeof(t.used) = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY(v_gone));
+    GET DIAGNOSTICS v_n = ROW_COUNT; n_turns := n_turns + v_n;
+
     -- 4. Identity inferences: the entry leaves their support array; one left
     --    with no support at all goes (102's array has no key to cascade).
     WITH touched AS (
@@ -145,11 +225,15 @@ BEGIN
 
     -- 5. Actions: one proposed from this entry and not yet carried out goes
     --    (its preview is the entry's words); a done, rejected, undone or
-    --    failed one keeps its ledger line, unlinked (151's statuses).
+    --    failed one keeps its ledger line (class, status, who approved, when),
+    --    unlinked and with its text scrubbed: preview, params and result
+    --    (ledger.ts puts the preview in result.draft) are built from the entry.
     DELETE FROM actions
      WHERE user_id = p_user AND origin_raw_content_id = p_raw AND status IN ('proposed', 'approved');
     GET DIAGNOSTICS n_actions = ROW_COUNT;
-    UPDATE actions SET origin_raw_content_id = NULL
+    UPDATE actions
+       SET origin_raw_content_id = NULL, preview = '', params = '{}'::JSONB,
+           result = CASE WHEN result IS NULL THEN NULL ELSE jsonb_build_object('forgotten', TRUE) END
      WHERE user_id = p_user AND origin_raw_content_id = p_raw;
 
     -- 6. The reference bank rows for it; the day summaries built from it (the
@@ -169,6 +253,17 @@ BEGIN
     UPDATE pipeline_runs SET raw_content_ids = array_remove(raw_content_ids, p_raw)
      WHERE user_id = p_user AND p_raw = ANY(raw_content_ids);
 
+    -- 6b. Ingest traces that name this entry (inputs_snapshot.raw_content_ids,
+    --     ingest.ts) hold text built from it: the understanding document and
+    --     the step outputs. The scope's rule: a trace with text goes. Every FK
+    --     to a trace is SET NULL. A podcast trace names no entry (it holds the
+    --     episode's inputs: KEPT_ON_FORGET, with the episode question).
+    DELETE FROM pipeline_run_traces
+     WHERE user_id = p_user AND kind = 'ingest'
+       AND jsonb_typeof(inputs_snapshot->'raw_content_ids') = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(inputs_snapshot->'raw_content_ids') r WHERE lower(r) = p_raw::text);
+    GET DIAGNOSTICS n_traces = ROW_COUNT;
+
     -- 7. The entry itself: its words, embedding, dedup key, everything on the
     --    row. Remaining evidence rows for it cascade (108, 121, 142).
     DELETE FROM raw_content WHERE id = p_raw AND user_id = p_user;
@@ -176,7 +271,7 @@ BEGIN
     RETURN jsonb_build_object('already_gone', FALSE,
         'facts', n_facts, 'patterns', n_patterns, 'whys', n_whys, 'answers', n_answers,
         'turns', n_turns, 'inferences', n_inferences, 'actions', n_actions, 'references', n_references,
-        'summaries', n_summaries, 'legacy', n_legacy, 'edges', n_edges);
+        'summaries', n_summaries, 'legacy', n_legacy, 'edges', n_edges, 'traces', n_traces, 'goals', n_goals);
 END;
 $$;
 

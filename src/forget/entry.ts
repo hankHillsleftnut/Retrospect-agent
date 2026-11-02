@@ -9,7 +9,9 @@
  * other support and loses only its edges to the entry and to the deleted
  * claims). `forget_entry` (migration 157) applies the whole plan in one
  * transaction, every statement scoped to the person, and deletes the entry
- * last; any failure rolls everything back.
+ * last; any failure rolls everything back. The plan is read outside that
+ * transaction, so the function takes a per-person lock and refuses (40001) a
+ * plan the rows no longer match; `forgetEntry` re-plans once.
  *
  * Files first: a stored file the row names (under the person's own prefix
  * only) is removed before the database runs, because the path lives on the
@@ -40,11 +42,18 @@ export const KEPT_ON_FORGET: Record<string, string> = {
   podcast_episodes: 'an already-made output: a past episode script and audio are not regenerated here (founder question in the PR)',
   claim_rejections: "the person's own \"not right\" history: a key and a note they wrote, never the entry's words",
   spend_ledger: 'money spent, by kind and model: counts only, no content and no entry id',
-  pipeline_run_traces: 'inputs_snapshot holds id lists and counts (ingest.ts, podcast.ts, cook0.ts); its outputs are the already-made episode',
   material_arrivals: 'a per-person arrival counter with no row per entry',
+  // Prose the scope's rule does not cover (no raw_content column, so the sweep cannot see them): founder question in the PR.
+  user_understanding: "Cook 0's prose document, every version (append-only), built from the inferences of every ingest so far; names no entry. Not covered by the scope's rule: founder question in the PR",
+  goal_candidates: "a title, description and reasoning written by the ingest agent from observations; names no entry (supporting_observation_ids point at the legacy observations rows, which go; one accepted as a goal that goes is unlinked). Not covered by the scope's rule: founder question in the PR",
 };
 
-/** Tables forget_entry (migration 157) touches; the sweep test checks the function body names each. */
+/**
+ * Tables forget_entry (migration 157) touches; the sweep test checks the function body names each.
+ * pipeline_run_traces: only the ingest traces naming the entry (inputs_snapshot.raw_content_ids) go,
+ * because they hold prose (the understanding document); a podcast trace names no entry and holds the
+ * episode's inputs, so it stays with the episode (the founder question in the PR).
+ */
 export const HANDLED_ON_FORGET: readonly string[] = [
   'raw_content',
   'assertions', 'assertion_evidence',
@@ -56,6 +65,21 @@ export const HANDLED_ON_FORGET: readonly string[] = [
   'reference_items',
   'daily_summaries',
   'insight_units', 'observations', 'pipeline_runs',
+  'pipeline_run_traces',
+  'goals',
+];
+
+/**
+ * References the schema sweep cannot see (jsonb, uuid[] or an un-keyed id), each handled by hand in
+ * forget_entry: `conversation_turns.used` (a reply's cited claims and sources), `daily_summaries.source_ids`,
+ * `identity_inferences.supporting_raw_content_ids`, `pipeline_runs.raw_content_ids`,
+ * `pipeline_run_traces.inputs_snapshot.raw_content_ids`, `goals.origin_key` (156: 'fact:<assertion id>', or
+ * 'onboarding:<sha1 of the title>' from the onboarding profile row). Legacy `graph_edges.to_id` may hold a dangling
+ * raw id (polymorphic, no FK): nothing reads it for the entry's words.
+ */
+export const SWEPT_BY_HAND: readonly string[] = [
+  'conversation_turns.used', 'daily_summaries.source_ids', 'identity_inferences.supporting_raw_content_ids',
+  'pipeline_runs.raw_content_ids', 'pipeline_run_traces.inputs_snapshot', 'goals.origin_key',
 ];
 
 export interface ClaimIds { facts: string[]; patterns: string[]; whys: string[]; answers: string[] }
@@ -116,13 +140,13 @@ export const defaultForgetDeps = (): ForgetDeps => ({
 export interface ForgetReport {
   forgotten: boolean;
   alreadyGone: boolean;
-  deleted: { facts: number; answers: number; patterns: number; whys: number; turns: number; inferences: number; files: number };
+  deleted: { facts: number; answers: number; patterns: number; whys: number; turns: number; inferences: number; goals: number; files: number };
   weakened: number;
   /** Empty when everything went; `['files']` when storage refused (nothing in the database changed). */
   failedSteps: string[];
 }
 
-const zeros = (): ForgetReport['deleted'] => ({ facts: 0, answers: 0, patterns: 0, whys: 0, turns: 0, inferences: 0, files: 0 });
+const zeros = (): ForgetReport['deleted'] => ({ facts: 0, answers: 0, patterns: 0, whys: 0, turns: 0, inferences: 0, goals: 0, files: 0 });
 
 /** The stored files a row names, held to the person's own folder (delete-everything.ts's rule). */
 export function filePathsOf(userId: string, metadata: unknown): Array<{ bucket: string; path: string }> {
@@ -140,12 +164,18 @@ export function filePathsOf(userId: string, metadata: unknown): Array<{ bucket: 
 interface Applied {
   already_gone: boolean;
   facts: number; patterns: number; whys: number; answers: number; turns: number; inferences: number;
-  actions: number; references: number; summaries: number; legacy: number; edges: number;
+  actions: number; references: number; summaries: number; legacy: number; edges: number; traces: number; goals: number;
 }
 
-export async function forgetEntry(rawUserId: string, rawId: string, deps: ForgetDeps = defaultForgetDeps()): Promise<ForgetReport> {
+/** forget_entry's answer when the plan no longer matches the rows (serialization_failure): re-plan and call again. */
+const STALE_PLAN = '40001';
+
+export async function forgetEntry(rawUserId: string, rawRawId: string, deps: ForgetDeps = defaultForgetDeps()): Promise<ForgetReport> {
   // Folders are named with the lower-case id (delete-everything.ts); the database accepts either.
+  // The lineage's ids are lower-case too, and planForget matches them by exact string: an upper-case
+  // entry id (Swift's uuidString) would plan nothing while the database still deleted the row.
   const userId = rawUserId.toLowerCase();
+  const rawId = rawRawId.toLowerCase();
   const gone: ForgetReport = { forgotten: true, alreadyGone: true, deleted: zeros(), weakened: 0, failedSteps: [] };
 
   const { data: row, error } = await deps.db.from('raw_content').select('id,metadata').eq('id', rawId).eq('user_id', userId).maybeSingle();
@@ -165,20 +195,28 @@ export async function forgetEntry(rawUserId: string, rawId: string, deps: Forget
     files += (data ?? []).length;
   }
 
-  // 2. Plan over the person's lineage, apply in one transaction.
-  const plan = planForget(rawId, await currentEdges(userId, deps.db as typeof supabase), await inactiveClaims(userId, deps.db as typeof supabase));
-  const { data, error: applyError } = await deps.db.rpc('forget_entry', { p_user: userId, p_raw: rawId, p_delete: plan.delete, p_weaken: plan.weaken });
-  // No message: it can carry a row's text. The route answers 500 and nothing was written.
-  if (applyError) throw new Error(`forgetEntry: ${applyError.code ?? 'failed'}`);
-  const r = data as Applied;
+  // 2. Plan over the person's lineage, apply in one transaction. The plan is read outside that
+  //    transaction: when the rows moved meanwhile (a claim written from the entry, another entry
+  //    forgotten), forget_entry refuses it with 40001 and nothing is written; re-plan once.
+  let plan!: ForgetPlan;
+  let r!: Applied;
+  for (let attempt = 0; ; attempt++) {
+    plan = planForget(rawId, await currentEdges(userId, deps.db as typeof supabase), await inactiveClaims(userId, deps.db as typeof supabase));
+    const { data, error: applyError } = await deps.db.rpc('forget_entry', { p_user: userId, p_raw: rawId, p_delete: plan.delete, p_weaken: plan.weaken });
+    if (applyError?.code === STALE_PLAN && attempt === 0) { deps.log(`[forget-entry] user=${userId} plan stale, re-planning`); continue; }
+    // No message: it can carry a row's text. The route answers 500 and nothing was written.
+    if (applyError) throw new Error(`forgetEntry: ${applyError.code ?? 'failed'}`);
+    r = data as Applied;
+    break;
+  }
   if (r.already_gone) return { ...gone, deleted: { ...zeros(), files } };
 
   const weakened = Object.values(plan.weaken).reduce((n, ids) => n + ids.length, 0);
-  const deleted = { facts: r.facts, answers: r.answers, patterns: r.patterns, whys: r.whys, turns: r.turns, inferences: r.inferences, files };
+  const deleted = { facts: r.facts, answers: r.answers, patterns: r.patterns, whys: r.whys, turns: r.turns, inferences: r.inferences, goals: r.goals, files };
   deps.log(
     `[forget-entry] user=${userId} facts=${r.facts} answers=${r.answers} patterns=${r.patterns} whys=${r.whys} turns=${r.turns}` +
     ` inferences=${r.inferences} actions=${r.actions} references=${r.references} summaries=${r.summaries} legacy=${r.legacy}` +
-    ` edges=${r.edges} files=${files} weakened=${weakened}`,
+    ` traces=${r.traces} goals=${r.goals} edges=${r.edges} files=${files} weakened=${weakened}`,
   );
   return { forgotten: true, alreadyGone: false, deleted, weakened, failedSteps: [] };
 }

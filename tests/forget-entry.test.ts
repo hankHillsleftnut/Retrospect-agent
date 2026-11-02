@@ -14,7 +14,8 @@ import type { AddressInfo } from 'node:net';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
-import { forgetEntry, planForget, HANDLED_ON_FORGET, KEPT_ON_FORGET, type ForgetDeps, type ForgetReport } from '../src/forget/entry';
+import { forgetEntry, planForget, HANDLED_ON_FORGET, KEPT_ON_FORGET, SWEPT_BY_HAND, type ForgetDeps, type ForgetPlan, type ForgetReport } from '../src/forget/entry';
+import { currentEdges, inactiveClaims } from '../src/corrections/apply';
 import { makeUsersRouter } from '../src/routes/users';
 import { requireInternalSecret } from '../src/middleware/internal-auth';
 
@@ -77,15 +78,30 @@ async function person() {
   const why = (patternId: string, facts: string[]) => one(
     `INSERT INTO behavior_pattern_whys (pattern_id, user_id, mechanism, status, evidence_assertion_ids) VALUES ($1, $2, 'avoidance', 'live', $3::uuid[]) RETURNING id`,
     [patternId, user, facts]);
-  const turn = (role: 'person' | 'companion', text: string, raw: string | null, at: string) => one(
-    `INSERT INTO conversation_turns (user_id, role, text, raw_content_id, created_at) VALUES ($1, $2, $3, $4, $5) RETURNING id`, [user, role, text, raw, at]);
+  const turn = (role: 'person' | 'companion', text: string, raw: string | null, at: string, used: Array<{ kind: string; id: string }> = []) => one(
+    `INSERT INTO conversation_turns (user_id, role, text, raw_content_id, created_at, used) VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING id`,
+    [user, role, text, raw, at, JSON.stringify(used)]);
+  const trace = (kind: 'ingest' | 'podcast', snapshot: Record<string, unknown>) => one(
+    `INSERT INTO pipeline_run_traces (user_id, kind, status, inputs_snapshot, user_understanding_document) VALUES ($1, $2, 'completed', $3::jsonb, '{"summary": "prose built from the entry"}'::jsonb) RETURNING id`,
+    [user, kind, JSON.stringify(snapshot)]);
   const inference = (raws: string[]) => one(
     `INSERT INTO identity_inferences (user_id, content, domain, confidence_score, supporting_raw_content_ids) VALUES ($1, 'a careful planner', 'self_concept', 0.7, $2::uuid[]) RETURNING id`,
     [user, raws]);
   const action = (raw: string, status: string) => one(
     `INSERT INTO actions (user_id, action_class, preview, origin_raw_content_id, status) VALUES ($1, 'draft_reply', 'a preview', $2, $3) RETURNING id`, [user, raw, status]);
-  return { user, self, item, fact, answer, answerPayload, pattern, why, turn, inference, action };
+  return { user, self, item, fact, answer, answerPayload, pattern, why, turn, trace, inference, action };
 }
+
+/** The PGlite-backed client, typed as the shim answers (a Promise of { data, error }), not as the production builder. */
+type FakeDb = { from: ForgetDeps['db']['from']; rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { code?: string; message: string } | null }> };
+const fake = () => supabase as unknown as FakeDb;
+const asDeps = (db: FakeDb) => db as unknown as ForgetDeps['db'];
+
+/** forget_entry straight from the database, as production's PostgREST call does (service_role). */
+const rpc = (user: string, raw: string, plan: { delete: ForgetPlan['delete']; weaken: ForgetPlan['weaken'] }) =>
+  asServiceRole(() => fake().rpc('forget_entry', { p_user: user, p_raw: raw, p_delete: plan.delete, p_weaken: plan.weaken }));
+const freshPlan = async (user: string, raw: string) => planForget(raw, await currentEdges(user, supabase), await inactiveClaims(user, supabase));
+const noIds = (): ForgetPlan['delete'] => ({ facts: [], patterns: [], whys: [], answers: [] });
 
 /** The row counts a cross-person or idempotency test compares before and after. */
 async function snapshot(user: string): Promise<Record<string, number>> {
@@ -114,7 +130,7 @@ test('(a) forgetting an entry deletes the claims that rested only on it, and wea
   const report = await forget(p.user, e);
   assert.equal(report.forgotten, true);
   assert.equal(report.alreadyGone, false);
-  assert.deepEqual(report.deleted, { facts: 1, answers: 1, patterns: 1, whys: 1, turns: 2, inferences: 0, files: 0 });
+  assert.deepEqual(report.deleted, { facts: 1, answers: 1, patterns: 1, whys: 1, turns: 2, inferences: 0, goals: 0, files: 0 });
   assert.equal(report.weakened, 1, 'F2 keeps E2');
 
   assert.equal(await count(`raw_content WHERE id = $1`, [e]), 0, 'the entry is gone');
@@ -132,6 +148,43 @@ test('(a) forgetting an entry deletes the claims that rested only on it, and wea
   const left = await db.query<{ raw_content_id: string }>(`SELECT raw_content_id FROM assertion_evidence WHERE assertion_id = $1`, [f2]);
   assert.deepEqual(left.rows.map((r) => r.raw_content_id), [e2], 'F2 keeps exactly its E2 evidence');
   assert.equal(await count(`raw_content WHERE id = $1`, [e2]), 1);
+});
+
+test('(a) an upper-case entry id (Swift uuidString) forgets the same claims as the lower-case one', async () => {
+  const p = await person();
+  const e = await p.item('I skipped standup again');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'I skipped standup again' }]);
+  const a = await p.answer(18, [{ raw_content_id: e, excerpt: 'I skipped standup again' }]);
+  const report = await forget(p.user.toUpperCase(), e.toUpperCase());
+  assert.equal(report.alreadyGone, false);
+  assert.deepEqual(report.deleted, { facts: 1, answers: 1, patterns: 0, whys: 0, turns: 0, inferences: 0, goals: 0, files: 0 });
+  assert.equal(await count(`raw_content WHERE id = $1`, [e]), 0);
+  assert.equal(await count(`assertions WHERE id = $1`, [f1]), 0, 'F1 is gone, not left with its words and no evidence');
+  assert.equal(await count(`question_answers WHERE id = $1`, [a]), 0);
+  assert.equal(await count(`assertions a WHERE a.user_id = $1 AND NOT EXISTS (SELECT 1 FROM assertion_evidence x WHERE x.assertion_id = a.id)`, [p.user]), 0, 'no orphan');
+});
+
+test('(a) a later companion reply that cited the entry or a deleted claim goes; one citing a surviving claim stays', async () => {
+  const p = await person();
+  const e = await p.item('I skipped standup again');
+  const e2 = await p.item('I walked to work');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'I skipped standup again' }]);
+  const f2 = await p.fact([{ raw_content_id: e, excerpt: 'skipped standup' }, { raw_content_id: e2, excerpt: 'walked to work' }]);
+  await p.turn('person', 'I skipped standup again', e, '2026-11-01T09:00:00Z');
+  const reply = await p.turn('companion', 'What got in the way?', null, '2026-11-01T09:00:00.001Z', [{ kind: 'raw_content', id: e }]);
+  await p.turn('person', 'how do you know', null, '2026-11-01T10:00:00Z');
+  const citesEntry = await p.turn('companion', 'you said you skipped standup', null, '2026-11-01T10:00:00.001Z', [{ kind: 'raw_content', id: e.toUpperCase() }]);
+  await p.turn('person', 'and', null, '2026-11-01T11:00:00Z');
+  const citesF1 = await p.turn('companion', 'you skip standup', null, '2026-11-01T11:00:00.001Z', [{ kind: 'fact', id: f1 }]);
+  await p.turn('person', 'anything else', null, '2026-11-01T12:00:00Z');
+  const citesF2 = await p.turn('companion', 'you walked to work', null, '2026-11-01T12:00:00.001Z', [{ kind: 'fact', id: f2 }, { kind: 'raw_content', id: e2 }]);
+  const plain = await p.turn('companion', 'noted', null, '2026-11-01T12:00:00.002Z');
+
+  const report = await forget(p.user, e);
+  assert.equal(report.deleted.turns, 4, 'the turn, its reply, and the two later replies that cited the entry or F1');
+  assert.equal(await count(`conversation_turns WHERE id IN ($1, $2, $3)`, [reply, citesEntry, citesF1]), 0);
+  assert.equal(await count(`conversation_turns WHERE id IN ($1, $2)`, [citesF2, plain]), 2, 'a reply resting on F2 (which survives) stays');
+  assert.equal(await count(`conversation_turns WHERE user_id = $1 AND role = 'person'`, [p.user]), 3, 'the other person turns stay');
 });
 
 test('(a) a retired claim whose words came only from the entry goes too, and what rested on it', async () => {
@@ -155,6 +208,11 @@ test('(a) inferences, actions, references and the day summary built from the ent
   const both = await p.inference([e, e2]);
   const proposed = await p.action(e, 'proposed');
   const done = await p.action(e, 'done');
+  await db.query(`UPDATE actions SET params = '{"to": "coach", "body": "I want to run a marathon"}', result = '{"prepared": true, "draft": "I want to run a marathon", "sent": false}' WHERE id = $1`, [done]);
+  const untouched = await p.action(e2, 'done');
+  const ingestTrace = await p.trace('ingest', { raw_content_ids: [e, e2], daysBack: 7 });
+  const otherIngest = await p.trace('ingest', { raw_content_ids: [e2], daysBack: 7 });
+  const podcastTrace = await p.trace('podcast', { daysBack: 7, known_answers_block: 'marathon' });
   await db.query(`INSERT INTO reference_items (user_id, raw_content_id, url) VALUES ($1, $2, 'https://example.com/plan')`, [p.user, e]);
   await db.query(`INSERT INTO daily_summaries (user_id, day, domain, source_ids) VALUES ($1, '2026-11-01', 'own_words', $2::uuid[])`, [p.user, [e, e2]]);
   await db.query(`INSERT INTO daily_summaries (user_id, day, domain, source_ids) VALUES ($1, '2026-11-01', 'calendar', '{}')`, [p.user]);
@@ -165,11 +223,63 @@ test('(a) inferences, actions, references and the day summary built from the ent
   const kept = await db.query<{ ids: string[] }>(`SELECT supporting_raw_content_ids AS ids FROM identity_inferences WHERE id = $1`, [both]);
   assert.deepEqual(kept.rows[0]!.ids, [e2], 'the entry is removed from the other inference');
   assert.equal(await count(`actions WHERE id = $1`, [proposed]), 0, 'an action proposed from the entry, not yet done, goes');
-  const kept2 = await db.query<{ origin: string | null }>(`SELECT origin_raw_content_id AS origin FROM actions WHERE id = $1`, [done]);
+  const kept2 = await db.query<{ origin: string | null; status: string; preview: string; params: unknown; result: unknown; action_class: string }>(
+    `SELECT origin_raw_content_id AS origin, status, preview, params, result, action_class FROM actions WHERE id = $1`, [done]);
   assert.equal(kept2.rows[0]!.origin, null, 'a done action keeps its ledger line, unlinked');
+  assert.equal(kept2.rows[0]!.status, 'done');
+  assert.equal(kept2.rows[0]!.action_class, 'draft_reply');
+  assert.equal(kept2.rows[0]!.preview, '', 'its preview was the entry\'s words');
+  assert.deepEqual(kept2.rows[0]!.params, {}, 'its params carried the entry\'s words');
+  assert.deepEqual(kept2.rows[0]!.result, { forgotten: true }, 'result.draft carried the preview');
+  assert.ok(!JSON.stringify(kept2.rows).includes('marathon'), 'no word of the entry on the kept row');
+  const other = await db.query<{ preview: string; result: unknown }>(`SELECT preview, result FROM actions WHERE id = $1`, [untouched]);
+  assert.equal(other.rows[0]!.preview, 'a preview', 'an action from another entry is untouched');
+  assert.equal(await count(`pipeline_run_traces WHERE id = $1`, [ingestTrace]), 0, 'an ingest trace naming the entry held prose built from it');
+  assert.equal(await count(`pipeline_run_traces WHERE id IN ($1, $2)`, [otherIngest, podcastTrace]), 2, 'other traces stay');
   assert.equal(await count(`reference_items WHERE raw_content_id = $1`, [e]), 0);
   assert.equal(await count(`daily_summaries WHERE user_id = $1 AND domain = 'own_words'`, [p.user]), 0, 'the day summary is rebuilt next run');
   assert.equal(await count(`daily_summaries WHERE user_id = $1 AND domain = 'calendar'`, [p.user]), 1);
+});
+
+// ── goals the bridge made from the entry (156, BR.goals-bridge) ──────────────
+
+test('goals keyed to a deleted fact or to the forgotten onboarding profile go (with their words and embedding); the step is guarded on 156', async () => {
+  const p = await person();
+  // Before 156: no origin_key column. The function must run without planning the goals step.
+  await db.exec(`DROP INDEX IF EXISTS idx_goals_user_origin_key; ALTER TABLE goals DROP COLUMN IF EXISTS origin_key`);
+  const e0 = await p.item('before the bridge');
+  await p.fact([{ raw_content_id: e0, excerpt: 'before the bridge' }]);
+  const r0 = await forget(p.user, e0);
+  assert.deepEqual([r0.forgotten, r0.deleted.facts, r0.deleted.goals], [true, 1, 0], 'works with no origin_key column');
+
+  // As 156 adds it (idempotent once #152 is merged and the migration runs here).
+  await db.exec(`ALTER TABLE goals ADD COLUMN IF NOT EXISTS origin_key TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_goals_user_origin_key ON goals(user_id, origin_key) WHERE origin_key IS NOT NULL`);
+  const e = await p.item('I want to run a marathon');
+  const e2 = await p.item('I want to read more');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'run a marathon' }]);
+  const f2 = await p.fact([{ raw_content_id: e2, excerpt: 'read more' }]);
+  const goal = (title: string, key: string | null) => one(`INSERT INTO goals (user_id, title, origin_key) VALUES ($1, $2, $3) RETURNING id`, [p.user, title, key]);
+  const fromF1 = await goal('run a marathon', `fact:${f1}`);
+  const fromF2 = await goal('read more', `fact:${f2}`);
+  const legacy = await goal('a goal the backend made', null);
+  const onboarding = await goal('get fit', 'onboarding:abc123');
+  const candidate = await one(`INSERT INTO goal_candidates (user_id, title, reasoning, status, accepted_as_goal_id) VALUES ($1, 'c', 'r', 'accepted', $2) RETURNING id`, [p.user, fromF1]);
+
+  const report = await forget(p.user, e);
+  assert.equal(report.deleted.facts, 1);
+  assert.equal(report.deleted.goals, 1, 'the goal keyed to F1');
+  assert.equal(await count(`goals WHERE id = $1`, [fromF1]), 0, 'its title held the entry\'s words');
+  assert.equal(await count(`goals WHERE id IN ($1, $2, $3)`, [fromF2, legacy, onboarding]), 3, 'other goals stay');
+  const c = await db.query<{ accepted: string | null; status: string }>(`SELECT accepted_as_goal_id AS accepted, status FROM goal_candidates WHERE id = $1`, [candidate]);
+  assert.deepEqual(c.rows, [{ accepted: null, status: 'accepted' }], 'the candidate accepted as it is unlinked, not deleted');
+
+  // The onboarding profile row: the goals bridged from its answers go with it.
+  const profile = await one(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', '{"goals": "get fit"}') RETURNING id`, [p.user]);
+  const r2 = await forget(p.user, profile);
+  assert.equal(r2.deleted.goals, 1);
+  assert.equal(await count(`goals WHERE id = $1`, [onboarding]), 0);
+  assert.equal(await count(`goals WHERE id IN ($1, $2)`, [fromF2, legacy]), 2);
 });
 
 // ── (b) no cross-person deletion, no existence oracle ────────────────────────
@@ -199,7 +309,7 @@ test('(c) forgetting twice: the second call says already gone, zeros, no error',
   const second = await forget(p.user, e);
   assert.deepEqual(second, {
     forgotten: true, alreadyGone: true, weakened: 0, failedSteps: [],
-    deleted: { facts: 0, answers: 0, patterns: 0, whys: 0, turns: 0, inferences: 0, files: 0 },
+    deleted: { facts: 0, answers: 0, patterns: 0, whys: 0, turns: 0, inferences: 0, goals: 0, files: 0 },
   });
 });
 
@@ -226,6 +336,144 @@ test('(d) a failure after the claim deletes leaves every row in place', async ()
   assert.equal(await count(`assertions WHERE id = $1 AND status = 'active'`, [f]), 1);
   assert.equal(await count(`behavior_patterns WHERE id = $1`, [pat]), 1);
   assert.equal(await count(`question_answers WHERE id = $1`, [a]), 1);
+});
+
+// ── stale plan: the plan is made outside the transaction ─────────────────────
+
+test('stale plan: two plans made before either applies: the second is refused (40001), and the re-plan never leaves F2 an orphan', async () => {
+  const p = await person();
+  const e = await p.item('E');
+  const e2 = await p.item('E2');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'E' }]);
+  const f2 = await p.fact([{ raw_content_id: e, excerpt: 'E' }, { raw_content_id: e2, excerpt: 'E2' }]);
+  const f3 = await p.fact([{ raw_content_id: e2, excerpt: 'E2' }]);
+  const edges = await currentEdges(p.user, supabase), inactive = await inactiveClaims(p.user, supabase);
+  const plan1 = planForget(e, edges, inactive), plan2 = planForget(e2, edges, inactive);
+  assert.deepEqual(plan1.weaken.facts, [f2]);
+  assert.deepEqual(plan2.weaken.facts, [f2], 'both plans only weaken F2');
+
+  const first = await rpc(p.user, e, plan1);
+  assert.equal(first.error, null);
+  assert.equal(await count(`assertions WHERE id = $1`, [f1]), 0);
+
+  const second = await rpc(p.user, e2, plan2);
+  assert.equal(second.error?.code, '40001', 'F2 would be left with no evidence: the stale plan is refused');
+  assert.equal(await count(`raw_content WHERE id = $1`, [e2]), 1, 'nothing of the refused plan was written');
+  assert.equal(await count(`assertions WHERE id IN ($1, $2)`, [f2, f3]), 2);
+  assert.equal(await count(`assertion_evidence WHERE assertion_id = $1`, [f2]), 1);
+
+  logs.length = 0;
+  const report = await forget(p.user, e2);
+  assert.equal(report.deleted.facts, 2, 'F2 (now only E2) and F3');
+  assert.equal(await count(`assertions a WHERE a.user_id = $1 AND NOT EXISTS (SELECT 1 FROM assertion_evidence x WHERE x.assertion_id = a.id)`, [p.user]), 0, 'no claim keeps its words with no evidence');
+  assert.ok(!logs.some((l) => l.includes('stale')), 'a fresh plan is not stale');
+});
+
+test('stale plan: a fact written from the entry after the plan was read is refused; forgetEntry re-plans once and deletes it too', async () => {
+  const p = await person();
+  const e = await p.item('late');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'late' }]);
+  let calls = 0;
+  let late = '';
+  const db = asDeps({
+    from: fake().from,
+    rpc: async (fn, args) => {
+      // Between the plan and the apply: a cook run writes one more fact from the entry.
+      if (++calls === 1) late = await p.fact([{ raw_content_id: e, excerpt: 'late, again' }]);
+      return fake().rpc(fn, args);
+    },
+  });
+  logs.length = 0;
+  const report = await forget(p.user, e, { ...deps(), db });
+  assert.equal(calls, 2, 'refused once, re-planned once');
+  assert.equal(report.forgotten, true);
+  assert.equal(report.deleted.facts, 2);
+  assert.equal(await count(`assertions WHERE id IN ($1, $2)`, [f1, late]), 0, 'the late fact went with the entry');
+  assert.ok(logs.some((l) => l.includes('plan stale')));
+  assert.ok(!logs.some((l) => l.includes(late) || l.includes('late')), 'the log carries no id and no text');
+});
+
+test('stale plan: refused twice, forgetEntry gives up with 40001 and nothing was written', async () => {
+  const p = await person();
+  const e = await p.item('always late');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'always late' }]);
+  let calls = 0;
+  const db = asDeps({
+    from: fake().from,
+    rpc: async (fn, args) => {
+      calls++;
+      await p.fact([{ raw_content_id: e, excerpt: `late ${calls}` }]);
+      return fake().rpc(fn, args);
+    },
+  });
+  await assert.rejects(forget(p.user, e, { ...deps(), db }), (err: Error) => err.message === 'forgetEntry: 40001');
+  assert.equal(calls, 2, 'one retry, not a loop');
+  assert.equal(await count(`raw_content WHERE id = $1`, [e]), 1);
+  assert.equal(await count(`assertions WHERE id = $1`, [f1]), 1);
+  assert.equal(await count(`assertions WHERE user_id = $1`, [p.user]), 3, 'every row still present');
+});
+
+test('stale plan: the plan must name every claim an edge from the entry reaches (pattern, why, answer), not only facts', async () => {
+  const p = await person();
+  const e = await p.item('reach');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'reach' }]);
+  const pat = await p.pattern([f1]);
+  const w = await p.why(pat, [f1]);
+  const a = await p.answer(19, [{ assertion_id: f1 }]);
+  const full = await freshPlan(p.user, e);
+  assert.deepEqual(full.delete, { facts: [f1], patterns: [pat], whys: [w], answers: [a] });
+  for (const bucket of ['patterns', 'whys', 'answers'] as const) {
+    const partial = { delete: { ...full.delete, [bucket]: [] }, weaken: full.weaken };
+    const r = await rpc(p.user, e, partial);
+    assert.equal(r.error?.code, '40001', `a plan missing the ${bucket} is refused`);
+  }
+  const ok = await rpc(p.user, e, full);
+  assert.equal(ok.error, null);
+});
+
+// ── (b) every statement scoped to p_user ─────────────────────────────────────
+
+test("(b) forget_entry scopes every statement to p_user: a plan naming another person's rows changes nothing of theirs", async () => {
+  const alice = await person(), bob = await person();
+  const eb = await bob.item("bob's entry");
+  const fb = await bob.fact([{ raw_content_id: eb, excerpt: "bob's entry" }]);
+
+  // Alice's own claims, and Alice's rows that point at Bob's entry id (no FK stops a cross-person id).
+  const ea = await alice.item("alice's entry");
+  const fa = await alice.fact([{ raw_content_id: ea, excerpt: "alice's entry" }]);
+  const pa = await alice.pattern([fa]);
+  const wa = await alice.why(pa, [fa]);
+  const aa = await alice.answer(20, [{ raw_content_id: ea, excerpt: "alice's entry" }]);
+  const turnA = await alice.turn('person', 'alice', eb, '2026-11-01T09:00:00Z');
+  const replyA = await alice.turn('companion', 'alice reply', null, '2026-11-01T09:00:00.001Z', [{ kind: 'raw_content', id: eb }, { kind: 'fact', id: fb }]);
+  const infA = await alice.inference([eb]);
+  const actA = await alice.action(eb, 'proposed');
+  const doneA = await alice.action(eb, 'done');
+  // (reference_items cascades from raw_content by FK (142), so a row of Alice's on Bob's entry would go with it regardless: hers points at her own.)
+  await db.query(`INSERT INTO reference_items (user_id, raw_content_id, url) VALUES ($1, $2, 'https://example.com/a')`, [alice.user, ea]);
+  await db.query(`INSERT INTO daily_summaries (user_id, day, domain, source_ids) VALUES ($1, '2026-11-01', 'own_words', $2::uuid[])`, [alice.user, [eb]]);
+  await db.query(`INSERT INTO insight_units (user_id, raw_content_id, content, primary_category, insight_date) VALUES ($1, $2, 'c', 'cat', now())`, [alice.user, eb]);
+  await db.query(`INSERT INTO pipeline_runs (user_id, run_type, raw_content_ids) VALUES ($1, 'full_pipeline', $2::uuid[])`, [alice.user, [eb]]);
+  await alice.trace('ingest', { raw_content_ids: [eb] });
+  const before = await snapshot(alice.user);
+  // (origin_raw_content_id is SET NULL by 151's FK on the raw_content delete, for any person's row: the text fields are the probe.)
+  const rowsBefore = await db.query(`SELECT preview, params, result FROM actions WHERE id = $1`, [doneA]);
+  const infBefore = await db.query(`SELECT supporting_raw_content_ids FROM identity_inferences WHERE id = $1`, [infA]);
+
+  const plan = { delete: { facts: [fb, fa], patterns: [pa], whys: [wa], answers: [aa] }, weaken: noIds() };
+  const r = await rpc(bob.user, eb, plan);
+  assert.equal(r.error, null);
+  assert.equal((r.data as { already_gone: boolean; facts: number }).already_gone, false);
+  assert.equal((r.data as { facts: number }).facts, 1, "only Bob's fact");
+  assert.equal(await count(`assertions WHERE id = $1`, [fb]), 0);
+
+  assert.deepEqual(await snapshot(alice.user), before, "no row of Alice's went");
+  assert.equal(await count(`assertions WHERE id = $1 AND status = 'active'`, [fa]), 1);
+  assert.equal(await count(`conversation_turns WHERE id IN ($1, $2)`, [turnA, replyA]), 2);
+  assert.equal(await count(`actions WHERE id = $1`, [actA]), 1);
+  assert.deepEqual((await db.query(`SELECT preview, params, result FROM actions WHERE id = $1`, [doneA])).rows, rowsBefore.rows, "Alice's done action is not scrubbed");
+  assert.deepEqual((await db.query(`SELECT supporting_raw_content_ids FROM identity_inferences WHERE id = $1`, [infA])).rows, infBefore.rows);
+  assert.deepEqual((await db.query<{ ids: string[] }>(`SELECT raw_content_ids AS ids FROM pipeline_runs WHERE user_id = $1`, [alice.user])).rows[0]!.ids, [eb]);
 });
 
 // ── (e) no resurrection ──────────────────────────────────────────────────────
@@ -267,6 +515,14 @@ test('(f) every table that references raw_content is handled by forget_entry or 
   for (const t of HANDLED_ON_FORGET) assert.ok(new RegExp(`\\b${t}\\b`).test(fn!.body), `forget_entry does not touch ${t}`);
   assert.ok(handled.has('raw_content'));
   for (const [t, reason] of Object.entries(KEPT_ON_FORGET)) assert.ok(reason.length > 10, `${t} needs a reason`);
+  // References the sweep cannot see (jsonb, uuid[], un-keyed ids) are listed by hand; the function body names each column.
+  for (const ref of SWEPT_BY_HAND) {
+    const [table, column] = ref.split('.') as [string, string];
+    assert.ok(handled.has(table), `${ref}: its table is not handled`);
+    assert.ok(new RegExp(`\\b${column}\\b`).test(fn!.body), `forget_entry does not touch ${ref}`);
+  }
+  // The prose tables the scope's rule does not cover are kept, with the question carried to the founder.
+  for (const t of ['user_understanding', 'goal_candidates']) assert.ok(kept.has(t) && /founder question/.test(KEPT_ON_FORGET[t]!), `${t} is neither kept with the founder question nor handled`);
 });
 
 test('(f) a future table referencing raw_content fails the sweep until it is handled', async () => {
@@ -292,7 +548,7 @@ test('(g) the report carries counts only: no text, no ids', async () => {
   logs.length = 0;
   const report = await forget(p.user, e);
   assert.deepEqual(Object.keys(report).sort(), ['alreadyGone', 'deleted', 'failedSteps', 'forgotten', 'weakened']);
-  assert.deepEqual(Object.keys(report.deleted).sort(), ['answers', 'facts', 'files', 'inferences', 'patterns', 'turns', 'whys']);
+  assert.deepEqual(Object.keys(report.deleted).sort(), ['answers', 'facts', 'files', 'goals', 'inferences', 'patterns', 'turns', 'whys']);
   for (const v of Object.values(report.deleted)) assert.equal(typeof v, 'number');
   assert.equal(typeof report.weakened, 'number');
   assert.equal(typeof report.forgotten, 'boolean');
@@ -367,7 +623,7 @@ after(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
 const USER = '6f1c2b8e-3d4a-4e5f-9a0b-1c2d3e4f5a6b';
 const RAW = '0a1b2c3d-4e5f-4a6b-8c7d-9e8f7a6b5c4d';
-const zeros = { facts: 0, answers: 0, patterns: 0, whys: 0, turns: 0, inferences: 0, files: 0 };
+const zeros = { facts: 0, answers: 0, patterns: 0, whys: 0, turns: 0, inferences: 0, goals: 0, files: 0 };
 const post = async (path: string, body: unknown, secret: string | null = 'test-secret') => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (secret !== null) headers['x-internal-secret'] = secret;
