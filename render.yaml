@@ -42,8 +42,15 @@ services:
       # depends on are listed here with their intended production value, so a
       # deploy never depends on someone remembering to set one by hand. Not
       # listed, so left at their code defaults: ENABLE_APPETITE, ENABLE_LEARNING,
-      # ENABLE_RECORD_PATTERNS, AMBIENT_MASTER, ENABLE_INTEGRATION_WORKER and
+      # ENABLE_RECORD_PATTERNS, AMBIENT_MASTER, ANSWERS_IN_EPISODES
+      # (src/pipelines/podcast.ts), EPISODE_WRITER_STYLE
+      # (src/pipelines/podcast-v2.ts), ENABLE_INTEGRATION_WORKER and
       # ENABLE_INTEGRATION_SCHEDULER (both follow ENABLE_INTEGRATION_RUNTIME).
+      # ENABLE_ONBOARDING_PIPELINE is also left unset (code default off) for
+      # now: main auto-deploys (BR.autodeploy, #148), so any value here is
+      # live on merge, and until BR.quiet is deployed a failed first episode
+      # is re-made every 2 minutes until the daily spend cap stops it. It
+      # turns on in the BR.quiet PR together with `EPISODE_PLANNER: v2`.
       # Values only; keys and secrets stay `sync: false` below. Where the code
       # reads each one: src/index.ts (ENABLE_*), src/pipelines/podcast.ts
       # (EPISODE_PLANNER*), src/briefs/run-daily-brief-v2.ts (DAILY_PLANNER*).
@@ -53,11 +60,6 @@ services:
       # forever. Two thousand of them did. Also the daily ingest (5am UTC) and
       # the weekly episode (Sunday 6am UTC).
       - key: ENABLE_AGENT_CRONS
-        value: "true"
-      # The onboarding pipeline: every 2 minutes, each new account moves one
-      # step toward its first episode (read -> first pass -> episode). Off
-      # means no first episode, ever.
-      - key: ENABLE_ONBOARDING_PIPELINE
         value: "true"
       # The daily brief at 8am UTC, for each person whose brief switch is on.
       # Off means no brief.
