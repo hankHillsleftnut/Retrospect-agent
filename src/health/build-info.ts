@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export interface BuildInfo {
-  /** Full git SHA, or "unknown". */
+  /** Full git SHA, or "unknown". A non-Render build from a tree with
+   *  uncommitted edits carries a "-dirty" suffix (scripts/write-build-info.cjs). */
   commit: string;
   /** ISO time the build ran, or null when no build file exists. */
   builtAt: string | null;
@@ -64,9 +65,10 @@ export function readBuildInfo(deps: BuildInfoDeps = {}): BuildInfo {
   return { commit: 'unknown', builtAt: file?.builtAt ?? null, source: 'none' };
 }
 
-/** Read once at boot: the commit cannot change while the process runs. */
-let cached: BuildInfo | null = null;
+/** Read once at boot (module load): the commit cannot change while the
+ *  process runs, and a rebuild in place must not change what an old process
+ *  reports. readBuildInfo never throws. */
+const atBoot: BuildInfo = readBuildInfo();
 export function buildInfo(): BuildInfo {
-  if (!cached) cached = readBuildInfo();
-  return cached;
+  return atBoot;
 }

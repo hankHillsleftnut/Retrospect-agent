@@ -8,9 +8,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+// HEAD's SHA, with "-dirty" when tracked files have uncommitted edits, so a
+// local build never claims to be exactly a commit it is not. Untracked files
+// are ignored (dist/ is gitignored anyway).
 function gitHead() {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || null;
+    const git = (args) => execFileSync('git', args, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const sha = git(['rev-parse', 'HEAD']);
+    if (!sha) return null;
+    return git(['status', '--porcelain', '--untracked-files=no']) ? `${sha}-dirty` : sha;
   } catch {
     return null;
   }
