@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "dev:staging": "DOTENV_CONFIG_PATH=.env.staging DOTENV_CONFIG_OVERRIDE=true tsx watch --require dotenv/config src/index.ts",
-    "build": "tsc -p tsconfig.build.json && cp -r src/public dist/src/public",
+    "build": "tsc -p tsconfig.build.json && cp -r src/public dist/src/public && node scripts/write-build-info.cjs",
     "start": "node dist/src/index.js",
     "typecheck": "tsc --noEmit",
     "ingest": "tsx scripts/ingest.ts",
