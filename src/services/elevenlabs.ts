@@ -227,9 +227,11 @@ function wordStartsOf(alignment: Alignment): WordStart[] {
  * The same speech as textToSpeech, through the with-timestamps door: the audio
  * (the chunks joined, byte for byte as before) and where each word starts.
  * Chunk k's seconds are offset by the measured length of chunks 0..k-1;
- * charStart indexes the full script as sent. Throws when the door refuses, or
- * when any chunk comes back without an alignment: the caller falls back to
- * plain speech (textToSpeechOrPlain), so an episode is never lost to timing.
+ * charStart indexes the full script as sent. A chunk the timed door refuses is
+ * spoken plain, and any chunk without an alignment leaves `words` empty: the
+ * episode is never lost to timing, and the script is never billed twice.
+ * Chunk k+1 may begin mid-word after a hard cut (no sentence boundary within
+ * the limit); harmless for lines, whose starts always follow whitespace.
  */
 export async function textToSpeechTimed(script: string, options: TtsOptions = {}): Promise<TimedSpeech> {
   if (!config.elevenlabs.apiKey) {
@@ -240,10 +242,19 @@ export async function textToSpeechTimed(script: string, options: TtsOptions = {}
   const chunks = chunkScriptWithOffsets(script, charLimit);
   console.log(`[elevenlabs] Starting timed TTS: ${script.length} chars, model=${modelId}, chunks=${chunks.length}`);
 
+  const { stability, style } = personaConfig;
+  const apiKey = config.elevenlabs.apiKey;
+  // A chunk the timed door refuses is spoken through the plain door, so the script is billed once either way.
   const made = await Promise.all(
-    chunks.map((c) => ttsChunkTimed(c.text, voiceId, modelId, personaConfig.stability, personaConfig.style, config.elevenlabs.apiKey))
+    chunks.map((c) =>
+      ttsChunkTimed(c.text, voiceId, modelId, stability, style, apiKey).catch(async (err: Error): Promise<TimedChunk> => {
+        console.warn(`[elevenlabs] timed chunk refused, spoken plain: ${err.message}`);
+        return { audio: await ttsChunk(c.text, voiceId, modelId, stability, style, apiKey), alignment: null };
+      })
+    )
   );
-  if (made.some((m) => !m.alignment)) throw new Error('ElevenLabs TTS with-timestamps answered without an alignment');
+  // Without every chunk's alignment there are no word starts (never a partly lit episode); the audio is whole.
+  if (made.some((m) => !m.alignment)) return { audio: Buffer.concat(made.map((m) => m.audio)), words: [] };
 
   const words: WordStart[] = [];
   let offsetSeconds = 0;
@@ -262,13 +273,13 @@ export async function textToSpeechTimed(script: string, options: TtsOptions = {}
 
 /**
  * Timed speech when the voice gives timestamps, plain speech otherwise (words
- * empty). The episode is made either way; only the lit lines are lost.
+ * empty). The episode is made either way; only the lit lines are lost. The
+ * plain re-run happens only when the timed path threw as a whole (unmeasurable
+ * audio, both doors down for a chunk); a refused chunk is already spoken plain.
  */
 export async function textToSpeechOrPlain(script: string, options: TtsOptions = {}): Promise<TimedSpeech> {
   try {
-    const timed = await textToSpeechTimed(script, options);
-    if (timed.audio.length === 0 || timed.words.length > 0) return timed;
-    console.warn('[elevenlabs] timed TTS carried no word starts — falling back to plain TTS');
+    return await textToSpeechTimed(script, options);
   } catch (err) {
     console.warn(`[elevenlabs] timed TTS failed — falling back to plain TTS: ${(err as Error).message}`);
   }

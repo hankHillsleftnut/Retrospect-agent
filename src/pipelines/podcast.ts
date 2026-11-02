@@ -5,7 +5,7 @@ import { config } from '../config';
 import { chatCompletion, jsonChatCompletion } from '../services/openai';
 import { claudeCompletion } from '../services/anthropic';
 import { generateEmbedding } from '../services/embeddings';
-import { textToSpeechOrPlain, spokenEpisode, estimateDuration, VOICE_PERSONAS, type EpisodeTimings } from '../services/elevenlabs';
+import { textToSpeechOrPlain, spokenEpisode, estimateDuration, VOICE_PERSONAS, type EpisodeTimings, type EpisodeTts } from '../services/elevenlabs';
 import { episodeAudioPath, legacyPublicAudioUrl, storeEpisodeAudio } from '../services/audio-storage';
 import { CURRENT_CONTEXT_OUTLINE_SYSTEM_PROMPT } from '../prompts/current-context-outline';
 import { FINAL_TRANSCRIPT_SYSTEM_PROMPT, PERSONA_PROMPT_STYLES } from '../prompts/final-transcript';
@@ -368,7 +368,24 @@ ${onboardingProfile.content.slice(0, 8000)}`;
 // ============================================
 // Main pipeline
 // ============================================
-export async function runPodcast(options: PodcastOptions): Promise<PodcastResult> {
+/** The legacy writer's model and voice calls, injectable so its outcomes can be tested (BR.timings). Defaults are the real ones. */
+export interface PodcastDeps {
+  script: typeof cookC;
+  titleDesc: (system: string, user: string) => ReturnType<typeof jsonChatCompletion<{ title: string; description: string; mood: string }>>;
+  summarise: (system: string, user: string) => ReturnType<typeof chatCompletion>;
+  embed: typeof generateEmbedding;
+  tts: EpisodeTts;
+}
+
+export const defaultPodcastDeps: PodcastDeps = {
+  script: cookC,
+  titleDesc: (system, user) => jsonChatCompletion(system, user, { temperature: 0.6, maxTokens: 256 }),
+  summarise: (system, user) => chatCompletion(system, user, { temperature: 0.4, maxTokens: 600 }),
+  embed: generateEmbedding,
+  tts: textToSpeechOrPlain,
+};
+
+export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = defaultPodcastDeps): Promise<PodcastResult> {
   // W6.4: the planner + writer + fact check, per person, off by default.
   if (plannerV2For(options.userId)) {
     return runPodcastV2(options);
@@ -473,7 +490,7 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     const episodeNumber = (priorEpisodeCount ?? 0) + 1;
 
     // PASS C — Cook C
-    const script = await cookC({
+    const script = await deps.script({
       outline: outlineV2,
       preferences: ctx.preferences,
       unprocessedFeedback: ctx.unprocessedFeedback.map(({ date, text }) => ({ date, text })),
@@ -485,10 +502,9 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     });
 
     // Title / description / mood
-    const titleDescRes = await jsonChatCompletion<{ title: string; description: string; mood: string }>(
+    const titleDescRes = await deps.titleDesc(
       EPISODE_TITLE_DESC_SYSTEM_PROMPT,
-      `Theme: "${outlineV2.theme}"\n\nScript preview:\n${script.slice(0, 600)}`,
-      { temperature: 0.6, maxTokens: 256 }
+      `Theme: "${outlineV2.theme}"\n\nScript preview:\n${script.slice(0, 600)}`
     );
     trace.addCost(
       {
@@ -500,10 +516,9 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     const titleDesc = titleDescRes.data;
 
     // Summary (will be embedded and saved)
-    const summaryRes = await chatCompletion(
+    const summaryRes = await deps.summarise(
       EPISODE_SUMMARY_SYSTEM_PROMPT,
-      `Theme: ${outlineV2.theme}\n\nScript:\n${script}`,
-      { temperature: 0.4, maxTokens: 600 }
+      `Theme: ${outlineV2.theme}\n\nScript:\n${script}`
     );
     trace.addCost(
       {
@@ -526,7 +541,7 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     let durationSeconds = estimateDuration(script);
     let timings: EpisodeTimings | null = null;
     if (!options.skipTTS && !options.dryRun) {
-      const spoken = spokenEpisode(await textToSpeechOrPlain(script, { persona }));
+      const spoken = spokenEpisode(await deps.tts(script, { persona }));
       const audioBuf = spoken.audio;
       timings = spoken.timings;
       if (audioBuf.length === 0) {
@@ -542,7 +557,7 @@ export async function runPodcast(options: PodcastOptions): Promise<PodcastResult
     // Persist episode (unless dry-run)
     let episodeId: string | null = null;
     if (!options.dryRun) {
-      const summaryEmbedding = await generateEmbedding(summary);
+      const summaryEmbedding = await deps.embed(summary);
 
       const { data: episode, error: epErr } = await supabase
         .from(Tables.PODCAST_EPISODES)

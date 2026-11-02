@@ -15,6 +15,8 @@ import { config } from '../src/config';
 import { measureSeconds, stripFrameMetadata } from '../src/briefs/brief-audio';
 import { textToSpeechTimed, textToSpeechOrPlain, type TimedSpeech } from '../src/services/elevenlabs';
 import { runPodcastV2, type PodcastV2Deps } from '../src/pipelines/podcast-v2';
+import { runPodcast, type PodcastDeps } from '../src/pipelines/podcast';
+import type { OutlineV2 } from '../src/types';
 import type { UnderstandingContract } from '../src/understanding/read';
 
 const AUDIO = join(__dirname, 'fixtures', 'audio');
@@ -98,22 +100,36 @@ test('timed speech: words are non-decreasing and the second chunk starts at the 
   assert.equal(SCRIPT.slice(secondFirst[0], secondFirst[0] + 2), 'We');
 });
 
-test('a refused timed call falls back to plain speech: audio, no words', async () => {
+test('a refused timed call falls back to plain speech: audio, no words, each chunk spoken once', async () => {
   const el = fakeElevenLabs(() => SHORT, { refuseTimed: true });
   globalThis.fetch = el.fetch;
-  await assert.rejects(textToSpeechTimed('Hello there.'), /with-timestamps/);
   const r = await textToSpeechOrPlain('Hello there.');
   assert.equal(r.audio.length, SHORT.length);
   assert.deepEqual(r.words, []);
-  assert.ok(el.calls.some((c) => !c.url.endsWith('/with-timestamps')), 'the plain door was used');
+  assert.deepEqual(el.calls.map((c) => c.url.endsWith('/with-timestamps')), [true, false], 'timed refused, then the plain door once');
 });
 
-test('a timed answer with no alignment falls back to plain speech', async () => {
+test('one refused chunk of two: the whole audio, no words, and the script is not spoken twice', async () => {
+  let n = 0;
+  const el = fakeElevenLabs(() => SHORT);
+  const refuseSecondTimed = el.fetch;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith('/with-timestamps') && ++n === 2) return new Response('{"detail":"no"}', { status: 400 });
+    return refuseSecondTimed(url, init);
+  }) as unknown as typeof fetch;
+  const r = await textToSpeechTimed(SCRIPT);
+  assert.equal(r.audio.length, 2 * SHORT.length);
+  assert.deepEqual(r.words, []);
+  assert.equal(el.calls.filter((c) => !c.url.endsWith('/with-timestamps')).length, 1, 'only the refused chunk went through the plain door');
+});
+
+test('a timed answer with no alignment keeps its audio and stores no words (no second billing)', async () => {
   const el = fakeElevenLabs(() => SHORT, { noAlignment: true });
   globalThis.fetch = el.fetch;
   const r = await textToSpeechOrPlain('Hello there.');
   assert.equal(r.audio.length, SHORT.length);
   assert.deepEqual(r.words, []);
+  assert.equal(el.calls.length, 1, 'the timed audio is kept; the plain door is not called');
 });
 
 let db: PGlite;
@@ -149,6 +165,46 @@ test('v2: a plain Buffer voice (older deps shape) still works and stores no timi
   const userId = await insertUser(db);
   const r = await runPodcastV2({ userId }, deps(async () => SHORT));
   assert.equal(r.outcome, 'made');
+  const rows = await episodeOf(userId);
+  assert.equal(rows[0]!.status, 'ready');
+  assert.equal('timings' in rows[0]!.metadata, false);
+});
+
+// ── The legacy writer (runPodcast), with its model calls injected ───────────
+
+const outline: OutlineV2 = {
+  theme: 'The late friday', estimatedMinutes: 3, historicalConnections: [], notRealizedYet: [], researchFindings: [],
+  segments: [{ title: 'Friday', type: 'pattern', insightIds: [], goalIds: [], talkingPoints: ['the run'], estimatedSeconds: 60 }],
+};
+const SCRIPT_LEGACY = 'You skip the run after a late Friday. Here is what that looks like.';
+function legacyDeps(tts: PodcastDeps['tts']): PodcastDeps {
+  return {
+    script: async () => SCRIPT_LEGACY,
+    titleDesc: async () => ({ data: { title: 'The late friday', description: 'A short week.', mood: 'reflective' }, usage: { promptTokens: 1, completionTokens: 1 } }),
+    summarise: async () => ({ text: 'A short week.', usage: { promptTokens: 1, completionTokens: 1 } }),
+    embed: async () => new Array(3072).fill(0),
+    tts,
+  };
+}
+
+test('legacy writer stores metadata.timings v1 from a timed voice', async () => {
+  const userId = await insertUser(db);
+  const r = await runPodcast({ userId, outlineV1: outline, outlineV2: outline }, legacyDeps(async () => ({ audio: SHORT, words: [[0, 0], [4, 0.2], [9, 0.5]] })));
+  assert.equal(r.outcome, 'made');
+  const rows = await episodeOf(userId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.status, 'ready');
+  assert.deepEqual(rows[0]!.metadata.timings, { v: 1, words: [[0, 0], [4, 0.2], [9, 0.5]] });
+});
+
+test('legacy writer: a refused timestamp call falls back to plain TTS, stores no timings, the episode is ready', async () => {
+  const userId = await insertUser(db);
+  const el = fakeElevenLabs(() => SHORT, { refuseTimed: true });
+  globalThis.fetch = el.fetch;
+  const r = await runPodcast({ userId, outlineV1: outline, outlineV2: outline }, legacyDeps(textToSpeechOrPlain));
+  assert.equal(r.outcome, 'made');
+  assert.ok(r.audioPath, 'the plain audio was stored');
+  assert.deepEqual(el.calls.map((c) => c.url.endsWith('/with-timestamps')), [true, false]);
   const rows = await episodeOf(userId);
   assert.equal(rows[0]!.status, 'ready');
   assert.equal('timings' in rows[0]!.metadata, false);
