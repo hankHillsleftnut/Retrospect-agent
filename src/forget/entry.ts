@@ -67,6 +67,9 @@ export const HANDLED_ON_FORGET: readonly string[] = [
   'insight_units', 'observations', 'pipeline_runs',
   'pipeline_run_traces',
   'goals',
+  // 158: the goal read is prose a model wrote from the person's evidence; its evidence_ids cannot prove the
+  // entry's words are absent, so every read of the person goes (migration 158's step 6d). No raw_content column.
+  'goal_reads',
 ];
 
 /**
@@ -164,7 +167,7 @@ export function filePathsOf(userId: string, metadata: unknown): Array<{ bucket: 
 interface Applied {
   already_gone: boolean;
   facts: number; patterns: number; whys: number; answers: number; turns: number; inferences: number;
-  actions: number; references: number; summaries: number; legacy: number; edges: number; traces: number; goals: number;
+  actions: number; references: number; summaries: number; legacy: number; edges: number; traces: number; goals: number; reads?: number;
 }
 
 /** forget_entry's answer when the plan no longer matches the rows (serialization_failure): re-plan and call again. */
@@ -216,7 +219,7 @@ export async function forgetEntry(rawUserId: string, rawRawId: string, deps: For
   deps.log(
     `[forget-entry] user=${userId} facts=${r.facts} answers=${r.answers} patterns=${r.patterns} whys=${r.whys} turns=${r.turns}` +
     ` inferences=${r.inferences} actions=${r.actions} references=${r.references} summaries=${r.summaries} legacy=${r.legacy}` +
-    ` traces=${r.traces} goals=${r.goals} edges=${r.edges} files=${files} weakened=${weakened}`,
+    ` traces=${r.traces} goals=${r.goals} reads=${r.reads ?? 0} edges=${r.edges} files=${files} weakened=${weakened}`,
   );
   return { forgotten: true, alreadyGone: false, deleted, weakened, failedSteps: [] };
 }

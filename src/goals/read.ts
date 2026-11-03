@@ -21,7 +21,8 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { config } from '../config';
-import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
+import { claudeCompletion, extractJsonBlock, type ClaudeUsage } from '../services/anthropic';
+import { chunks, selectAll } from '../db/paged';
 import { countTokens, envInt } from '../services/token-budget';
 import { checkDailySpend, type SpendDecision } from '../pipelines/spend-guard';
 import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledger';
@@ -55,6 +56,8 @@ export interface ReadDeps {
   now?: Date;
   modelName?: string;
   model?: (system: string, prompt: string) => Promise<{ data: ModelReply; usage: ClaudeUsage }>;
+  /** The raw model call (text + usage); the default parses it here so a reply that will not parse is still paid for. */
+  complete?: (system: string, prompt: string) => Promise<{ text: string; usage: ClaudeUsage }>;
   checkSpend?: (userId: string) => Promise<SpendDecision>;
   recordSpend?: (userId: string, kind: SpendKind, lines: CostLine[]) => Promise<number>;
   maxInputTokens?: number;
@@ -93,24 +96,30 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
   const since = new Date(now.getTime() - FELT_WINDOW_DAYS * DAY).toISOString();
   type Fact = { id: string; predicate: string; object_value: unknown; created_at: string };
 
-  const stated = await rows<Fact>(
-    db.from(Tables.ASSERTIONS).select('id,predicate,object_value,created_at').eq('user_id', userId).eq('predicate', 'stated_goal').eq('status', 'active'), 'stated');
-  const felt = await rows<Fact>(
-    db.from(Tables.ASSERTIONS).select('id,predicate,object_value,created_at').eq('user_id', userId).in('predicate', FELT_PREDICATES).eq('status', 'active').gte('created_at', since), 'felt');
+  // Every list is paged past PostgREST's 1,000 rows (stable order) and every .in() is chunked: a heavy journaller
+  // has hundreds of facts, and one .in() of 300+ ids is a 414 that would stop the read every day.
+  const paged = <T,>(what: string, q: (from: number, to: number) => PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>) =>
+    selectAll<T>(async (from, to) => { const r = await q(from, to); return r.error ? { data: null, error: { message: `db_${what}_${r.error.code ?? 'error'}` } } : r; })
+      .catch((e: Error) => { throw new GoalReadError(e.message.startsWith('db_') ? e.message : `db_${what}_error`); });
+  const factCols = 'id,predicate,object_value,created_at';
+  // Live = active and not superseded (valid_to null), as portrait-read.ts reads it.
+  const live = () => db.from(Tables.ASSERTIONS).select(factCols).eq('user_id', userId).eq('status', 'active').is('valid_to', null);
+  const stated = await paged<Fact>('stated', (a, b) => live().eq('predicate', 'stated_goal').order('created_at').order('id').range(a, b));
+  const felt = await paged<Fact>('felt', (a, b) => live().in('predicate', FELT_PREDICATES).gte('created_at', since).order('created_at').order('id').range(a, b));
   const facts = [...stated, ...felt];
   for (const f of facts) items.push({ id: `fact:${f.id}`, kind: f.predicate, at: f.created_at, text: factText(f.object_value) });
-  if (facts.length) {
-    const ev = await rows<{ id: string; assertion_id: string; excerpt: string | null; created_at: string }>(
-      db.from(Tables.ASSERTION_EVIDENCE).select('id,assertion_id,excerpt,created_at').eq('user_id', userId).in('assertion_id', facts.map((f) => f.id)), 'excerpts');
+  for (const ids of chunks(facts.map((f) => f.id))) {
+    const ev = await paged<{ id: string; assertion_id: string; excerpt: string | null; created_at: string }>('excerpts', (a, b) =>
+      db.from(Tables.ASSERTION_EVIDENCE).select('id,assertion_id,excerpt,created_at').eq('user_id', userId).in('assertion_id', ids).order('created_at').order('id').range(a, b));
     for (const e of ev) if (e.excerpt) items.push({ id: `ex:${e.id}`, kind: 'excerpt', at: e.created_at, text: e.excerpt });
   }
 
-  const answers = await rows<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>(
-    db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', ANSWER_DOMAINS), 'answers');
+  const answers = await paged<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>('answers', (a, b) =>
+    db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', ANSWER_DOMAINS).order('answer_id').range(a, b));
   for (const a of answers) items.push({ id: `ans:${a.answer_id}`, kind: `answer_${a.domain_id}`, at: a.last_moved_at, text: a.answer });
 
-  const hyps = await rows<{ id: string; question: string; status: string; status_at: string }>(
-    db.from(Tables.HYPOTHESES).select('id,question,status,status_at').eq('user_id', userId).in('status', ['confirmed', 'declined']), 'hypotheses');
+  const hyps = await paged<{ id: string; question: string; status: string; status_at: string }>('hypotheses', (a, b) =>
+    db.from(Tables.HYPOTHESES).select('id,question,status,status_at').eq('user_id', userId).in('status', ['confirmed', 'declined']).order('id').range(a, b));
   for (const h of hyps) items.push({ id: `hyp:${h.id}`, kind: 'hypothesis', at: h.status_at, text: `${h.question} (they said ${h.status === 'confirmed' ? 'yes' : 'no'})` });
 
   for (const g of goals) items.push({ id: `goal:${g.id}`, kind: 'goal_title', at: g.created_at, text: g.description ? `${g.title} — ${g.description}` : g.title });
@@ -123,13 +132,17 @@ const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) $
 export function buildPrompt(items: EvidenceItem[], maxInputTokens: number): { prompt: string; included: string[] } {
   const head = 'EVIDENCE (cite by id)\n';
   let budget = maxInputTokens - countTokens(GOAL_READ_SYSTEM) - countTokens(head);
-  const kept: EvidenceItem[] = [];
-  for (const i of items) {
+  // The cap spends its budget on the person's own stated goals and goal titles first (they can be weeks old and
+  // are what a read must rest on), then on the rest newest first. The prompt keeps the newest-first order.
+  const core = (i: EvidenceItem) => i.kind === 'stated_goal' || i.kind === 'goal_title';
+  const keep = new Set<string>();
+  for (const i of [...items.filter(core), ...items.filter((x) => !core(x))]) {
     const cost = countTokens(line(i)) + 1;
     if (cost > budget) continue;
     budget -= cost;
-    kept.push(i);
+    keep.add(i.id);
   }
+  const kept = items.filter((i) => keep.has(i.id));
   return { prompt: head + kept.map(line).join('\n'), included: kept.map((i) => i.id) };
 }
 
@@ -137,7 +150,7 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 
 /**
  * The model's reply, vetted: unknown line keys dropped, cites kept only if in the pack, text coerced.
- * couldAchieve needs two different known cites or it is dropped, and is always a guess. Nothing usable -> bad_reply.
+ * A line with no known cite is dropped (every stored line rests on evidence); couldAchieve needs two different known cites and is always a guess. Nothing usable -> bad_reply.
  */
 export function vetReply(reply: ModelReply, known: Set<string>): GoalRead {
   if (!reply || typeof reply.lines !== 'object' || reply.lines === null || Array.isArray(reply.lines)) throw new GoalReadError('bad_reply');
@@ -147,7 +160,7 @@ export function vetReply(reply: ModelReply, known: Set<string>): GoalRead {
     const text = str(raw?.text);
     if (!text) continue;
     const cites = [...new Set((Array.isArray(raw?.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && known.has(c)))];
-    if (key === 'couldAchieve' && cites.length < 2) continue;
+    if (cites.length < (key === 'couldAchieve' ? 2 : 1)) continue;
     lines[key] = { text, cites };
   }
   const present = LINE_KEYS.filter((k) => lines[k]);
@@ -175,17 +188,27 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
 
   const goals = await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,created_at').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals');
   const items = await buildEvidence(userId, goals, db, now);
-  if (items.length < (deps.minItems ?? envInt('GOAL_READ_MIN_ITEMS', MIN_ITEMS_DEFAULT))) return { goals: goals.length, read: 0, skipped: 'too_little' };
+  const minItems = deps.minItems ?? envInt('GOAL_READ_MIN_ITEMS', MIN_ITEMS_DEFAULT);
+  if (items.length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
+
+  // The token cap trims before anything is counted or paid for: too little means too little that reaches the model.
+  const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000));
+  if (included.length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
   const decision = await (deps.checkSpend ?? ((u) => checkDailySpend(u, { now, db })))(userId);
   if (!decision.allowed) return { goals: goals.length, read: 0, skipped: 'spend' };
 
+  // Money is recorded on EVERY path after the call, including a reply that will not parse: `usage` is set the
+  // moment the model answers, before anything can fail.
   let usage: ClaudeUsage = { inputTokens: 0, outputTokens: 0 };
   try {
-    const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000));
-    const call = deps.model ?? ((s, p) => claudeJsonCompletion<ModelReply>(s, p, { model: modelName, maxTokens: MAX_OUTPUT_TOKENS }));
+    const call = deps.model ?? (async (s: string, p: string) => {
+      const { text, usage: u } = await (deps.complete ?? ((s2, p2) => claudeCompletion(s2, p2, { model: modelName, maxTokens: MAX_OUTPUT_TOKENS })))(s, p);
+      usage = u;
+      try { return { data: JSON.parse(extractJsonBlock(text)) as ModelReply, usage: u }; } catch { throw new GoalReadError('bad_reply'); }
+    });
     let reply: { data: ModelReply; usage: ClaudeUsage };
-    try { reply = await call(GOAL_READ_SYSTEM, prompt); } catch { throw new GoalReadError('model_call'); }
+    try { reply = await call(GOAL_READ_SYSTEM, prompt); } catch (e) { throw e instanceof GoalReadError ? e : new GoalReadError('model_call'); }
     usage = reply.usage;
     const read = vetReply(reply.data, new Set(included));
 
@@ -195,6 +218,8 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
       read_at: now.toISOString(), model: modelName, evidence_ids: included, read,
       input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
     });
+    // Two runs at once: the other one stored this version first. Already read, not a failure (both paid; both recorded).
+    if (error?.code === '23505') return { goals: goals.length, read: 0, skipped: 'read_today' };
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
     console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} in=${usage.inputTokens} out=${usage.outputTokens}`);
     return { goals: goals.length, read: 1, skipped: null };

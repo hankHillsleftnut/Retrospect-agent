@@ -29,7 +29,7 @@ export type SpendKind =
   /** A first-episode attempt that made no episode ($0; `model` = quiet_week | nothing_safe_to_say | failed). BR.quiet. */
   | 'first_episode_try'
   | 'notification'
-  /** The daily goal read (BR.goal-read): the strong model plus the said-vs-did judge. */
+  /** The daily goal read (BR.goal-read): the strong model, one call per person. */
   | 'goal_read';
 
 /** Cost lines for token usage attributed to models, priced by the trace price table. */

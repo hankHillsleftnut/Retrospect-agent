@@ -5,7 +5,8 @@
  */
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readGoals, type ReadDeps } from '../src/goals/read';
+import { readGoals, buildEvidence, buildPrompt, GOAL_READ_SYSTEM, type ReadDeps } from '../src/goals/read';
+import { countTokens } from '../src/services/token-budget';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
@@ -79,7 +80,7 @@ function harness(opts: { allowed?: boolean; replies?: Array<unknown | Error>; ci
       calls.model += 1; prompts.push(prompt); systems.push(system);
       const next = replies.length ? replies.shift() : undefined;
       if (next instanceof Error) throw next;
-      const cites = opts.cite?.(prompt) ?? [];
+      const cites = opts.cite?.(prompt) ?? [...prompt.matchAll(/^\[([a-z]+:[^\]]+)\]/gm)].map((m) => m[1]!).slice(0, 2);
       const body = next ?? { v: 2, lines: { wants: lineOf(cites.slice(0, 1)), shootingToward: lineOf(cites.slice(0, 1)), whereTheyAre: lineOf(cites.slice(0, 1)), couldAchieve: lineOf(cites.slice(0, 2)) }, guesses: [] };
       return { data: body as never, usage: { inputTokens: 20000, outputTokens: 2500 } };
     },
@@ -277,4 +278,176 @@ test('(l) counts-only: the failure error carries a code, never words', async () 
   const p = await seedPerson('mike');
   const h = harness({ replies: [new Error('my private words')] });
   await assert.rejects(readGoals(p.user, h.deps), (e: Error) => e.name === 'GoalReadError' && !e.message.includes('private'));
+});
+
+// ── money, honesty and size rules (round 1): each test fails if its rule is broken ─────────────────────
+
+const USAGE = { inputTokens: 20000, outputTokens: 2500 };
+const withComplete = (text: string) => ({ complete: async () => ({ text, usage: USAGE }) });
+
+test('(m) money spent is recorded on every failure path after the call: unparsable reply, truncated reply, unusable shape, failed insert', async () => {
+  const p = await seedPerson('mike2');
+  // prose, not JSON (a reply that would not parse used to leave usage at 0 and record nothing)
+  let h = harness({ extra: withComplete('I think this person wants to run, but I will not answer in JSON.') });
+  delete (h.deps as ReadDeps).model;
+  await assert.rejects(readGoals(p.user, h.deps), (e: Error) => (e as { code?: string }).code === 'bad_reply');
+  assert.equal(h.recorded.length, 1, 'a paid, unparsable reply is recorded');
+  assert.equal(h.recorded[0]!.kind, 'goal_read');
+  // cut off at the output cap
+  h = harness({ extra: withComplete('{"v":2,"lines":{"wants":{"text":"You want to ru') });
+  delete (h.deps as ReadDeps).model;
+  await assert.rejects(readGoals(p.user, h.deps));
+  assert.equal(h.recorded.length, 1, 'a truncated reply is recorded');
+  // parses, but nothing usable
+  h = harness({ replies: [{ nonsense: true }] });
+  await assert.rejects(readGoals(p.user, h.deps));
+  assert.equal(h.recorded.length, 1, 'a bad shape is recorded');
+  // a good reply whose insert fails
+  await db.exec(`CREATE FUNCTION no_reads() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no' USING ERRCODE = '23514'; END $$;
+                 CREATE TRIGGER no_reads BEFORE INSERT ON goal_reads FOR EACH ROW EXECUTE FUNCTION no_reads()`);
+  try {
+    h = harness();
+    await assert.rejects(readGoals(p.user, h.deps), (e: Error) => /^db_insert_/.test(e.message));
+    assert.equal(h.recorded.length, 1, 'a failed insert is recorded');
+  } finally {
+    await db.exec(`DROP TRIGGER no_reads ON goal_reads; DROP FUNCTION no_reads()`);
+  }
+  assert.equal(await countRows(p.user), 0);
+  // the call itself threw: nothing was billed, nothing to record, and the error is a code
+  h = harness({ replies: [new Error('overloaded')] });
+  await assert.rejects(readGoals(p.user, h.deps), (e: Error) => e.message === 'model_call');
+  assert.equal(h.recorded.length, 0);
+});
+
+test('(m2) a model reply the code cannot parse is read by the default path with usage kept (no injected parsed model)', async () => {
+  const p = await seedPerson('mike3');
+  const fenced = '```json\n' + JSON.stringify({ v: 2, lines: { wants: lineOf([p.ids[0]!]) }, guesses: [] }) + '\n```';
+  const h = harness({ extra: withComplete(fenced) });
+  delete (h.deps as ReadDeps).model;
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  assert.equal(h.recorded.length, 1);
+  assert.equal(h.recorded[0]!.kind, 'goal_read');
+});
+
+test('(n) two runs at once: the one that loses the insert is "already read", still recorded, and there is one row', async () => {
+  const p = await seedPerson('november');
+  const h = harness();
+  // The other run lands its row between our version lookup and our insert.
+  const racing = {
+    from: (table: string) => {
+      const q = supabase.from(table as never) as unknown as { insert: (row: { version: number }) => unknown };
+      if (table === 'goal_reads') {
+        const insert = q.insert.bind(q);
+        q.insert = (row) => db.query(`INSERT INTO goal_reads (user_id, version, run_key, model, read) VALUES ($1, $2, 'other', 'm', '{}'::jsonb)`, [p.user, row.version]).then(() => insert(row));
+      }
+      return q;
+    },
+  } as unknown as typeof supabase;
+  h.deps.db = racing;
+  {
+  const r = await readGoals(p.user, h.deps);
+  assert.equal(r.skipped, 'read_today');
+  assert.equal(h.recorded.length, 1, 'it paid, so it is recorded');
+  assert.equal(await countRows(p.user), 1);
+  }
+});
+
+test('(o) token cap: evidence beyond it is left out of the prompt and of evidence_ids, and a cite of a left-out id is dropped', async () => {
+  const p = await seedPerson('oscar');
+  const items = await buildEvidence(p.user, (await db.query<{ id: string; title: string; description: string | null; created_at: Date }>(`SELECT id, title, description, created_at FROM goals WHERE user_id = $1 ORDER BY created_at, id`, [p.user])).rows.map((g) => ({ ...g, created_at: g.created_at.toISOString() })), supabase, NOW);
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const cap = base + 150;
+  const { included } = buildPrompt(items, cap);
+  assert.ok(included.length >= 2 && included.length < items.length, `the cap trims some, not all (kept ${included.length} of ${items.length})`);
+  assert.equal(buildPrompt(items, 1_000_000).included.length, items.length);
+  const trimmed = items.map((i) => i.id).filter((id) => !included.includes(id));
+  const h = harness({ cite: () => [included[0]!, included[1]!, trimmed[0]!], extra: { maxInputTokens: cap, minItems: 2 } });
+  await readGoals(p.user, h.deps);
+  for (const id of trimmed) assert.ok(!h.prompts[0]!.includes(`[${id}]`), `left-out ${id} is not in the prompt`);
+  const row = (await readRows(p.user))[0]!;
+  assert.deepEqual(row.evidence_ids.slice().sort(), included.slice().sort(), 'evidence_ids is what the model saw');
+  for (const l of Object.values(row.read.lines)) assert.ok(!l.cites.includes(trimmed[0]!), 'a cite of an id the model never saw is dropped');
+  assert.ok(row.read.lines.couldAchieve, 'the two seen cites stay');
+});
+
+test('(o2) the cap counts too: if less than the minimum survives trimming, no call and no spend', async () => {
+  const p = await seedPerson('oscar2');
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const h = harness({ extra: { maxInputTokens: base + 30, minItems: 6 } });
+  const r = await readGoals(p.user, h.deps);
+  assert.equal(r.skipped, 'too_little');
+  assert.equal(h.calls.model + h.calls.spend, 0);
+  assert.equal(await countRows(p.user), 0);
+});
+
+test('(p) what reaches the model: a retired or superseded fact and an old felt fact stay out; an old stated goal stays in', async () => {
+  const p = await seedPerson('papa');
+  const self = (await one<{ id: string }>(`SELECT id FROM entities WHERE user_id = $1`, [p.user])).id;
+  const add = async (tag: string, predicate: string, createdAt: string, status = 'active', validTo: string | null = null) => (await one<{ id: string }>(
+    `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at, status, valid_to)
+     VALUES ($1, $2, $3, $4, 0.8, $5, 'observed', $6, $7, $8) RETURNING id`,
+    [p.user, self, predicate, JSON.stringify({ raw: `papa-${tag}` }), `o-papa-${tag}`, createdAt, status, validTo])).id;
+  const retired = await add('retired', 'stated_goal', '2026-10-01T00:00:00Z', 'retired');
+  const superseded = await add('superseded', 'felt', '2026-10-30T00:00:00Z', 'active', '2026-10-31T00:00:00Z');
+  const oldFelt = await add('oldfelt', 'felt', '2026-09-20T00:00:00Z');           // 44 days before NOW: outside the 35-day window
+  const edgeFelt = await add('edgefelt', 'felt', '2026-09-30T00:00:00Z');         // 34 days: inside
+  const oldStated = await add('oldstated', 'stated_goal', '2025-01-01T00:00:00Z'); // a stated goal has no window
+  const h = harness();
+  await readGoals(p.user, h.deps);
+  for (const id of [retired, superseded, oldFelt]) assert.ok(!h.prompts[0]!.includes(id), `${id} must not reach the model`);
+  for (const id of [edgeFelt, oldStated]) assert.ok(h.prompts[0]!.includes(`fact:${id}`), `${id} reaches the model`);
+});
+
+test('(q) a heavy journaller: 400 facts and 1,200 excerpts are read in chunks and pages, no 414, none dropped, one call', async () => {
+  const p = await seedPerson('quebec');
+  const self = (await one<{ id: string }>(`SELECT id FROM entities WHERE user_id = $1`, [p.user])).id;
+  const raw = (await one<{ id: string }>(`SELECT id FROM raw_content WHERE user_id = $1 ORDER BY created_at LIMIT 1`, [p.user])).id;
+  await db.query(
+    `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at)
+     SELECT $1, $2, 'felt', jsonb_build_object('raw', 'quebec-fact-' || g), 0.8, 'o-heavy-' || g, 'observed', timestamptz '2026-10-25' + (g || ' minutes')::interval
+       FROM generate_series(1, 400) g`, [p.user, self]);
+  await db.query(
+    `INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt)
+     SELECT $1, a.id, $2, r, 'quebec-excerpt-' || a.origin_key || '-' || r
+       FROM assertions a CROSS JOIN unnest(ARRAY['supports', 'contradicts', 'context']) r WHERE a.user_id = $1 AND a.origin_key LIKE 'o-heavy-%'`, [p.user, raw]);
+  const h = harness({ extra: { maxInputTokens: 5_000_000 } });
+  const r = await readGoals(p.user, h.deps);
+  assert.equal(r.skipped, null);
+  assert.equal(h.calls.model, 1);
+  const prompt = h.prompts[0]!;
+  assert.equal((prompt.match(/quebec-fact-/g) ?? []).length, 400, 'every fact');
+  assert.equal((prompt.match(/quebec-excerpt-/g) ?? []).length, 1200, 'every excerpt, past 1,000 rows');
+  assert.equal(await countRows(p.user), 1);
+});
+
+test('(r) a read of a person who is deleted leaves nothing behind (account delete cascades)', async () => {
+  const p = await seedPerson('romeo');
+  await readGoals(p.user, harness().deps);
+  assert.equal(await countRows(p.user), 1);
+  await db.query(`DELETE FROM users WHERE id = $1`, [p.user]);
+  assert.equal(await countRows(p.user), 0);
+});
+
+test('(s) a line with no known cite is not stored, whatever its text; a reply with only such lines stores nothing', async () => {
+  const p = await seedPerson('sierra');
+  const h = harness({ replies: [{ v: 2, lines: { wants: lineOf([]), shootingToward: lineOf(['fact:made-up']), whereTheyAre: lineOf([p.ids[0]!]) }, guesses: [] }] });
+  await readGoals(p.user, h.deps);
+  const row = (await readRows(p.user))[0]!;
+  assert.deepEqual(Object.keys(row.read.lines), ['whereTheyAre']);
+  const h2 = harness({ replies: [{ v: 2, lines: { wants: lineOf([]) }, guesses: [] }] });
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'newer', $2)`, [p.user, hoursAfter(30).toISOString()]);
+  await assert.rejects(readGoals(p.user, { ...h2.deps, now: hoursAfter(48) }), (e: Error) => e.message === 'bad_reply');
+  assert.equal(await countRows(p.user), 1);
+  assert.equal(h2.recorded.length, 1, 'the paid reply is recorded');
+});
+
+test('(t) under the cap the person\'s own stated goal survives even when it is older than many newer items', () => {
+  const felt = Array.from({ length: 40 }, (_, i) => ({ id: `fact:felt-${i}`, kind: 'felt', at: `2026-10-${String(10 + (i % 18)).padStart(2, '0')}T00:00:00Z`, text: `a felt thing number ${i} with some words` }));
+  const stated = { id: 'fact:old-goal', kind: 'stated_goal', at: '2025-01-01T00:00:00Z', text: 'run a half marathon' };
+  const items = [...felt, stated].sort((x, y) => Date.parse(y.at) - Date.parse(x.at));
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const { included, prompt } = buildPrompt(items, base + 120);
+  assert.ok(included.length < items.length, 'the cap trims');
+  assert.ok(included.includes('fact:old-goal'), 'the stated goal is kept first');
+  assert.ok(prompt.indexOf('fact:old-goal') > prompt.indexOf('fact:felt-'), 'the prompt stays newest first');
 });

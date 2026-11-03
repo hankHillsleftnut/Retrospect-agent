@@ -659,3 +659,66 @@ test('the door answers 200 with counts, and 500 with failedSteps when the files 
   assert.equal(failed.status, 500);
   assert.deepEqual(failed.body.failedSteps, ['files']);
 });
+
+// ── goal_reads (158): a read is prose a model wrote from the evidence ───────────
+
+async function seedRead(user: string, evidenceIds: string[], words: string, checked = false) {
+  return one(
+    `INSERT INTO goal_reads (user_id, version, run_key, model, evidence_ids, read, checked, checked_at)
+     VALUES ($1, 1 + (SELECT count(*)::int FROM goal_reads WHERE user_id = $1 AND goal_id IS NULL), 'k', 'm', $2::jsonb, $3::jsonb, $4::jsonb, $5) RETURNING id`,
+    [user, JSON.stringify(evidenceIds), JSON.stringify({ v: 2, lines: { wants: { text: words, cites: [] } }, guesses: [] }),
+      checked ? JSON.stringify({ lines: { wants: { text: words } } }) : null, checked ? new Date().toISOString() : null]);
+}
+
+test('(goal_reads) forgetting an entry removes the person\'s reads, checked or not, even when the read cites nothing from it; other people\'s reads stay', async () => {
+  const p = await person();
+  const other = await person();
+  const e = await p.item('I keep avoiding the long run');
+  const f = await p.fact([{ raw_content_id: e, excerpt: 'avoiding the long run' }]);
+  // The read repeats the entry's words but cites an unrelated id and not the fact: the link is unreliable, so every read goes.
+  await seedRead(p.user, [`fact:${f}`], 'you keep avoiding the long run');
+  await seedRead(p.user, ['fact:unrelated'], 'you keep avoiding the long run', true);
+  await seedRead(other.user, ['fact:x'], 'someone else, untouched');
+
+  const report = await forget(p.user, e);
+  assert.equal(report.forgotten, true);
+  assert.equal(await count(`goal_reads WHERE user_id = $1`, [p.user]), 0, 'no read of the person survives');
+  assert.equal(await count(`goal_reads WHERE read::text LIKE '%long run%'`, []), 0, 'no stored read keeps the words');
+  assert.equal(await count(`goal_reads WHERE user_id = $1`, [other.user]), 1, 'another person\'s read is untouched');
+  assert.ok(logs.some((l) => l.includes(`user=${p.user}`) && l.includes('reads=2')), 'the count (not the words) is logged');
+});
+
+test('(goal_reads) forgetting an id that is absent or another person\'s deletes no read (no oracle, no collateral)', async () => {
+  const p = await person();
+  const q = await person();
+  const theirs = await q.item('theirs');
+  await seedRead(p.user, ['fact:a'], 'kept');
+  assert.equal((await forget(p.user, theirs)).alreadyGone, true);
+  assert.equal((await forget(p.user, '00000000-0000-4000-8000-000000000000')).alreadyGone, true);
+  assert.equal(await count(`goal_reads WHERE user_id = $1`, [p.user]), 1);
+  assert.equal(await count(`raw_content WHERE id = $1`, [theirs]), 1);
+});
+
+test('(goal_reads) the read goes in the same transaction: a failure after it rolls the read back with everything else', async () => {
+  const p = await person();
+  const e = await p.item('words to forget');
+  await seedRead(p.user, ['fact:a'], 'words to forget');
+  await db.exec(`CREATE FUNCTION boom_raw() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'boom'; END $$;
+                 CREATE TRIGGER boom_raw BEFORE DELETE ON raw_content FOR EACH ROW EXECUTE FUNCTION boom_raw()`);
+  try {
+    await assert.rejects(forget(p.user, e));
+  } finally {
+    await db.exec(`DROP TRIGGER boom_raw ON raw_content; DROP FUNCTION boom_raw()`);
+  }
+  assert.equal(await count(`goal_reads WHERE user_id = $1`, [p.user]), 1, 'all or nothing: the read is back with the entry');
+  assert.equal(await count(`raw_content WHERE id = $1`, [e]), 1);
+  assert.equal((await forget(p.user, e)).forgotten, true);
+  assert.equal(await count(`goal_reads WHERE user_id = $1`, [p.user]), 0);
+});
+
+test('(goal_reads) deleting the whole person (account delete) leaves no read', async () => {
+  const p = await person();
+  await seedRead(p.user, ['fact:a'], 'all gone');
+  await db.query(`DELETE FROM users WHERE id = $1`, [p.user]);
+  assert.equal(await count(`goal_reads WHERE user_id = $1`, [p.user]), 0);
+});
