@@ -38,11 +38,62 @@ services:
         value: production
       - key: PORT
         value: 3001
+      # ---- Behaviour switches (BR.flags-yaml). The switches the W1 deploy
+      # depends on are listed here with their intended production value, so a
+      # deploy never depends on someone remembering to set one by hand. Not
+      # listed, so left at their code defaults: ENABLE_APPETITE, ENABLE_LEARNING,
+      # ENABLE_RECORD_PATTERNS, AMBIENT_MASTER, ANSWERS_IN_EPISODES
+      # (src/pipelines/podcast.ts), EPISODE_WRITER_STYLE
+      # (src/pipelines/podcast-v2.ts), ENABLE_INTEGRATION_WORKER and
+      # ENABLE_INTEGRATION_SCHEDULER (both follow ENABLE_INTEGRATION_RUNTIME).
+      # ENABLE_ONBOARDING_PIPELINE is also left unset (code default off) for
+      # now: main auto-deploys (BR.autodeploy, #148), so any value here is
+      # live on merge, and until BR.quiet is deployed a failed first episode
+      # is re-made every 2 minutes until the daily spend cap stops it. It
+      # turns on in the BR.quiet PR together with `EPISODE_PLANNER: v2`.
+      # Values only; keys and secrets stay `sync: false` below. Where the code
+      # reads each one: src/index.ts (ENABLE_*), src/pipelines/podcast.ts
+      # (EPISODE_PLANNER*), src/briefs/run-daily-brief-v2.ts (DAILY_PLANNER*).
+      #
       # The daily retry pass. This was "false", which meant nothing in this
       # system ever retried anything: an entry that failed once stayed failed
-      # forever. Two thousand of them did.
+      # forever. Two thousand of them did. Also the daily ingest (5am UTC) and
+      # the weekly episode (Sunday 6am UTC).
       - key: ENABLE_AGENT_CRONS
         value: "true"
+      # The daily brief at 8am UTC, for each person whose brief switch is on.
+      # Off means no brief.
+      - key: ENABLE_DAILY_BRIEF
+        value: "true"
+      # "Material arrived": every minute, for each person whose new material
+      # has settled: links they sent are captured and read for everyone; with
+      # ambient on, the last 7 days are read and researched too. Off means
+      # shared links and new entries wait for the 5am net.
+      - key: ENABLE_MATERIAL_ARRIVALS
+        value: "true"
+      # The ambient researcher's daily pass (7am UTC): up to 6 questions per
+      # person per day on the questions model, for everyone with new material
+      # and ambient on. Off for now: ENABLE_MATERIAL_ARRIVALS already runs the
+      # same research as material settles, so this would spend twice for the
+      # same answers. Set "true" to add it back as a daily net.
+      - key: ENABLE_QUESTION_RESEARCH
+        value: "false"
+      # Which writer makes the weekly episode. The founder's pick (23 Oct) is
+      # EPISODE_PLANNER=v2, the new brain for everyone, but it is NOT set here
+      # yet: main now auto-deploys (BR.autodeploy, #148), so a value here is
+      # live on merge, and v2 is only safe once BR.quiet is deployed (a quiet
+      # or too-thin first episode recorded once, at most 3 tries per person
+      # per day; BEA.8 #139 is related but not it). Until then v2 can loop on
+      # a quiet week, so unset means the legacy Cook A/B/C writer. The BR.quiet
+      # PR adds `EPISODE_PLANNER: v2` here. EPISODE_PLANNER_V2_USERS
+      # (comma-separated ids) stays unset in production: v2 is for everyone,
+      # not a few.
+      # Which planner writes the daily brief. Left unset (legacy writer) until
+      # v2 is signed off: v2 (src/briefs/run-daily-brief-v2.ts) calls the
+      # writer model every day for each person, even when there is nothing
+      # new, where the legacy path makes no model call on a quiet day. To try
+      # it, set DAILY_PLANNER_V2_USERS to a few ids by hand, or DAILY_PLANNER=v2
+      # for everyone.
       - key: ENABLE_INTEGRATION_RUNTIME
         value: "true"
       - key: INTEGRATION_SCHEDULER_POLL_MINUTES
