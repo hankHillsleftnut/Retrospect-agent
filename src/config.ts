@@ -42,7 +42,7 @@ export const config = {
     questionsModel: optional('ANTHROPIC_QUESTIONS_MODEL', 'claude-sonnet-5-5'),
     // Places calendar events the declared rules couldn't (W3.5b): a short,
     // closed-choice label per title, so the smallest model is enough.
-    // Reads each goal's evidence once a day (BR.goal-read); off unless ENABLE_GOAL_READ=true.
+    // Reads one person's evidence once a day (BR.goal-read); off unless ENABLE_GOAL_READ=true.
     goalReadModel: optional('ANTHROPIC_GOAL_READ_MODEL', 'claude-opus-5-5'),
     timeCategoryModel: optional('ANTHROPIC_TIME_CATEGORY_MODEL', 'claude-haiku-5-5'),
     // The claim guard (W6.1): judgement about whether evidence supports a

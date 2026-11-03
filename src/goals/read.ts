@@ -1,22 +1,21 @@
 /**
- * The goal read (BR.goal-read): once a day, one strong model reads each active
- * goal's evidence, in the person's own words, and the reply is stored,
- * versioned, in `goal_reads`. Nothing is shown to anyone here; the check bite
+ * The goal read (BR.goal-read, goals v1): once a day, one strong model reads one PERSON's
+ * evidence, in their own words, and the reply (four cited lines) is stored, versioned, in
+ * `goal_reads`. No goal is needed. Nothing is shown to anyone here; the check bite
  * (BR.goal-read.check) drops any uncited line before anything leaves the brain.
  *
  * Evidence, every item `{ id, kind, at, text }` with the stored text, never re-worded:
- *  - the goal's stated_goal fact (goals bridged from a fact) and its excerpts;
- *  - felt / emotional / said_about_self facts of the last 35 days and their excerpts;
- *  - the existing weekly said-vs-did (readSaidVsDid), one item per goal;
+ *  - the person's stated_goal facts, and felt / emotional / said_about_self facts of the last
+ *    35 days, with their excerpts;
  *  - current answers in the `want` and `in_the_way` domains;
- *  - the person's past yes/no on hypotheses.
+ *  - the person's past yes/no on hypotheses;
+ *  - active goal titles, as plain items.
  * The model may cite only these ids; `cites` is filtered to them in code.
  *
- * Gates, in order, zero model calls on any skip: flag off, no active goals, a
- * read in the last 20 hours, no raw_content newer than the last read, the daily
- * spend cap. One model call per person (all goals in one prompt). A failure
- * throws a GoalReadError carrying a code only: the caller logs the code, and
- * logs never carry a goal title, excerpt or read line.
+ * Gates, in order, zero model calls on any skip: flag off, not on the allowlist
+ * (GOAL_READ_USER_IDS; empty or unset means nobody), a read in the last 20 hours, no raw_content
+ * newer than the last read, too little evidence, the daily spend cap. One model call per person.
+ * A failure throws a GoalReadError carrying a code only: logs never carry a title, excerpt or line.
  */
 
 import { supabase } from '../db/supabase';
@@ -27,52 +26,53 @@ import { countTokens, envInt } from '../services/token-budget';
 import { checkDailySpend, type SpendDecision } from '../pipelines/spend-guard';
 import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
-import { readSaidVsDid, type SaidVsDid } from '../understanding/said-vs-did';
 
 export const READ_INTERVAL_HOURS = 20;
 export const FELT_WINDOW_DAYS = 35;
 export const MAX_GOALS = 12;
+export const MIN_ITEMS_DEFAULT = 6;
 export const MAX_OUTPUT_TOKENS = 4000;
 const HOUR = 3600e3, DAY = 864e5;
 const FELT_PREDICATES = ['felt', 'emotional', 'said_about_self'];
 const ANSWER_DOMAINS = ['want', 'in_the_way'];
 
-export type Skipped = 'off' | 'no_goals' | 'read_today' | 'no_new_content' | 'spend';
+export type Skipped = 'off' | 'not_allowed' | 'read_today' | 'no_new_content' | 'too_little' | 'spend';
 
 /** An error whose message is a code only, so a log line can never carry a person's words. */
 export class GoalReadError extends Error {
   constructor(readonly code: string) { super(code); this.name = 'GoalReadError'; }
 }
 
-export interface EvidenceItem { id: string; kind: string; at: string; text: string; goal?: number }
-export interface GoalRead {
-  said: string; did: string; gap: string;
-  wantOrShould: 'want' | 'should' | 'unclear'; why: string | null;
-  unnamed: string | null; inTheWay: string | null; question: string | null;
-  cites: string[]; guesses: string[];
-}
-type ModelReply = { goals?: Array<Record<string, unknown>> };
+export interface EvidenceItem { id: string; kind: string; at: string; text: string }
+export const LINE_KEYS = ['wants', 'shootingToward', 'whereTheyAre', 'couldAchieve'] as const;
+export type LineKey = (typeof LINE_KEYS)[number];
+export interface ReadLine { text: string; cites: string[] }
+export interface GoalRead { v: 2; lines: Partial<Record<LineKey, ReadLine>>; guesses: LineKey[] }
+type ModelReply = { lines?: Record<string, unknown>; guesses?: unknown };
 
 export interface ReadDeps {
   db?: typeof supabase;
   now?: Date;
   modelName?: string;
   model?: (system: string, prompt: string) => Promise<{ data: ModelReply; usage: ClaudeUsage }>;
-  saidVsDid?: (userId: string) => Promise<{ goals: SaidVsDid[]; usage: ClaudeUsage }>;
   checkSpend?: (userId: string) => Promise<SpendDecision>;
   recordSpend?: (userId: string, kind: SpendKind, lines: CostLine[]) => Promise<number>;
   maxInputTokens?: number;
+  minItems?: number;
+  /** Eval personas (BR.goal-eval): ids that skip the allowlist. Only these ids; the list itself is never widened. */
+  allowUserIds?: string[];
 }
 
-export const GOAL_READ_SYSTEM = `You read a person's goals against the evidence of their own words and their week. You are not a coach: no verdicts, no advice.
-For each goal, say what they SAID, what they DID, and the GAP between the two, quoting their own words where you can.
-Say whether the goal sounds like something they WANT (dejection when it slips) or SHOULD (guilt), with why, quoted; or "unclear".
-Name anything they repeat but never name ("unnamed"), and what seems to be in the way ("inTheWay"), or null.
-Offer at most one gentle question ("question"), or null.
-Cite ONLY evidence ids given to you, in "cites". Put any line that is your guess rather than their words in "guesses".
-Reply with JSON only: {"goals":[{"goal":<goal number>,"said":"","did":"","gap":"","wantOrShould":"want|should|unclear","why":null,"unnamed":null,"inTheWay":null,"question":null,"cites":[],"guesses":[]}]}`;
+export const GOAL_READ_SYSTEM = `You read one person's own words and what they have done, and say four things in plain words, from their own evidence only:
+1. wants: what this person wants.
+2. shootingToward: what they are shooting towards.
+3. whereTheyAre: where they are at right now.
+4. couldAchieve: what they could achieve. This is always your guess.
+Each is at most two sentences, in the second person ("you"), plain and warm. No verdicts, no labels or judgements about them, no advice, no instructions.
+Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites". couldAchieve needs at least two different cites. Put every line that is your guess rather than their words in "guesses"; couldAchieve is always in it.
+Reply with JSON only: {"v":2,"lines":{"wants":{"text":"","cites":[]},"shootingToward":{"text":"","cites":[]},"whereTheyAre":{"text":"","cites":[]},"couldAchieve":{"text":"","cites":[]}},"guesses":["couldAchieve"]}`;
 
-interface GoalRow { id: string; title: string; description: string | null; origin_key: string | null }
+interface GoalRow { id: string; title: string; description: string | null; created_at: string }
 type Row = Record<string, unknown>;
 
 async function rows<T = Row>(q: PromiseLike<{ data: unknown; error: { code?: string } | null }>, what: string): Promise<T[]> {
@@ -88,24 +88,21 @@ const factText = (v: unknown): string => {
 };
 
 /** All the evidence for one person, newest first. */
-export async function buildEvidence(userId: string, goals: GoalRow[], svd: SaidVsDid[], db: typeof supabase, now: Date): Promise<EvidenceItem[]> {
+export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof supabase, now: Date): Promise<EvidenceItem[]> {
   const items: EvidenceItem[] = [];
-  const goalOfFact = new Map<string, number>();
-  goals.forEach((g, i) => { const m = /^fact:(.+)$/.exec(g.origin_key ?? ''); if (m) goalOfFact.set(m[1]!, i + 1); });
   const since = new Date(now.getTime() - FELT_WINDOW_DAYS * DAY).toISOString();
+  type Fact = { id: string; predicate: string; object_value: unknown; created_at: string };
 
-  const stated = goalOfFact.size
-    ? await rows<{ id: string; predicate: string; object_value: unknown; created_at: string }>(
-      db.from(Tables.ASSERTIONS).select('id,predicate,object_value,created_at').eq('user_id', userId).in('id', [...goalOfFact.keys()]), 'stated')
-    : [];
-  const felt = await rows<{ id: string; predicate: string; object_value: unknown; created_at: string }>(
+  const stated = await rows<Fact>(
+    db.from(Tables.ASSERTIONS).select('id,predicate,object_value,created_at').eq('user_id', userId).eq('predicate', 'stated_goal').eq('status', 'active'), 'stated');
+  const felt = await rows<Fact>(
     db.from(Tables.ASSERTIONS).select('id,predicate,object_value,created_at').eq('user_id', userId).in('predicate', FELT_PREDICATES).eq('status', 'active').gte('created_at', since), 'felt');
-  const facts = [...stated, ...felt.filter((f) => !goalOfFact.has(f.id))];
-  for (const f of facts) items.push({ id: `fact:${f.id}`, kind: f.predicate === 'felt' || FELT_PREDICATES.includes(f.predicate) ? f.predicate : 'stated_goal', at: f.created_at, text: factText(f.object_value), goal: goalOfFact.get(f.id) });
+  const facts = [...stated, ...felt];
+  for (const f of facts) items.push({ id: `fact:${f.id}`, kind: f.predicate, at: f.created_at, text: factText(f.object_value) });
   if (facts.length) {
     const ev = await rows<{ id: string; assertion_id: string; excerpt: string | null; created_at: string }>(
       db.from(Tables.ASSERTION_EVIDENCE).select('id,assertion_id,excerpt,created_at').eq('user_id', userId).in('assertion_id', facts.map((f) => f.id)), 'excerpts');
-    for (const e of ev) if (e.excerpt) items.push({ id: `ex:${e.id}`, kind: 'excerpt', at: e.created_at, text: e.excerpt, goal: goalOfFact.get(e.assertion_id) });
+    for (const e of ev) if (e.excerpt) items.push({ id: `ex:${e.id}`, kind: 'excerpt', at: e.created_at, text: e.excerpt });
   }
 
   const answers = await rows<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>(
@@ -116,22 +113,15 @@ export async function buildEvidence(userId: string, goals: GoalRow[], svd: SaidV
     db.from(Tables.HYPOTHESES).select('id,question,status,status_at').eq('user_id', userId).in('status', ['confirmed', 'declined']), 'hypotheses');
   for (const h of hyps) items.push({ id: `hyp:${h.id}`, kind: 'hypothesis', at: h.status_at, text: `${h.question} (they said ${h.status === 'confirmed' ? 'yes' : 'no'})` });
 
-  const titleToNumber = new Map(goals.map((g, i) => [g.id, i + 1]));
-  for (const s of svd) {
-    const n = titleToNumber.get(s.goalId);
-    if (!n) continue;
-    const d = s.did;
-    items.push({ id: `svd:${s.goalId}`, kind: 'said_vs_did', at: s.said.lastMentionedAt ?? s.said.statedAt ?? now.toISOString(), goal: n,
-      text: `stated ${s.said.statedAt}, last mentioned ${s.said.lastMentionedAt ?? 'never'}; this week ${d.hoursThisWeek}h vs usual ${d.hoursUsualWeek}h; ${d.events} calendar events, ${d.contentItems} videos${d.patterns.length ? `; patterns: ${d.patterns.join(', ')}` : ''}` });
-  }
+  for (const g of goals) items.push({ id: `goal:${g.id}`, kind: 'goal_title', at: g.created_at, text: g.description ? `${g.title} — ${g.description}` : g.title });
   return items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id));
 }
 
-const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}${i.goal ? `, goal ${i.goal}` : ''}) ${i.text}`;
+const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) ${i.text}`;
 
 /** The prompt, and the ids that made it in under the token cap (newest evidence kept first). */
-export function buildPrompt(goals: GoalRow[], items: EvidenceItem[], maxInputTokens: number): { prompt: string; included: string[] } {
-  const head = `GOALS\n${goals.map((g, i) => `${i + 1}. ${g.title}${g.description ? ` — ${g.description}` : ''}`).join('\n')}\n\nEVIDENCE (cite by id)\n`;
+export function buildPrompt(items: EvidenceItem[], maxInputTokens: number): { prompt: string; included: string[] } {
+  const head = 'EVIDENCE (cite by id)\n';
   let budget = maxInputTokens - countTokens(GOAL_READ_SYSTEM) - countTokens(head);
   const kept: EvidenceItem[] = [];
   for (const i of items) {
@@ -145,72 +135,71 @@ export function buildPrompt(goals: GoalRow[], items: EvidenceItem[], maxInputTok
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
-/** The model's reply, vetted: unknown goal numbers dropped, cites kept only if in the pack, fields coerced. */
-export function vetReply(reply: ModelReply, goalCount: number, known: Set<string>): Map<number, GoalRead> {
-  if (!Array.isArray(reply?.goals)) throw new GoalReadError('bad_reply');
-  const out = new Map<number, GoalRead>();
-  for (const g of reply.goals) {
-    const n = Number(g?.goal);
-    if (!Number.isInteger(n) || n < 1 || n > goalCount || out.has(n)) continue;
-    const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-    out.set(n, {
-      said: str(g.said) ?? '', did: str(g.did) ?? '', gap: str(g.gap) ?? '',
-      wantOrShould: g.wantOrShould === 'want' || g.wantOrShould === 'should' ? g.wantOrShould : 'unclear',
-      why: str(g.why), unnamed: str(g.unnamed), inTheWay: str(g.inTheWay), question: str(g.question),
-      cites: [...new Set(list(g.cites).filter((c) => known.has(c)))],
-      guesses: list(g.guesses),
-    });
+/**
+ * The model's reply, vetted: unknown line keys dropped, cites kept only if in the pack, text coerced.
+ * couldAchieve needs two different known cites or it is dropped, and is always a guess. Nothing usable -> bad_reply.
+ */
+export function vetReply(reply: ModelReply, known: Set<string>): GoalRead {
+  if (!reply || typeof reply.lines !== 'object' || reply.lines === null || Array.isArray(reply.lines)) throw new GoalReadError('bad_reply');
+  const lines: Partial<Record<LineKey, ReadLine>> = {};
+  for (const key of LINE_KEYS) {
+    const raw = reply.lines[key] as { text?: unknown; cites?: unknown } | undefined;
+    const text = str(raw?.text);
+    if (!text) continue;
+    const cites = [...new Set((Array.isArray(raw?.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && known.has(c)))];
+    if (key === 'couldAchieve' && cites.length < 2) continue;
+    lines[key] = { text, cites };
   }
-  if (!out.size) throw new GoalReadError('bad_reply');
-  return out;
+  const present = LINE_KEYS.filter((k) => lines[k]);
+  if (!present.length) throw new GoalReadError('bad_reply');
+  const said = Array.isArray(reply.guesses) ? reply.guesses : [];
+  const guesses = present.filter((k) => k === 'couldAchieve' || said.includes(k));
+  return { v: 2, lines, guesses };
 }
+
+/** GOAL_READ_USER_IDS: comma list; empty or unset means nobody. */
+export const allowedIds = (): Set<string> => new Set((process.env.GOAL_READ_USER_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean));
 
 export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ goals: number; read: number; skipped: Skipped | null }> {
   if (process.env.ENABLE_GOAL_READ !== 'true') return { goals: 0, read: 0, skipped: 'off' };
+  if (!allowedIds().has(userId) && !(deps.allowUserIds ?? []).includes(userId)) return { goals: 0, read: 0, skipped: 'not_allowed' };
   const db = deps.db ?? supabase;
   const now = deps.now ?? new Date();
   const modelName = deps.modelName ?? config.anthropic.goalReadModel;
 
-  const goals = (await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,origin_key').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals'));
-  if (!goals.length) return { goals: 0, read: 0, skipped: 'no_goals' };
-
-  const [last] = await rows<{ read_at: string }>(db.from(Tables.GOAL_READS).select('read_at').eq('user_id', userId).order('read_at', { ascending: false }).limit(1), 'last');
-  if (last && now.getTime() - Date.parse(last.read_at) < READ_INTERVAL_HOURS * HOUR) return { goals: goals.length, read: 0, skipped: 'read_today' };
+  const [last] = await rows<{ read_at: string }>(db.from(Tables.GOAL_READS).select('read_at').eq('user_id', userId).is('goal_id', null).order('read_at', { ascending: false }).limit(1), 'last');
+  if (last && now.getTime() - Date.parse(last.read_at) < READ_INTERVAL_HOURS * HOUR) return { goals: 0, read: 0, skipped: 'read_today' };
   let fresh = db.from(Tables.RAW_CONTENT).select('id').eq('user_id', userId);
   if (last) fresh = fresh.gt('created_at', last.read_at);
-  if (!(await rows(fresh.limit(1), 'fresh')).length) return { goals: goals.length, read: 0, skipped: 'no_new_content' };
+  if (!(await rows(fresh.limit(1), 'fresh')).length) return { goals: 0, read: 0, skipped: 'no_new_content' };
+
+  const goals = await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,created_at').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals');
+  const items = await buildEvidence(userId, goals, db, now);
+  if (items.length < (deps.minItems ?? envInt('GOAL_READ_MIN_ITEMS', MIN_ITEMS_DEFAULT))) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
   const decision = await (deps.checkSpend ?? ((u) => checkDailySpend(u, { now, db })))(userId);
   if (!decision.allowed) return { goals: goals.length, read: 0, skipped: 'spend' };
 
-  const judge = deps.saidVsDid ?? (async (u: string) => { const r = await readSaidVsDid(u, db, now); return { goals: r.goals, usage: r.usage }; });
-  const svd = await judge(userId).catch(() => ({ goals: [] as SaidVsDid[], usage: { inputTokens: 0, outputTokens: 0 } }));
   let usage: ClaudeUsage = { inputTokens: 0, outputTokens: 0 };
   try {
-    const items = await buildEvidence(userId, goals, svd.goals, db, now);
-    const { prompt, included } = buildPrompt(goals, items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000));
+    const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000));
     const call = deps.model ?? ((s, p) => claudeJsonCompletion<ModelReply>(s, p, { model: modelName, maxTokens: MAX_OUTPUT_TOKENS }));
     let reply: { data: ModelReply; usage: ClaudeUsage };
     try { reply = await call(GOAL_READ_SYSTEM, prompt); } catch { throw new GoalReadError('model_call'); }
     usage = reply.usage;
-    const vetted = vetReply(reply.data, goals.length, new Set(included));
+    const read = vetReply(reply.data, new Set(included));
 
-    const ids = [...vetted.keys()].map((n) => goals[n - 1]!.id);
-    const prior = await rows<{ goal_id: string; version: number }>(db.from(Tables.GOAL_READS).select('goal_id,version').eq('user_id', userId).in('goal_id', ids), 'versions');
-    const maxVersion = new Map<string, number>();
-    for (const p of prior) maxVersion.set(p.goal_id, Math.max(maxVersion.get(p.goal_id) ?? 0, p.version));
-    const runKey = `goal-read:${now.toISOString().slice(0, 10)}`;
-    const inserts = [...vetted].map(([n, read]) => ({
-      user_id: userId, goal_id: goals[n - 1]!.id, version: (maxVersion.get(goals[n - 1]!.id) ?? 0) + 1, run_key: runKey,
+    const prior = await rows<{ version: number }>(db.from(Tables.GOAL_READS).select('version').eq('user_id', userId).is('goal_id', null).order('version', { ascending: false }).limit(1), 'versions');
+    const { error } = await db.from(Tables.GOAL_READS).insert({
+      user_id: userId, goal_id: null, version: (prior[0]?.version ?? 0) + 1, run_key: `goal-read:${now.toISOString().slice(0, 10)}`,
       read_at: now.toISOString(), model: modelName, evidence_ids: included, read,
       input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
-    }));
-    const { error } = await db.from(Tables.GOAL_READS).insert(inserts);
+    });
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
-    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} in=${usage.inputTokens} out=${usage.outputTokens}`);
-    return { goals: goals.length, read: inserts.length, skipped: null };
+    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} in=${usage.inputTokens} out=${usage.outputTokens}`);
+    return { goals: goals.length, read: 1, skipped: null };
   } finally {
-    const lines = usageLines([{ model: modelName, usage }, { model: config.anthropic.timeCategoryModel, usage: svd.usage }]);
+    const lines = usageLines([{ model: modelName, usage }]);
     if (lines.length) await (deps.recordSpend ?? recordSpend)(userId, 'goal_read', lines).catch(() => 0);
   }
 }
