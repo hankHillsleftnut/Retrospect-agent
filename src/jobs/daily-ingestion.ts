@@ -17,6 +17,7 @@ import { SENT_TYPES } from '../planner/daily';
 import { refreshRecordBehaviour } from '../brain/record-patterns';
 import { placeUnrecognisedEvents } from '../brain/place-events';
 import { applyGoalLifecycle } from '../goals/lifecycle';
+import { readGoals } from '../goals/read';
 import { bridgeGoals } from '../goals/bridge';
 
 /**
@@ -62,6 +63,10 @@ export async function runDailyIngestion(): Promise<void> {
       await bridgeGoals(userId).catch((err) => console.warn(`[goals-bridge] user=${userId} ${(err as Error).message}`));
       // Goals merge and expire (goal 7); deterministic, no model cost.
       await applyGoalLifecycle(userId);
+      // The goal read (BR.goal-read): off unless ENABLE_GOAL_READ=true; a failure never stops ingestion. Logs carry counts only.
+      await readGoals(userId)
+        .then((r) => { if (r.skipped !== 'off') console.log(`[goal-read] user=${userId} goals=${r.goals} read=${r.read} skipped=${r.skipped ?? 'none'}`); })
+        .catch((err) => console.warn(`[goal-read] user=${userId} failed`, (err as Error).name));
       // Anything still without a meaning vector becomes searchable (S1.3).
       await embedMissing(userId);
       // Lint on a schedule (goal 5): finds rot and records it; never repairs. A failure here never stops ingestion.

@@ -6,6 +6,8 @@ export const Tables = {
   USERS: 'users',
   RAW_CONTENT: 'raw_content',
   GOALS: 'goals',
+  GOAL_READS: 'goal_reads',
+  HYPOTHESES: 'hypotheses',
   OBSERVATIONS: 'observations',
   INSIGHTS: 'insights',
   PODCAST_EPISODES: 'podcast_episodes',
