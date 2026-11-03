@@ -4,7 +4,7 @@
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkRead, recheck, type PackItem } from '../src/goals/read-check';
-import { readGoals, type GoalRead, type ReadDeps } from '../src/goals/read';
+import { readGoals, GOAL_READ_SYSTEM, type GoalRead, type ReadDeps } from '../src/goals/read';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
@@ -142,4 +142,20 @@ test('recheck reloads the evidence and matches the stored check; writes nothing'
   const r = await recheck(supabase, id);
   assert.deepEqual(r.checked, before.checked);
   assert.deepEqual(await stored(user), before);
+});
+
+test('a realistic model reply, as the prompt asks for it, passes the check end to end with every line kept', async () => {
+  assert.match(GOAL_READ_SYSTEM, /EXACTLY/);
+  assert.match(GOAL_READ_SYSTEM, /couldAchieve is always your guess/);
+  const { user, ids } = await seed();
+  const reply = { v: 2, lines: {
+    wants: { text: 'You want to run a race, and said "I want to run a half marathon".', cites: [ids[1]!] },
+    shootingToward: { text: 'You are heading toward a race, and said "I keep putting it off" about getting there.', cites: [ids[0]!, ids[5]!] },
+    whereTheyAre: { text: 'Right now you describe feeling "I feel flat".', cites: [ids[3]!] },
+    couldAchieve: { text: 'You could run that half marathon once the putting off eases.', cites: [ids[1]!, ids[5]!] },
+  }, guesses: ['shootingToward', 'couldAchieve'] };
+  await readGoals(user, deps(reply));
+  const row = await stored(user);
+  assert.deepEqual(Object.keys(row.checked!.lines).sort(), ['couldAchieve', 'shootingToward', 'wants', 'whereTheyAre']);
+  assert.deepEqual(row.checked!.dropped, {});
 });

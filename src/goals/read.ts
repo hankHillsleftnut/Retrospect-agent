@@ -75,7 +75,9 @@ export const GOAL_READ_SYSTEM = `You read one person's own words and what they h
 3. whereTheyAre: where they are at right now.
 4. couldAchieve: what they could achieve. This is always your guess.
 Each is at most two sentences, in the second person ("you"), plain and warm. No verdicts, no labels or judgements about them, no advice, no instructions.
-Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites". couldAchieve needs at least two different cites. Put every line that is your guess rather than their words in "guesses"; couldAchieve is always in it.
+Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites".
+wants, shootingToward and whereTheyAre must each include one short quote of their own words, copied EXACTLY (same letters, no changes) from one of the evidence items you cite for that line, inside double quotation marks, e.g. You said "I want to run a half marathon". Never put words in quotation marks that are not copied exactly from a cited item. A line you cannot support with an exact quote goes in "guesses" instead (it still needs a cite).
+couldAchieve is always your guess: cite at least two different items, no quotation marks needed, and always list it in "guesses".
 Reply with JSON only: {"v":2,"lines":{"wants":{"text":"","cites":[]},"shootingToward":{"text":"","cites":[]},"whereTheyAre":{"text":"","cites":[]},"couldAchieve":{"text":"","cites":[]}},"guesses":["couldAchieve"]}`;
 
 interface GoalRow { id: string; title: string; description: string | null; created_at: string }
