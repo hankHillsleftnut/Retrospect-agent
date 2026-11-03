@@ -11,7 +11,7 @@ import { requireInternalSecret, requireInternalSecretOrLocalDev } from '../src/m
  * and the cron table carries the same eight ENABLE_* switches. Nothing moves.
  */
 
-/** The protected prefixes in src/index.ts @ 4775b20, in mount order. */
+/** The protected prefixes in src/index.ts @ ed73932 (4775b20 + BE1.6's /lineage), in mount order. */
 const PROTECTED_PREFIXES = [
   '/ingest',
   '/cook0',
@@ -31,6 +31,7 @@ const PROTECTED_PREFIXES = [
   '/briefs',
   '/users',
   '/portrait',
+  '/lineage',
 ];
 
 /** The switches src/index.ts @ 4775b20 read: five cron jobs and the three integration-runtime ones. */
@@ -66,7 +67,7 @@ function isRouter(handle: unknown): boolean {
   return typeof handle === 'function' && Array.isArray((handle as { stack?: unknown }).stack);
 }
 
-test('buildApp() mounts the 18 protected prefixes, each as requireInternalSecret then its router, in the old order', () => {
+test('buildApp() mounts the 19 protected prefixes, each as requireInternalSecret then its router, in the old order', () => {
   const app = buildApp();
   const layers = layersOf(app);
   // Walk the stack in order: a protected mount is two consecutive layers on the same prefix.
