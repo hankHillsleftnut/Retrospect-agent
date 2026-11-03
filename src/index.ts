@@ -28,6 +28,7 @@ import { runsRouter } from './routes/runs';
 import { integrationsRouter } from './routes/integrations';
 import { usersRouter } from './routes/users';
 import { portraitRouter } from './routes/portrait';
+import { lineageRouter } from './routes/lineage';
 import { runDailyIngestion } from './jobs/daily-ingestion';
 import { runWeeklyPodcasts } from './jobs/weekly-podcast';
 import { startIntegrationSchedulerLoop } from './jobs/integration-scheduler';
@@ -70,6 +71,7 @@ app.use('/integrations', requireInternalSecret, integrationsRouter);
 app.use('/briefs', requireInternalSecret, briefsRouter);
 app.use('/users', requireInternalSecret, usersRouter);
 app.use('/portrait', requireInternalSecret, portraitRouter);
+app.use('/lineage', requireInternalSecret, lineageRouter);
 
 app.get('/', (_req, res) => {
   res.redirect('/runs');
