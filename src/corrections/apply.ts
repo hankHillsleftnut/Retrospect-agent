@@ -22,7 +22,7 @@ export function answerClaimKey(questionId: number, answer: string | null): strin
 }
 
 /** Claims already out of play (retired, rejected, superseded): they can't count as support. */
-async function inactiveClaims(userId: string, db: Db): Promise<Set<string>> {
+export async function inactiveClaims(userId: string, db: Db): Promise<Set<string>> {
   const out = new Set<string>();
   const add = (kind: ClaimKind, rows: Array<{ id: string }>) => rows.forEach((r) => out.add(`${kind}:${r.id}`));
   add('fact', await selectAll<{ id: string }>((f, t) => db.from('assertions').select('id').eq('user_id', userId).neq('status', 'active').order('id').range(f, t)));
@@ -33,7 +33,7 @@ async function inactiveClaims(userId: string, db: Db): Promise<Set<string>> {
 }
 
 /** The current lineage. Answer evidence comes straight from its table so retired edges stay out. */
-async function currentEdges(userId: string, db: Db): Promise<Edge[]> {
+export async function currentEdges(userId: string, db: Db): Promise<Edge[]> {
   const rows = await selectAll<{ claim_kind: ClaimKind; claim_id: string; evidence_kind: Edge['evidence']['kind']; evidence_id: string; role: string | null }>(
     (f, t) => db.from('claim_edges').select('claim_kind,claim_id,evidence_kind,evidence_id,role').eq('user_id', userId).neq('claim_kind', 'answer').order('claim_id').order('evidence_id').range(f, t));
   const answers = await selectAll<{ answer_id: string; assertion_id: string | null; pattern_id: string | null; raw_content_id: string | null; stance: string | null }>(

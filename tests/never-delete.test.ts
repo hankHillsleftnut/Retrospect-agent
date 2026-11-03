@@ -17,6 +17,10 @@ const CLAIM_TABLES = ['assertions', 'assertion_evidence', 'behavior_patterns', '
 /** Deletes that are right: the person asked for their data to go. */
 const ALLOWED: Array<{ where: string; table: string; why: string }> = [
   { where: 'delete_integration_connection_data', table: 'assertions', why: 'disconnecting a source removes what came from it (privacy, at the person\'s request)' },
+  // BR.forget (migration 157, rule K7): the person deletes an entry, and every claim whose support ran only
+  // through it goes with it. A retired row would still hold the words, so these are deletes, not retirements.
+  ...['assertions', 'assertion_evidence', 'behavior_patterns', 'behavior_pattern_facts', 'behavior_pattern_whys', 'question_answers', 'answer_evidence']
+    .map((table) => ({ where: 'forget_entry', table, why: 'forgetting an entry removes everything taken from it (K7, at the person\'s request)' })),
 ];
 
 /** Deletes that break the rule and are scheduled to become retirements. */
