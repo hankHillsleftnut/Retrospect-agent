@@ -1,14 +1,20 @@
 import { Router } from 'express';
 import { supabase } from '../db/supabase';
+import { buildInfo } from '../health/build-info';
 
 export const healthRouter = Router();
 
+// `commit` and `builtAt` say which build answered, so a deploy can be checked
+// from outside (BR.health-sha). "unknown" means nothing told us, not a guess.
 healthRouter.get('/', async (_req, res) => {
   const { error } = await supabase.from('users').select('id').limit(1);
+  const build = buildInfo();
   res.json({
     status: error ? 'degraded' : 'ok',
     timestamp: new Date().toISOString(),
     db: error ? error.message : 'reachable',
+    commit: build.commit,
+    builtAt: build.builtAt,
   });
 });
 
