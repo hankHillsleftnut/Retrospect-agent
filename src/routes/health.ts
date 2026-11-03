@@ -16,7 +16,7 @@ export function healthBody(
   env: NodeJS.ProcessEnv = process.env,
 ) {
   return {
-    status: dbError ? 'degraded' : 'ok',
+    status: dbError !== null ? 'degraded' : 'ok',
     timestamp: new Date().toISOString(),
     db: dbError ?? 'reachable',
     commit: build.commit,

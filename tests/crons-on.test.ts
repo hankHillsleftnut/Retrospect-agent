@@ -31,6 +31,11 @@ test('loopsOn reads the loop flag, else the runtime fallback', () => {
     ['scheduler'],
   );
   assert.deepEqual(loopsOn({}), []);
+  assert.deepEqual(loopsOn({ ENABLE_INTEGRATION_WORKER: 'true' }), ['worker']);
+  assert.deepEqual(
+    loopsOn({ ENABLE_INTEGRATION_RUNTIME: 'false', ENABLE_INTEGRATION_SCHEDULER: 'true' }),
+    ['scheduler'],
+  );
 });
 
 test('cronsOn never leaks a value or another env key', () => {
@@ -59,6 +64,7 @@ test('healthBody answers crons and loops plus the five existing keys, nothing el
   const degraded = healthBody({ commit: 'unknown', builtAt: null }, 'connect refused', {});
   assert.equal(degraded.status, 'degraded');
   assert.equal(degraded.db, 'connect refused');
+  assert.equal(healthBody({ commit: 'x', builtAt: null }, '', {}).status, 'degraded');
   assert.deepEqual(degraded.crons, []);
   assert.deepEqual(degraded.loops, []);
 });
