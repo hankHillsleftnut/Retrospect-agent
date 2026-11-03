@@ -7,7 +7,7 @@
  * into *delete* (its support ran only through this entry; a retired row would
  * still hold the words, so it is deleted, not retired) or *weaken* (it keeps
  * other support and loses only its edges to the entry and to the deleted
- * claims). `forget_entry` (migration 157) applies the whole plan in one
+ * claims). `forget_entry` (migration 157, re-declared by 158) applies the whole plan in one
  * transaction, every statement scoped to the person, and deletes the entry
  * last; any failure rolls everything back. The plan is read outside that
  * transaction, so the function takes a per-person lock and refuses (40001) a
@@ -49,7 +49,7 @@ export const KEPT_ON_FORGET: Record<string, string> = {
 };
 
 /**
- * Tables forget_entry (migration 157) touches; the sweep test checks the function body names each.
+ * Tables forget_entry (migration 157, re-declared by 158) touches; the sweep test checks the function body names each.
  * pipeline_run_traces: only the ingest traces naming the entry (inputs_snapshot.raw_content_ids) go,
  * because they hold prose (the understanding document); a podcast trace names no entry and holds the
  * episode's inputs, so it stays with the episode (the founder question in the PR).

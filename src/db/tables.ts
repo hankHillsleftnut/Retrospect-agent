@@ -7,6 +7,7 @@ export const Tables = {
   RAW_CONTENT: 'raw_content',
   GOALS: 'goals',
   GOAL_READS: 'goal_reads',
+  GOAL_FORGET_EPOCH: 'goal_forget_epoch',
   HYPOTHESES: 'hypotheses',
   OBSERVATIONS: 'observations',
   INSIGHTS: 'insights',

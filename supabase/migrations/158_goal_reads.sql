@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS goal_reads (
   output_tokens INTEGER NOT NULL DEFAULT 0,
   checked       JSONB,
   checked_at    TIMESTAMPTZ,
+  forget_seen   BIGINT NOT NULL DEFAULT 0,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (goal_id, version)
 );
@@ -39,6 +40,49 @@ CREATE INDEX IF NOT EXISTS idx_goal_reads_user_read_at ON goal_reads (user_id, r
 ALTER TABLE goal_reads ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON goal_reads FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON goal_reads TO service_role;
+
+-- ----------------------------------------------------------------------------
+-- The forget guard. A read takes tens of seconds (one model call) between
+-- building its evidence and inserting. A forget that commits in that window
+-- would otherwise be followed by an insert of the forgotten words. So:
+--  * goal_forget_epoch(user_id, n): forget_entry bumps n, inside its own
+--    transaction (step 6d below), for the person it forgets from;
+--  * the read captures n BEFORE it builds its evidence and stores it as
+--    goal_reads.forget_seen;
+--  * a BEFORE INSERT trigger takes forget_entry's advisory lock (the same
+--    key) and refuses the row if n has moved. Insert first: forget's 6d
+--    deletes the row. Forget first: the insert sees the new n and is refused
+--    (SQLSTATE GR001). The lock makes the check and the forget not interleave.
+-- This also covers a read that quoted a weakened fact that still exists: it
+-- is the forget itself that is detected, not a gone id.
+-- 159 (BR.forget-mark) re-declares forget_entry and MUST keep the epoch bump
+-- in step 6d, or the guard silently stops working (tests/goal-read.test.ts).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS goal_forget_epoch (
+  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  n       BIGINT NOT NULL DEFAULT 0
+);
+ALTER TABLE goal_forget_epoch ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON goal_forget_epoch FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON goal_forget_epoch TO service_role;
+
+CREATE OR REPLACE FUNCTION goal_reads_forget_guard() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE v_n BIGINT;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('forget_entry:' || NEW.user_id::text, 0));
+    SELECT n INTO v_n FROM goal_forget_epoch WHERE user_id = NEW.user_id;
+    IF COALESCE(v_n, 0) <> NEW.forget_seen THEN
+        RAISE EXCEPTION 'goal_reads: a forget landed after the evidence was read' USING ERRCODE = 'GR001';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION goal_reads_forget_guard() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_goal_reads_forget_guard ON goal_reads;
+CREATE TRIGGER trg_goal_reads_forget_guard BEFORE INSERT ON goal_reads
+  FOR EACH ROW EXECUTE FUNCTION goal_reads_forget_guard();
 
 -- ============================================================================
 -- 158 (part 2): forget_entry also removes the person's goal reads
@@ -291,6 +335,10 @@ BEGIN
     --     of the person's reads, checked or not, in this transaction: more, not
     --     less. The next daily read rebuilds one from what is left. Only a
     --     forget that finds the entry reaches here; an absent id returned above.
+    --     It also bumps the person's forget epoch, so a read already in flight
+    --     (evidence read before this commit) is refused at insert by the guard.
+    INSERT INTO goal_forget_epoch (user_id, n) VALUES (p_user, 1)
+        ON CONFLICT (user_id) DO UPDATE SET n = goal_forget_epoch.n + 1;
     DELETE FROM goal_reads WHERE user_id = p_user;
     GET DIAGNOSTICS n_reads = ROW_COUNT;
 

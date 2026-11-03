@@ -37,7 +37,7 @@ const HOUR = 3600e3, DAY = 864e5;
 const FELT_PREDICATES = ['felt', 'emotional', 'said_about_self'];
 const ANSWER_DOMAINS = ['want', 'in_the_way'];
 
-export type Skipped = 'off' | 'not_allowed' | 'read_today' | 'no_new_content' | 'too_little' | 'spend';
+export type Skipped = 'off' | 'not_allowed' | 'read_today' | 'no_new_content' | 'too_little' | 'spend' | 'forgotten';
 
 /** An error whose message is a code only, so a log line can never carry a person's words. */
 export class GoalReadError extends Error {
@@ -180,6 +180,11 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   const now = deps.now ?? new Date();
   const modelName = deps.modelName ?? config.anthropic.goalReadModel;
 
+  // The person's forget epoch, captured BEFORE any evidence is read. The insert carries it and the database refuses the
+  // row if a forget has committed since (migration 158 guard), so words forgotten during the model call are never stored.
+  const [epoch] = await rows<{ n: number | string }>(db.from(Tables.GOAL_FORGET_EPOCH).select('n').eq('user_id', userId).limit(1), 'epoch');
+  const forgetSeen = Number(epoch?.n ?? 0);
+
   const [last] = await rows<{ read_at: string }>(db.from(Tables.GOAL_READS).select('read_at').eq('user_id', userId).is('goal_id', null).order('read_at', { ascending: false }).limit(1), 'last');
   if (last && now.getTime() - Date.parse(last.read_at) < READ_INTERVAL_HOURS * HOUR) return { goals: 0, read: 0, skipped: 'read_today' };
   let fresh = db.from(Tables.RAW_CONTENT).select('id').eq('user_id', userId);
@@ -215,10 +220,13 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     const prior = await rows<{ version: number }>(db.from(Tables.GOAL_READS).select('version').eq('user_id', userId).is('goal_id', null).order('version', { ascending: false }).limit(1), 'versions');
     const { error } = await db.from(Tables.GOAL_READS).insert({
       user_id: userId, goal_id: null, version: (prior[0]?.version ?? 0) + 1, run_key: `goal-read:${now.toISOString().slice(0, 10)}`,
-      read_at: now.toISOString(), model: modelName, evidence_ids: included, read,
+      read_at: now.toISOString(), model: modelName, evidence_ids: included, read, forget_seen: forgetSeen,
       input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
     });
     // Two runs at once: the other one stored this version first. Already read, not a failure (both paid; both recorded).
+    // A forget landed after the evidence was read: nothing is stored (the reply was still paid for and is recorded
+    // below); the next daily read rebuilds. Code only in the log.
+    if (error?.code === 'GR001') { console.warn(`[goal-read] user=${userId} code=forgotten_during_read`); return { goals: goals.length, read: 0, skipped: 'forgotten' }; }
     if (error?.code === '23505') return { goals: goals.length, read: 0, skipped: 'read_today' };
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
     console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} in=${usage.inputTokens} out=${usage.outputTokens}`);

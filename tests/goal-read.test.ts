@@ -10,6 +10,7 @@ import { countTokens } from '../src/services/token-budget';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
+import { forgetEntry } from '../src/forget/entry';
 
 let db: PGlite;
 before(async () => {
@@ -361,13 +362,20 @@ test('(o) token cap: evidence beyond it is left out of the prompt and of evidenc
   assert.ok(included.length >= 2 && included.length < items.length, `the cap trims some, not all (kept ${included.length} of ${items.length})`);
   assert.equal(buildPrompt(items, 1_000_000).included.length, items.length);
   const trimmed = items.map((i) => i.id).filter((id) => !included.includes(id));
-  const h = harness({ cite: () => [included[0]!, included[1]!, trimmed[0]!], extra: { maxInputTokens: cap, minItems: 2 } });
+  // The reply itself holds the left-out id (the default harness keeps only two cites, which made this vacuous).
+  const reply = { v: 2, lines: {
+    wants: lineOf([included[0]!, trimmed[0]!]),
+    shootingToward: lineOf([trimmed[0]!]),
+    couldAchieve: lineOf([included[0]!, included[1]!, trimmed[0]!]),
+  }, guesses: [] };
+  const h = harness({ replies: [reply], extra: { maxInputTokens: cap, minItems: 2 } });
   await readGoals(p.user, h.deps);
   for (const id of trimmed) assert.ok(!h.prompts[0]!.includes(`[${id}]`), `left-out ${id} is not in the prompt`);
   const row = (await readRows(p.user))[0]!;
   assert.deepEqual(row.evidence_ids.slice().sort(), included.slice().sort(), 'evidence_ids is what the model saw');
-  for (const l of Object.values(row.read.lines)) assert.ok(!l.cites.includes(trimmed[0]!), 'a cite of an id the model never saw is dropped');
-  assert.ok(row.read.lines.couldAchieve, 'the two seen cites stay');
+  assert.deepEqual(row.read.lines.couldAchieve!.cites, [included[0], included[1]], 'the left-out cite is trimmed out of a line that keeps its two seen cites');
+  assert.deepEqual(row.read.lines.wants!.cites, [included[0]]);
+  assert.equal(row.read.lines.shootingToward, undefined, 'a line that cites only a left-out id is dropped');
 });
 
 test('(o2) the cap counts too: if less than the minimum survives trimming, no call and no spend', async () => {
@@ -450,4 +458,77 @@ test('(t) under the cap the person\'s own stated goal survives even when it is o
   assert.ok(included.length < items.length, 'the cap trims');
   assert.ok(included.includes('fact:old-goal'), 'the stated goal is kept first');
   assert.ok(prompt.indexOf('fact:old-goal') > prompt.indexOf('fact:felt-'), 'the prompt stays newest first');
+});
+
+
+// ── a forget that lands during the model call (158 guard): real database, the forget runs inside the model stub ──
+
+async function forgetDuring(user: string, rawId: string) {
+  await db.exec('SET ROLE service_role');
+  try { return await forgetEntry(user, rawId, { db: supabase, storage: () => ({ remove: async () => ({ data: [], error: null }) }) as never, log: () => undefined }); }
+  finally { await db.exec('RESET ROLE'); }
+}
+const withForgetInCall = (h: ReturnType<typeof harness>, act: () => Promise<void>) => {
+  const inner = h.deps.model!;
+  h.deps.model = async (s, p) => { await act(); return inner(s, p); };
+};
+const rawOf = async (user: string, like: string) => (await one<{ id: string }>(`SELECT id FROM raw_content WHERE user_id = $1 AND content LIKE $2`, [user, like])).id;
+
+test('(r) a forget that commits during the model call: nothing is stored, the paid reply is recorded, the next daily read rebuilds', async () => {
+  const p = await seedPerson('romeo');
+  const raw = await rawOf(p.user, '%I keep saying I will run');
+  const h = harness();
+  let forgot = false;
+  withForgetInCall(h, async () => { forgot = (await forgetDuring(p.user, raw)).forgotten; });
+  const r = await readGoals(p.user, h.deps);
+  assert.ok(forgot, 'the forget ran inside the call and committed');
+  assert.equal(r.skipped, 'forgotten');
+  assert.equal(r.read, 0);
+  assert.equal(await countRows(p.user), 0, 'no row carries the forgotten words');
+  assert.equal(h.recorded.length, 1, 'the reply was paid for and is recorded');
+  assert.equal((await db.query(`SELECT 1 FROM raw_content WHERE id = $1`, [raw])).rows.length, 0);
+});
+
+test('(r2) a forget that only weakens a fact the read quoted (the fact still exists): nothing is stored either', async () => {
+  const p = await seedPerson('rosa');
+  const first = await rawOf(p.user, '%I keep saying I will run');
+  const second = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'rosa second telling', '2026-11-01T09:00:00Z') RETURNING id`, [p.user])).id;
+  const fact = (await one<{ id: string }>(`SELECT id FROM assertions WHERE user_id = $1 AND predicate = 'stated_goal'`, [p.user])).id;
+  await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1, $2, $3, 'supports', 'rosa second telling')`, [p.user, fact, second]);
+  const h = harness();
+  withForgetInCall(h, async () => { await forgetDuring(p.user, second); });
+  const r = await readGoals(p.user, h.deps);
+  assert.equal(r.skipped, 'forgotten');
+  assert.equal(await countRows(p.user), 0);
+  assert.equal((await db.query(`SELECT 1 FROM assertions WHERE id = $1`, [fact])).rows.length, 1, 'the fact is still there: gone ids alone would not have caught this');
+  assert.equal((await db.query(`SELECT 1 FROM raw_content WHERE id = $1`, [first])).rows.length, 1);
+});
+
+test('(r3) no forget in between: the read stores; a forget of someone else mid-call does not block it; after a forget the next read rebuilds', async () => {
+  const p = await seedPerson('rufus');
+  const q = await seedPerson('rita');
+  const h = harness();
+  withForgetInCall(h, async () => { await forgetDuring(q.user, await rawOf(q.user, '%I keep saying I will run')); });
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  assert.equal(await countRows(p.user), 1);
+  // A forget on p afterwards empties the card (reads deleted) but not the gate: the next daily read rebuilds from what is left.
+  const extra = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'rufus a later note', '2026-11-02T20:00:00Z') RETURNING id`, [p.user])).id;
+  await forgetDuring(p.user, extra);
+  assert.equal(await countRows(p.user), 0, 'forget emptied the card');
+  const h2 = harness();
+  const again = await readGoals(p.user, { ...h2.deps, now: hoursAfter(24) });
+  assert.equal(again.skipped, null, 'a person whose reads were deleted is not skipped by the no-new-content gate');
+  assert.equal(await countRows(p.user), 1);
+  assert.equal((await readRows(p.user))[0]!.version, 1);
+});
+
+test('(r4) a second forget during a later read still refuses it (the epoch moves every time, not only the first)', async () => {
+  const p = await seedPerson('rex');
+  const mk = async (t: string) => (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', $2, '2026-11-02T20:00:00Z') RETURNING id`, [p.user, t])).id;
+  await forgetDuring(p.user, await mk('rex one'));
+  const second = await mk('rex two');
+  const h = harness();
+  withForgetInCall(h, async () => { await forgetDuring(p.user, second); });
+  assert.equal((await readGoals(p.user, h.deps)).skipped, 'forgotten');
+  assert.equal(await countRows(p.user), 0);
 });
