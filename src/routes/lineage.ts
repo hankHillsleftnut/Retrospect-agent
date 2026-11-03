@@ -17,7 +17,8 @@ export function makeLineageRouter(deps: Partial<LineageDeps> = {}): Router {
 
   /**
    * GET /lineage/:userId/entry/:rawContentId
-   * `{ reading: "read" | "waiting", items: [{ kind, id, text, confidence }] }`:
+   * `{ reading: "read" | "waiting", items: [{ kind, id, text, confidence }] }`
+   * (confidence is a number, or null when the claim carries none):
    * the live facts, answers and patterns the entry supports, in the order
    * Retro took them (src/brain/entry-took.ts). No model call. An entry that is
    * not this person's answers waiting with no items.

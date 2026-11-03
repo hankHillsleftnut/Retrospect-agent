@@ -139,6 +139,11 @@ test('(c) retired or superseded facts, rejected or retired answers and non-live 
   const superseded = await fact(user, self, { text: 'superseded' }, '2026-03-01T00:00:02Z', { validTo: '2026-03-02T00:00:00Z' });
   const contradicted = await fact(user, self, { text: 'contradicted' }, '2026-03-01T00:00:03Z', { status: 'contradicted' });
   for (const f of [live, retired, superseded, contradicted]) await evidence(user, f, e);
+  // Live facts the entry argues against or only frames: not what Retro took from it.
+  const arguedAgainst = await fact(user, self, { text: 'argued against' }, '2026-03-01T00:00:04Z');
+  await evidence(user, arguedAgainst, e, 'contradicts');
+  const framed = await fact(user, self, { text: 'framed' }, '2026-03-01T00:00:05Z');
+  await evidence(user, framed, e, 'context');
   const p = await pattern(user, 'Live', '2026-03-02T00:00:00Z', { facts: [live] });
   await pattern(user, 'Candidate', '2026-03-02T00:00:01Z', { facts: [live], status: 'candidate' });
   await pattern(user, 'Retired', '2026-03-02T00:00:02Z', { facts: [live], status: 'retired' });
@@ -149,9 +154,18 @@ test('(c) retired or superseded facts, rejected or retired answers and non-live 
   await answer(user, 7, 'rejected', e, '2026-03-03T00:00:01Z', { verdict: 'rejected' });
   await answer(user, 8, 'retired', e, '2026-03-03T00:00:02Z', { status: 'retired' });
   const confirmed = await answer(user, 9, 'confirmed', e, '2026-03-03T00:00:03Z', { verdict: 'confirmed' });
+  // A live answer this entry contradicts (supported by another entry): planted
+  // by hand, in one transaction, since record_answer only writes support.
+  const other = await entry(user, 'another day');
+  await db.transaction(async (tx) => {
+    const against = (await tx.query<{ id: string }>(`INSERT INTO question_answers (user_id, question_id, answer, derived_by, derivation_key, created_at) VALUES ($1, 7, 'argued against', 'first_pass', $2, '2026-03-03T00:00:04Z') RETURNING id`, [user, `d-${rnd()}`])).rows[0]!.id;
+    await tx.query(`INSERT INTO answer_evidence (user_id, answer_id, stance, raw_content_id, kind_id, source_key, observed_at, excerpt) VALUES ($1, $2, 'supports', $3, 'record', 'rc-s', NOW(), 'x')`, [user, against, other]);
+    await tx.query(`INSERT INTO answer_evidence (user_id, answer_id, stance, raw_content_id, kind_id, source_key, observed_at, excerpt) VALUES ($1, $2, 'contradicts', $3, 'record', 'rc-c', NOW(), 'x')`, [user, against, e]);
+  });
 
   const r = await readEntryTook(user, e);
-  assert.deepEqual(r.items.map((i) => i.id), [live, p, ok, confirmed]);
+  assert.deepEqual(r.items.map((i) => i.id), [live, p, ok, confirmed], 'contradicts and context evidence rows list nothing');
+  assert.deepEqual(r.items.map((i) => i.text), ['live', 'Live', 'kept', 'confirmed']);
 });
 
 test('(d) at most MAX_ITEMS, the first in take order', async () => {

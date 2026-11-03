@@ -37,7 +37,8 @@ export interface TookItem {
   kind: TookKind;
   id: string;
   text: string;
-  confidence: number;
+  /** null when the claim carries no confidence (never NaN). */
+  confidence: number | null;
 }
 
 export interface EntryTook {
@@ -60,6 +61,14 @@ function factText(objectValue: unknown): string {
   return '';
 }
 
+/** A numeric column as a number, null when it is null; never NaN. */
+function conf(v: unknown, digits?: number): number | null {
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  if (Number.isNaN(n)) return null;
+  return digits === undefined ? n : Number(n.toFixed(digits));
+}
+
 export async function readEntryTook(userId: string, rawContentId: string, db: Db = supabase): Promise<EntryTook> {
   const entry = await db.from(Tables.RAW_CONTENT)
     .select('id,processing_status').eq('user_id', userId).eq('id', rawContentId).maybeSingle();
@@ -67,13 +76,18 @@ export async function readEntryTook(userId: string, rawContentId: string, db: Db
   if (!entry.data) return { ...WAITING };
   if ((entry.data as { processing_status: string | null }).processing_status !== 'completed') return { ...WAITING };
 
-  // The claims that rest on the entry directly. selectAll: a long entry can
-  // support more than one page of claims.
+  // The claims the entry supports, directly. role = 'supports' only: a fact
+  // the entry contradicts or merely frames (assertion_evidence.evidence_role
+  // 'contradicts' | 'context') and an answer it argues against
+  // (answer_evidence.stance 'contradicts') are not what Retro took from it.
+  // selectAll: a long entry can support more than one page of claims. The
+  // view has no id column; excerpt is the tiebreak so the page order is total.
   let edges: Array<{ claim_kind: string; claim_id: string }>;
   try {
     edges = await selectAll((from, to) => db.from(Tables.CLAIM_EDGES)
       .select('claim_kind,claim_id').eq('user_id', userId).eq('evidence_kind', 'raw_content').eq('evidence_id', rawContentId)
-      .in('claim_kind', ['fact', 'answer']).order('claim_kind').order('claim_id').range(from, to));
+      .eq('role', 'supports').in('claim_kind', ['fact', 'answer'])
+      .order('claim_kind').order('claim_id').order('excerpt').range(from, to));
   } catch (e) {
     throw new Error(`readEntryTook edges: ${(e as Error).message}`);
   }
@@ -91,7 +105,7 @@ export async function readEntryTook(userId: string, rawContentId: string, db: Db
     for (const r of (data ?? []) as Array<{ id: string; object_value: unknown; confidence: unknown; created_at: string; status: string; valid_to: string | null }>) {
       if (r.status !== 'active' || r.valid_to !== null) continue;
       liveFacts.push(r.id);
-      taken.push({ kind: 'fact', id: r.id, text: factText(r.object_value), confidence: Number(r.confidence), createdAt: r.created_at });
+      taken.push({ kind: 'fact', id: r.id, text: factText(r.object_value), confidence: conf(r.confidence), createdAt: r.created_at });
     }
   }
 
@@ -114,7 +128,7 @@ export async function readEntryTook(userId: string, rawContentId: string, db: Db
     if (error) throw new Error(`readEntryTook patterns: ${error.message}`);
     for (const r of (data ?? []) as Array<{ id: string; label: string | null; confidence: unknown; created_at: string; status: string }>) {
       if (r.status !== 'live') continue;
-      taken.push({ kind: 'pattern', id: r.id, text: r.label ?? '', confidence: Number(r.confidence), createdAt: r.created_at });
+      taken.push({ kind: 'pattern', id: r.id, text: r.label ?? '', confidence: conf(r.confidence), createdAt: r.created_at });
     }
   }
 
@@ -126,15 +140,15 @@ export async function readEntryTook(userId: string, rawContentId: string, db: Db
     if (error) throw new Error(`readEntryTook answers: ${error.message}`);
     for (const r of (data ?? []) as Array<{ id: string; answer: string; created_at: string; status: string; user_verdict: string | null }>) {
       if (r.status !== 'active' || r.user_verdict === 'rejected') continue;
-      answers.push({ kind: 'answer', id: r.id, text: r.answer, confidence: 0, createdAt: r.created_at });
+      answers.push({ kind: 'answer', id: r.id, text: r.answer, confidence: null, createdAt: r.created_at });
     }
   }
   for (const ids of chunks(answers.map((a) => a.id))) {
     const { data, error } = await db.from(Tables.ANSWER_CONFIDENCE)
       .select('answer_id,confidence').eq('user_id', userId).in('answer_id', ids);
     if (error) throw new Error(`readEntryTook answer confidence: ${error.message}`);
-    const byId = new Map(((data ?? []) as Array<{ answer_id: string; confidence: unknown }>).map((r) => [r.answer_id, Number(Number(r.confidence).toFixed(3))]));
-    for (const a of answers) if (byId.has(a.id)) a.confidence = byId.get(a.id)!;
+    const byId = new Map(((data ?? []) as Array<{ answer_id: string; confidence: unknown }>).map((r) => [r.answer_id, conf(r.confidence, 3)]));
+    for (const a of answers) if (byId.has(a.id)) a.confidence = byId.get(a.id) ?? null;
   }
   taken.push(...answers);
 
