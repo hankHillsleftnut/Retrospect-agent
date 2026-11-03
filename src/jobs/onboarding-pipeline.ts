@@ -72,6 +72,7 @@ export function onePerPerson(step: AdvanceDeps['firstPass']): AdvanceDeps['first
 
 export interface EpisodeStepDeps {
   run?: (userId: string) => Promise<PodcastResult>;
+  podcast?: typeof runPodcast;
   db?: typeof supabase;
   now?: () => Date;
 }
@@ -90,7 +91,8 @@ export interface EpisodeStepDeps {
  * is newer than the mark and reopens the first episode.
  */
 export function makeEpisodeStep(deps: EpisodeStepDeps = {}): AdvanceDeps['makeEpisode'] {
-  const run = deps.run ?? ((userId: string) => runPodcast({ userId, triggeredBy: 'cron', notes: FIRST_EPISODE_NOTE }));
+  const podcast = deps.podcast ?? runPodcast;
+  const run = deps.run ?? ((userId: string) => podcast({ userId, kind: 'first', triggeredBy: 'cron', notes: FIRST_EPISODE_NOTE }));
   const db = deps.db ?? supabase;
   const now = deps.now ?? (() => new Date());
   const mark = async (userId: string, model: string, at: string) => {

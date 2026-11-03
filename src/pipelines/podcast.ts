@@ -36,6 +36,7 @@ import type {
 
 export interface PodcastOptions {
   userId: string;
+  kind?: 'weekly' | 'first';
   daysBack?: number;
   skipTTS?: boolean;
   dryRun?: boolean;
@@ -585,7 +586,7 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
           audio_url: audioUrl,
           duration_seconds: durationSeconds,
           mood: titleDesc.mood,
-          generation_type: 'weekly',
+          generation_type: options.kind ?? 'weekly',
           status: 'ready',
           insight_ids: outlineV2.segments.flatMap((s) => s.insightIds ?? []),
           goal_ids: ctx.goals.map((g) => g.id),
