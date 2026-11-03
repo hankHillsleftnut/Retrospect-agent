@@ -1,21 +1,35 @@
 import { Router } from 'express';
 import { supabase } from '../db/supabase';
 import { buildInfo } from '../health/build-info';
+import { cronsOn, loopsOn } from '../jobs/crons';
 
 export const healthRouter = Router();
 
-// `commit` and `builtAt` say which build answered, so a deploy can be checked
-// from outside (BR.health-sha). "unknown" means nothing told us, not a guess.
-healthRouter.get('/', async (_req, res) => {
-  const { error } = await supabase.from('users').select('id').limit(1);
-  const build = buildInfo();
-  res.json({
-    status: error ? 'degraded' : 'ok',
+/**
+ * The `/health` body, pure so tests can pin its keys. `commit` and `builtAt`
+ * say which build answered (BR.health-sha); `crons` and `loops` say which
+ * switches that build has on (BR.material-on): job names only, never a value.
+ */
+export function healthBody(
+  build: { commit: string; builtAt: string | null },
+  dbError: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  return {
+    status: dbError ? 'degraded' : 'ok',
     timestamp: new Date().toISOString(),
-    db: error ? error.message : 'reachable',
+    db: dbError ?? 'reachable',
     commit: build.commit,
     builtAt: build.builtAt,
-  });
+    crons: cronsOn(env),
+    loops: loopsOn(env),
+  };
+}
+
+// "unknown" in `commit` means nothing told us, not a guess.
+healthRouter.get('/', async (_req, res) => {
+  const { error } = await supabase.from('users').select('id').limit(1);
+  res.json(healthBody(buildInfo(), error ? error.message : null));
 });
 
 healthRouter.get('/ready', async (_req, res) => {
