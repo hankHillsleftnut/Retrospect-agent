@@ -159,3 +159,15 @@ test('a realistic model reply, as the prompt asks for it, passes the check end t
   assert.deepEqual(Object.keys(row.checked!.lines).sort(), ['couldAchieve', 'shootingToward', 'wants', 'whereTheyAre']);
   assert.deepEqual(row.checked!.dropped, {});
 });
+
+test('verdict variants (hyphen forms, spacing, plurals, case) are dropped; unbalanced or mixed quotes cannot slip through', () => {
+  for (const t of ['You are on-track with "half marathon".', 'You are on\u2011track.', 'You are on   track.', 'You are on\ntrack.', 'Your streaks of "half marathon".', 'ON TRACK now.', 'You are 40\uFF05 there.']) {
+    assert.equal(checkRead(read({ wants: { text: t, cites: ['a'] } }, ['wants']), items).checked.dropped.wants, 'verdict', JSON.stringify(t));
+  }
+  // an unclosed quote on a guess line is dropped, not kept as an unverified quotation
+  assert.equal(checkRead(read({ wants: { text: 'You said "run a marathon and more.', cites: ['a'] } }, ['wants']), items).checked.dropped.wants, 'quote_failed');
+  // mixed marks around a real span still verify
+  assert.equal(checkRead(read({ wants: { text: 'You said \u201crun a half marathon".', cites: ['a'] } }), items).kept, 1);
+  // an apostrophe is not a quote
+  assert.equal(checkRead(read({ wants: { text: "You don't quit; \"half marathon\".", cites: ['a'] } }), items).kept, 1);
+});

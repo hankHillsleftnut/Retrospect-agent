@@ -244,7 +244,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     if (error?.code === 'GR001') { console.warn(`[goal-read] user=${userId} code=forgotten_during_read`); return { goals: goals.length, read: 0, skipped: 'forgotten' }; }
     if (error?.code === '23505') return { goals: goals.length, read: 0, skipped: 'read_today' };
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
-    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} in=${usage.inputTokens} out=${usage.outputTokens}`);
+    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} check=${verdict ? 'ok' : 'failed'} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} codes=${verdict ? Object.entries(verdict.checked.dropped).map(([k, c]) => `${k}:${c}`).join(',') || '-' : '-'} in=${usage.inputTokens} out=${usage.outputTokens}`);
     return { goals: goals.length, read: 1, skipped: null };
   } finally {
     const lines = usageLines([{ model: modelName, usage }]);

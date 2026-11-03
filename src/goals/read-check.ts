@@ -23,11 +23,15 @@ export interface Checked { v: 1; lines: Partial<Record<LineKey, CheckedLine>>; d
 export interface CheckResult { checked: Checked; kept: number; droppedCount: number }
 export type PackItem = { kind: string; text: string };
 
-/** Spans in straight or curly double quotes (a lone quote mark opens nothing). */
-export function quotedSpans(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(/"([^"]*)"|“([^”]*)”/g)) out.push((m[1] ?? m[2] ?? '').trim());
-  return out;
+const OPEN = /["\u201c\u201d\u201e\u00ab\u2018]/;
+/**
+ * Spans in double quotes (straight or curly, mixed allowed). `balanced` is false when any quote mark is left over
+ * (an unclosed or stray one): such a line cannot be verified and is dropped.
+ */
+export function quotedSpans(text: string): { spans: string[]; balanced: boolean } {
+  const spans: string[] = [];
+  const rest = text.replace(/["\u201c\u201d\u201e]([^"\u201c\u201d\u201e]*)["\u201c\u201d]/g, (_m, s: string) => { spans.push(s.trim()); return ' '; });
+  return { spans, balanced: !OPEN.test(rest.replace(/(?<=\p{L})\u2019|(?<=\p{L})'/gu, '')) };
 }
 
 export function checkRead(read: GoalRead, items: Map<string, PackItem>): CheckResult {
@@ -41,8 +45,8 @@ export function checkRead(read: GoalRead, items: Map<string, PackItem>): CheckRe
     const cites = [...new Set((Array.isArray(raw.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && items.has(c)))];
     if (!text || cites.length < (key === 'couldAchieve' ? 2 : 1)) { dropped[key] = 'no_cite'; continue; }
     if (hasVerdictWord(text)) { dropped[key] = 'verdict'; continue; }
-    const spans = quotedSpans(text);
-    if (!spans.every((s) => cites.some((c) => verifyExcerpt(s, items.get(c)!.text).ok))) { dropped[key] = 'quote_failed'; continue; }
+    const { spans, balanced } = quotedSpans(text);
+    if (!balanced || !spans.every((s) => cites.some((c) => verifyExcerpt(s, items.get(c)!.text).ok))) { dropped[key] = 'quote_failed'; continue; }
     const guess = key === 'couldAchieve' || named.has(key);
     if (!guess && !spans.length) { dropped[key] = 'no_quote'; continue; }
     lines[key] = { text, cites, guess };

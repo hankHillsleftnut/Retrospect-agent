@@ -7,6 +7,12 @@ export const VERDICT_WORDS = ['on track', 'behind', 'failing', 'failed', 'great 
 export const VERDICT_SYMBOLS = ['%'] as const;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:${VERDICT_WORDS.map(esc).join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+/** Fold what a model varies without changing the word: width forms, any dash or hyphen, runs of whitespace, case. */
+const fold = (t: string) => t.normalize('NFKC').toLowerCase().replace(/[\p{Pd}\u2010-\u2015\u2212_]+/gu, ' ').replace(/\s+/g, ' ');
+// Each entry may take a plural "s" (streaks); the next char must not be a letter or digit.
+const WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:${VERDICT_WORDS.map(esc).join('|')})s?(?![\\p{L}\\p{N}])`, 'iu');
 
-export const hasVerdictWord = (text: string): boolean => WORDS.test(text) || VERDICT_SYMBOLS.some((s) => text.includes(s));
+export const hasVerdictWord = (text: string): boolean => {
+  const t = fold(text);
+  return WORDS.test(t) || VERDICT_SYMBOLS.some((x) => t.includes(x));
+};
