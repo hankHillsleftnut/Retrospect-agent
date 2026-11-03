@@ -10,10 +10,12 @@
  *  - Feed A, onboarding: the onboarding answers go through the existing
  *    stated-goals call (at most 5, every quote verified) exactly once per
  *    person; each goal is a row keyed 'onboarding:<sha1 of lowercased title>'.
- *    The answers row is stamped metadata.goals_bridged_at after the call, zero
- *    goals included, so it is never read twice. All the goals are embedded
- *    before any is inserted: a failed embedding inserts and stamps nothing,
- *    so the whole set retries tomorrow.
+ *    The answers row is stamped metadata.goals_bridged_at once every goal is
+ *    in, zero goals included, and the stamp alone says it was read. All the
+ *    goals are embedded before any is inserted: a failed embedding inserts
+ *    and stamps nothing, so the whole set retries tomorrow; a failed insert
+ *    stamps nothing, and the retry inserts only the goals still missing.
+ *    A failure in this feed is logged and never stops Feed B or the quit pass.
  *  - Feed B, entries: every active stated_goal fact becomes a row keyed
  *    'fact:<assertion id>', at most MAX_FACT_GOALS_PER_RUN per run (bounds
  *    embedding cost; the rest tomorrow).
@@ -93,47 +95,14 @@ export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promis
   const existing = await existingKeys(db, userId);
 
   // ---- Feed A: onboarding answers, once per person ----
-  // Read once: the answers row is stamped metadata.goals_bridged_at after the model
-  // call (even when it finds zero goals, so nobody is re-read every day). Rows
-  // bridged before the stamp existed carry only their 'onboarding:' keys.
-  if (![...existing].some((k) => k.startsWith('onboarding:'))) {
-    const { data: profile, error: pErr } = await db.from(Tables.RAW_CONTENT)
-      .select('id,content,metadata').eq('user_id', userId).eq('content_type', 'onboarding_profile')
-      .order('created_at', { ascending: true }).limit(1);
-    if (pErr) throw new Error(`bridgeGoals onboarding profile: ${pErr.message}`);
-    const row = (profile ?? [])[0] as { id: string; content: string | null; metadata: Record<string, unknown> | null } | undefined;
-    const bridgedAt = row?.metadata && typeof row.metadata === 'object' ? row.metadata[GOALS_BRIDGED_AT] : undefined;
-    if (row && (row.content ?? '').trim() && !bridgedAt) {
-      // The cap comes first: over it, no model is called (BEA.4); tomorrow retries.
-      const spend = await (deps.checkSpend ?? ((u: string) => checkDailySpend(u, { db, now })))(userId);
-      if (!spend.allowed) {
-        console.warn(`[goals-bridge] user=${userId} onboarding goals deferred: spend limited (${spend.scope})`);
-      } else {
-        const result = await extractStatedGoals(row.content!, deps.statedGoalsModel);
-        const lines = usageLines([{ model: result.model, usage: result.usage }]);
-        await (deps.recordSpend ?? ((u: string, k: SpendKind, l: CostLine[]) => recordSpend(u, k, l, { db, now })))(userId, 'onboarding_goals', lines);
-        // Embed every goal before inserting any: one onboarding row marks the answers
-        // read for good, so a partial insert would lose the rest without a retry.
-        // When an embedding fails nothing is inserted and nothing is stamped; the
-        // spend gate and one model call come back tomorrow.
-        const pending = result.goals.filter((g) => !existing.has(onboardingKey(g.title)));
-        const vectors = await Promise.all(pending.map((g) => embed(g.title).then((v) => v, (err: Error) => {
-          console.warn(`[goals-bridge] user=${userId} embedding failed, onboarding goals deferred: ${err.message}`);
-          return null;
-        })));
-        if (vectors.some((v) => v === null)) {
-          summary.skipped += pending.length;
-        } else {
-          for (const [i, g] of pending.entries()) {
-            const key = onboardingKey(g.title);
-            if (existing.has(key)) continue; // the same title twice in one answer
-            const r = await insertGoal(db, userId, { title: g.title, description: g.description || null, origin_key: key }, async () => vectors[i]!);
-            if (r === 'inserted') { summary.onboarding += 1; existing.add(key); }
-          }
-          await stampOnboardingRead(db, userId, row.id, row.metadata, now);
-        }
-      }
-    }
+  // The stamp alone decides: the answers row gets metadata.goals_bridged_at only
+  // after every goal is in (zero goals included), so nobody is re-read every day
+  // and nothing is lost behind a half-written batch. A failure anywhere in this
+  // feed is logged and the fact and quit passes below still run.
+  try {
+    await bridgeOnboardingGoals(db, userId, now, embed, existing, summary, deps);
+  } catch (err) {
+    console.warn(`[goals-bridge] user=${userId} onboarding feed failed, retries tomorrow: ${(err as Error).message}`);
   }
 
   // ---- Feed B: active stated_goal facts ----
@@ -161,6 +130,61 @@ export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promis
     console.log(`[goals-bridge] user=${userId} onboarding=${summary.onboarding} facts=${summary.facts} quit=${summary.quit} skipped=${summary.skipped}`);
   }
   return summary;
+}
+
+/**
+ * Feed A. Gated on the stamp only: the answers row is read until it carries
+ * metadata.goals_bridged_at. Inserts are idempotent per key (the keys already
+ * in `existing` are skipped, and the unique index catches a race), so a retry
+ * after a failed insert adds only the missing goals; the stamp is written only
+ * after every insert succeeded. Any failure throws before the stamp, and the
+ * caller logs it: the spend gate and one model call come back tomorrow.
+ */
+async function bridgeOnboardingGoals(
+  db: typeof supabase,
+  userId: string,
+  now: Date,
+  embed: (text: string) => Promise<number[]>,
+  existing: Set<string>,
+  summary: BridgeSummary,
+  deps: BridgeDeps,
+): Promise<void> {
+  const { data: profile, error: pErr } = await db.from(Tables.RAW_CONTENT)
+    .select('id,content,metadata').eq('user_id', userId).eq('content_type', 'onboarding_profile')
+    .order('created_at', { ascending: true }).limit(1);
+  if (pErr) throw new Error(`bridgeGoals onboarding profile: ${pErr.message}`);
+  const row = (profile ?? [])[0] as { id: string; content: string | null; metadata: Record<string, unknown> | null } | undefined;
+  const bridgedAt = row?.metadata && typeof row.metadata === 'object' ? row.metadata[GOALS_BRIDGED_AT] : undefined;
+  if (!row || !(row.content ?? '').trim() || bridgedAt) return;
+
+  // The cap comes first: over it, no model is called (BEA.4); tomorrow retries.
+  const spend = await (deps.checkSpend ?? ((u: string) => checkDailySpend(u, { db, now })))(userId);
+  if (!spend.allowed) {
+    console.warn(`[goals-bridge] user=${userId} onboarding goals deferred: spend limited (${spend.scope})`);
+    return;
+  }
+  const result = await extractStatedGoals(row.content!, deps.statedGoalsModel);
+  const lines = usageLines([{ model: result.model, usage: result.usage }]);
+  await (deps.recordSpend ?? ((u: string, k: SpendKind, l: CostLine[]) => recordSpend(u, k, l, { db, now })))(userId, 'onboarding_goals', lines);
+  // Embed every goal before inserting any: when an embedding fails nothing is
+  // inserted and nothing is stamped, so the whole set comes back tomorrow.
+  const pending = result.goals.filter((g) => !existing.has(onboardingKey(g.title)));
+  const vectors = await Promise.all(pending.map((g) => embed(g.title).then((v) => v, (err: Error) => {
+    console.warn(`[goals-bridge] user=${userId} embedding failed, onboarding goals deferred: ${err.message}`);
+    return null;
+  })));
+  if (vectors.some((v) => v === null)) {
+    summary.skipped += pending.length;
+    return;
+  }
+  for (const [i, g] of pending.entries()) {
+    const key = onboardingKey(g.title);
+    if (existing.has(key)) continue; // the same title twice in one answer
+    const r = await insertGoal(db, userId, { title: g.title, description: g.description || null, origin_key: key }, async () => vectors[i]!);
+    if (r === 'inserted') summary.onboarding += 1;
+    existing.add(key); // inserted now or by another run: either way the row is there
+  }
+  await stampOnboardingRead(db, userId, row.id, row.metadata, now);
 }
 
 async function existingKeys(db: typeof supabase, userId: string): Promise<Set<string>> {

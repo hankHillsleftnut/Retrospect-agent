@@ -258,6 +258,70 @@ test('(d2) one failed onboarding embedding inserts nothing and stamps nothing; t
   assert.ok(await bridgedAt(user));
 });
 
+/** The real db, except that inserting a goal with `title` fails once with a non-duplicate error. */
+function dbFailingInsertOnce(title: string): typeof supabase {
+  let armed = true;
+  return {
+    from(table: string) {
+      const b = supabase.from(table) as unknown as { insert: (v: Record<string, unknown>) => unknown };
+      if (table === 'goals') {
+        const insert = b.insert.bind(b);
+        b.insert = (v: Record<string, unknown>) => {
+          if (armed && v.title === title) { armed = false; return Promise.resolve({ data: null, error: { code: '57P01', message: 'connection lost' } }); }
+          return insert(v);
+        };
+      }
+      return b;
+    },
+  } as unknown as typeof supabase;
+}
+
+test('(d3) an insert failing mid-batch stamps nothing; the next run inserts only the missing goals, then stamps', async () => {
+  const { user, self } = await person();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', $2)`, [user, 'I want to get fitter. I want to write a novel. I want to call my parents.']);
+  await fact(user, self, 'stated_goal', 'learn the piano');
+  const stated = [
+    { title: 'Get fitter', description: '', quote: 'I want to get fitter' },
+    { title: 'Write a novel', description: '', quote: 'I want to write a novel' },
+    { title: 'Call your parents', description: '', quote: 'I want to call my parents' },
+  ];
+  const first = deps({ goals: stated });
+  const r = await bridgeGoals(user, { ...first.deps, db: dbFailingInsertOnce('Write a novel') });
+  assert.equal(r.onboarding, 1, 'the goal before the failure is in');
+  assert.equal(r.facts, 1, 'Feed B still ran for this person');
+  assert.deepEqual((await goals(user)).map((g) => g.title).sort(), ['Get fitter', 'learn the piano']);
+  assert.equal(await bridgedAt(user), null, 'not stamped: the answers are read again tomorrow');
+
+  const second = deps({ goals: stated });
+  const r2 = await bridgeGoals(user, second.deps);
+  assert.equal(second.calls.model, 1, 'the answers are read again, despite the onboarding: row already there');
+  assert.equal(r2.onboarding, 2, 'only the two missing goals are inserted');
+  assert.equal(second.calls.embed, 2, 'and only they are embedded');
+  assert.deepEqual((await goals(user)).map((g) => g.title).sort(), ['Call your parents', 'Get fitter', 'Write a novel', 'learn the piano']);
+  assert.ok(await bridgedAt(user), 'stamped once every goal is in');
+  const r3 = await bridgeGoals(user, second.deps);
+  assert.deepEqual([r3.onboarding, second.calls.model], [0, 1], 'read once after the stamp');
+});
+
+test('(d4) a model failure in Feed A is logged; fact goals and quits still run, and the answers retry tomorrow', async () => {
+  const { user, self } = await person();
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', 'I want to run a marathon.')`, [user]);
+  const a = await fact(user, self, 'stated_goal', 'swim every week');
+  const b = await fact(user, self, 'stated_goal', 'read more');
+  const first = deps();
+  await bridgeGoals(user, { ...first.deps, statedGoalsModel: async () => { throw new Error('model down'); } });
+  const quit = await fact(user, self, 'quit_or_stopped', 'I stopped swimming');
+  await supersede(user, quit, a);
+  const r = await bridgeGoals(user, { ...first.deps, statedGoalsModel: async () => { throw new Error('model down'); } });
+  assert.equal(r.quit, 1, 'the quit pass ran');
+  assert.equal((await goals(user)).filter((g) => g.origin_key === `fact:${b}`).length, 1, 'Feed B ran');
+  assert.equal(await bridgedAt(user), null);
+  const d = deps({ goals: [{ title: 'Run a marathon', description: '', quote: 'I want to run a marathon' }] });
+  const r2 = await bridgeGoals(user, d.deps);
+  assert.deepEqual([r2.onboarding, d.calls.model], [1, 1], 'the answers are read once the model is back');
+  assert.ok(await bridgedAt(user));
+});
+
 test('(h) zero verified goals still stamps the answers as read: the model is not called again tomorrow', async () => {
   const { user } = await person();
   await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', 'Nothing in particular, just curious.')`, [user]);
