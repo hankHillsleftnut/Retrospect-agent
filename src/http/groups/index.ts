@@ -16,6 +16,7 @@ import { briefs } from './briefs';
 import { users } from './users';
 import { portrait } from './portrait';
 import { lineage } from './lineage';
+import { understanding } from './understanding';
 
 /**
  * The one ordered list of protected route groups (P.split.server). build-app.ts
@@ -42,4 +43,5 @@ export const groups: readonly HttpGroup[] = [
   users,
   portrait,
   lineage,
+  understanding,
 ];
