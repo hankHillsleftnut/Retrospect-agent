@@ -8,9 +8,9 @@ import { freshDatabase, insertUser, type PGlite } from './support/fresh-database
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 import { forgetEntry, type ForgetDeps } from '../src/forget/entry';
-import { FORGOTTEN_REASON, MIN_CLAIM_CHARS, redactForgotten } from '../src/forget/marks';
+import { FORGOTTEN_REASON, MIN_CLAIM_CHARS, redactForgotten, forgottenOf, forgottenBlock } from '../src/forget/marks';
 import { formatUserUnderstanding } from '../src/pipelines/podcast';
-import { runCook0 } from '../src/agents/cook0-agent';
+import { runCook0, writeNewDocumentVersion } from '../src/agents/cook0-agent';
 import { patchDocument, PORTRAIT_SLOTS, emptyBlock } from '../src/brain/portrait';
 import { completeDocument } from '../src/brain/complete-document';
 import type { UserUnderstandingDocument } from '../src/types';
@@ -80,8 +80,10 @@ test('(b) no document: nothing written; nothing to mark: no new version', async 
   assert.equal((await versions(p.user)).length, 0);
   const q = await person();
   const bare = await one(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'nothing learned') RETURNING id`, [q.user]);
+  logs.length = 0;
   await forget(q.user, bare);
   assert.equal((await versions(q.user)).length, 1);
+  assert.ok(logs.some((l) => l.includes(`user=${q.user}`) && l.includes('marked=0')));
 });
 
 test('(c) idempotent: forgetting twice writes one new version', async () => {
@@ -129,16 +131,23 @@ test('(e) redactForgotten is pure and drops only what rests on a claim of 12+ ch
   assert.deepEqual(out.active_goals.map((g) => g.title), ['Run a marathon']);
   assert.equal(removed, 3);
   assert.ok(!('forgotten' in out));
-  const short = redactForgotten(marked(['likes long ru'.slice(0, 11)]));
-  assert.equal(short.removed, 0);
-  assert.equal(short.doc.identity_core, DOC.identity_core);
+  const twelve = 'long runs on'; // 12 chars: matches
+  const eleven = 'long runs o'; // 11 chars: never matches
+  assert.equal(twelve.length, 12);
+  assert.equal(eleven.length, 11);
+  assert.equal(redactForgotten(marked([eleven])).doc.identity_core, DOC.identity_core);
+  assert.equal(redactForgotten(marked([eleven])).removed, 0);
+  assert.equal(redactForgotten({ ...DOC, identity_core: 'Likes long runs on hills. Calm.', forgotten: [{ at: '', reason: FORGOTTEN_REASON, claims: [twelve] }] }).doc.identity_core, 'Calm.');
+  // a kept sentence keeps its own newlines
+  const layout = redactForgotten({ ...DOC, behavioral_patterns: 'one\nlong runs on sunday\nthree', forgotten: [{ at: '', reason: FORGOTTEN_REASON, claims: [CLAIM_FACT] }] });
+  assert.equal(layout.doc.behavioral_patterns, 'one\nthree');
   const plain = redactForgotten(DOC);
   assert.deepEqual(plain.doc, DOC);
   assert.equal(plain.removed, 0);
 });
 
-test('(f) the podcast writer\'s understanding block holds neither claim', () => {
-  const text = formatUserUnderstanding(redactForgotten(marked([CLAIM_INF, CLAIM_FACT])).doc as UserUnderstandingDocument).toLowerCase();
+test('(f) the podcast writer\'s understanding block holds neither claim (formatUserUnderstanding on the marked document)', () => {
+  const text = formatUserUnderstanding(marked([CLAIM_INF, CLAIM_FACT]) as UserUnderstandingDocument).toLowerCase();
   assert.ok(!text.includes(CLAIM_INF) && !text.includes(CLAIM_FACT));
   assert.ok(text.includes('likes long runs'));
 });
@@ -164,4 +173,61 @@ test('(h) the portrait patch and completeDocument keep `forgotten`', () => {
   const portrait = { blocks: { ...blocks, live_tensions: { ...emptyBlock('live_tensions'), populated: true, lines: ['x'] } }, builtAt: '', emptySlots: [] } as never;
   assert.deepEqual(patchDocument(doc as never, portrait).forgotten, doc.forgotten);
   assert.deepEqual(completeDocument(doc)!.forgotten, doc.forgotten);
+});
+
+test('(i) a forget that lands while Cook 0 runs is not lost: the write unions the latest marks and redacts the prose', async () => {
+  const p = await person();
+  const stale = (await versions(p.user))[0]!.document as unknown as UserUnderstandingDocument;
+  const result = await runCook0(
+    { userId: p.user, currentDocument: stale, newInferenceIds: [] },
+    (async () => {
+      await forget(p.user, p.raw); // commits v2 with the mark while the model "thinks"
+      return { data: { document: DOC, generation_notes: 'n' }, usage: { inputTokens: 1, outputTokens: 1 } }; // the stale prose, no mark
+    }) as never,
+  );
+  assert.equal(result.document.forgotten, undefined);
+  const n = await writeNewDocumentVersion({ userId: p.user, document: result.document, generationNotes: 'n', inferenceIdsAtVersion: [], sourceIngestionRunId: null });
+  assert.equal(n, 3);
+  const latest = (await versions(p.user)).at(-1)!.document as unknown as UserUnderstandingDocument;
+  assert.deepEqual(forgottenOf(latest).flatMap((m) => m.claims), [CLAIM_INF, CLAIM_FACT]);
+  assert.equal(latest.identity_core, 'Likes long runs.');
+});
+
+test('(j) claims: goals, raw/normalized/text fallback, de-dup, caps, a second mark appends, other people untouched', async () => {
+  const p = await person();
+  const other = await person();
+  const self = await one(`SELECT id FROM entities WHERE user_id = $1`, [p.user]);
+  const origin = () => `k-${key()}`;
+  const addFact = (obj: unknown, raw = p.raw) => one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: p.user, subject_entity_id: self, predicate: 'skipped_or_avoided', object_value: obj, origin_key: origin(), evidence: [{ raw_content_id: raw, excerpt: 'x' }] })]);
+  await addFact({ normalized: 'from normalized' });
+  await addFact({ text: 'from text field' });
+  await addFact({ raw: CLAIM_FACT }); // a duplicate of the first fact's claim
+  await addFact({ raw: `  ${'z'.repeat(250)}  ` });
+  await db.exec(`ALTER TABLE goals ADD COLUMN IF NOT EXISTS origin_key TEXT`);
+  const goalFact = await addFact({ raw: 'a fact behind a goal' });
+  await db.query(`INSERT INTO goals (user_id, title, origin_key) VALUES ($1, 'Learn to sail a boat', $2)`, [p.user, `fact:${goalFact}`]);
+  await forget(p.user, p.raw);
+  const latest = (await versions(p.user)).at(-1)!.document as unknown as UserUnderstandingDocument;
+  const claims = forgottenOf(latest)[0]!.claims;
+  assert.ok(claims.includes('Learn to sail a boat'));
+  assert.ok(claims.includes('from normalized') && claims.includes('from text field'));
+  assert.equal(claims.filter((c) => c === CLAIM_FACT).length, 1);
+  assert.ok(claims.every((c) => c === c.trim() && c.length <= 200 && c.length > 0));
+  assert.ok(claims.length <= 50);
+  assert.ok(claims.some((c) => c === 'z'.repeat(200)));
+  assert.equal((await versions(other.user)).length, 1);
+  const raw2 = await one(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'second') RETURNING id`, [p.user]);
+  await addFact({ raw: 'a second deleted claim' }, raw2);
+  await forget(p.user, raw2);
+  const after = (await versions(p.user)).at(-1)!.document as unknown as UserUnderstandingDocument;
+  assert.equal(forgottenOf(after).length, 2);
+  assert.deepEqual(forgottenOf(after)[0], forgottenOf(latest)[0]);
+  assert.deepEqual(forgottenOf(after)[1]!.claims, ['a second deleted claim']);
+});
+
+test('(k) forgottenBlock lists each claim once and only strings', () => {
+  const doc = { forgotten: [{ at: '', reason: FORGOTTEN_REASON, claims: ['alpha claim here', 42, 'alpha claim here'] }, { at: '', reason: FORGOTTEN_REASON, claims: ['alpha claim here', 'beta claim here'] }] };
+  const block = forgottenBlock(doc as never);
+  assert.equal(block.split('- alpha claim here').length, 2);
+  assert.ok(block.includes('- beta claim here') && !block.includes('42'));
 });

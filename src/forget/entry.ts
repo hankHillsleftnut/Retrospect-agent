@@ -43,8 +43,8 @@ export const KEPT_ON_FORGET: Record<string, string> = {
   claim_rejections: "the person's own \"not right\" history: a key and a note they wrote, never the entry's words",
   spend_ledger: 'money spent, by kind and model: counts only, no content and no entry id',
   material_arrivals: 'a per-person arrival counter with no row per entry',
-  // Prose the scope's rule does not cover (no raw_content column, so the sweep cannot see them): founder question in the PR.
-  user_understanding: 'marked, not deleted: a new version carries `forgotten` (BR.forget-mark)',
+  // Prose the scope's rule does not cover (no raw_content column, so the sweep cannot see them). user_understanding is marked (BR.forget-mark); goal_candidates is a founder question in the PR.
+  user_understanding: "marked, not deleted: a new version carries `forgotten` (BR.forget-mark), which keeps the deleted claims' one-line words on purpose (founder, 2 Nov: included and somehow marked) so readers can skip them",
   goal_candidates: "a title, description and reasoning written by the ingest agent from observations; names no entry (supporting_observation_ids point at the legacy observations rows, which go; one accepted as a goal that goes is unlinked). Not covered by the scope's rule: founder question in the PR",
 };
 

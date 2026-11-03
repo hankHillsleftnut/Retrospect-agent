@@ -31,14 +31,17 @@ const claimsOf = (doc: { forgotten?: unknown } | null | undefined): string[] =>
 /** A prose field without the sentences (split on ". ", "! ", "? " and newlines) that contain a claim. */
 function redactText(text: string, claims: string[], tally: { n: number }): string {
   if (!text) return text;
-  const parts = text.split(/(?<=[.!?]) +|\n/);
-  const kept = parts.filter((s) => {
-    const low = s.toLowerCase();
-    const hit = claims.some((c) => low.includes(c));
-    if (hit) tally.n++;
-    return !hit;
-  });
-  return kept.length === parts.length ? text : kept.join(' ');
+  // Capture the separators so a kept sentence keeps its own layout (newlines stay newlines).
+  const parts = text.split(/((?<=[.!?]) +|\n)/);
+  let out = '';
+  let dropped = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const sentence = parts[i]!;
+    const sep = parts[i + 1] ?? '';
+    if (claims.some((c) => sentence.toLowerCase().includes(c))) { tally.n++; dropped = true; continue; }
+    out += sentence + sep;
+  }
+  return dropped ? out.replace(/[ \n]+$/, '') : text;
 }
 
 export function redactForgotten<T extends Partial<UserUnderstandingDocument> & { forgotten?: unknown }>(doc: T): { doc: Omit<T, 'forgotten'>; removed: number } {
@@ -63,7 +66,7 @@ export function redactForgotten<T extends Partial<UserUnderstandingDocument> & {
 export function forgottenBlock(doc: { forgotten?: unknown } | null | undefined): string {
   const marks = forgottenOf(doc);
   if (marks.length === 0) return '';
-  const lines = marks.flatMap((m) => m.claims.map((c) => `- ${c}`));
+  const lines = [...new Set(marks.flatMap((m) => m.claims.filter((c): c is string => typeof c === 'string')))].slice(-200).map((c) => `- ${c}`);
   return `# DELETED BY THE PERSON
 ${FORGOTTEN_REASON}. Remove anything in the document that rests on these and never mention them:
 ${lines.join('\n')}`;

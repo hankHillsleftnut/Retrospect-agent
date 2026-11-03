@@ -265,6 +265,20 @@ export async function applyCook0Decisions(result: Cook0Result): Promise<void> {
   }
 }
 
+/** The document with the marks of both inputs, its prose redacted against all of them. Unchanged when there are none. */
+function withLatestMarks(doc: UserUnderstandingDocument, latestDoc: unknown): UserUnderstandingDocument {
+  const seen = new Set<string>();
+  const marks = [...forgottenOf(latestDoc as { forgotten?: unknown } | null), ...forgottenOf(doc)].filter((m) => {
+    const k = JSON.stringify(m);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  if (marks.length === 0) return doc;
+  const merged = { ...doc, forgotten: marks };
+  return { ...redactForgotten(merged).doc, forgotten: marks } as UserUnderstandingDocument;
+}
+
 /**
  * Append-only write of a new document version, with optimistic concurrency.
  *
@@ -286,7 +300,7 @@ export async function writeNewDocumentVersion(opts: {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const { data: latest, error: readErr } = await supabase
       .from(Tables.USER_UNDERSTANDING)
-      .select('version')
+      .select('version, document')
       .eq('user_id', opts.userId)
       .order('version', { ascending: false })
       .limit(1)
@@ -296,12 +310,18 @@ export async function writeNewDocumentVersion(opts: {
 
     const nextVersion = ((latest?.version as number | undefined) ?? 0) + 1;
 
+    // A forget can commit between the caller's read of the prior document and this write (Cook 0 runs
+    // for seconds). Marks are re-read from the row we are about to supersede, unioned with the caller's,
+    // and the prose is redacted against all of them, so a mark is never lost to a stale rewrite. A forget
+    // landing after this read takes version nextVersion first and our insert retries (23505).
+    const document = withLatestMarks(opts.document, latest?.document);
+
     const { error: insErr } = await supabase
       .from(Tables.USER_UNDERSTANDING)
       .insert({
         user_id: opts.userId,
         version: nextVersion,
-        document: opts.document,
+        document,
         inference_ids_at_version: opts.inferenceIdsAtVersion,
         generation_notes: opts.generationNotes,
         source_ingestion_run_id: opts.sourceIngestionRunId,
