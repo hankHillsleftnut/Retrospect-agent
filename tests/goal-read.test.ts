@@ -532,3 +532,45 @@ test('(r4) a second forget during a later read still refuses it (the epoch moves
   assert.equal((await readGoals(p.user, h.deps)).skipped, 'forgotten');
   assert.equal(await countRows(p.user), 0);
 });
+
+test('(r5) the epoch is the first thing read, before the gates and the evidence', async () => {
+  const p = await seedPerson('rhea');
+  const h = harness();
+  const order: string[] = [];
+  h.deps.db = new Proxy(supabase, { get: (t, k) => (k === 'from' ? (name: string) => { order.push(name); return t.from(name); } : Reflect.get(t, k)) });
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  assert.equal(order[0], 'goal_forget_epoch', 'a capture after any evidence read leaves a window the guard cannot see');
+});
+
+test('(r6) deleting a source\'s data removes the stored read, and refuses a read in flight', async () => {
+  const p = await seedPerson('rory');
+  const conn = (await one<{ id: string }>(`INSERT INTO integration_connections (user_id, provider_id, collection_mode) VALUES ($1, 'test-source', 'oauth_api') RETURNING id`, [p.user])).id;
+  const deleteSource = async (id: string) => { await db.exec('SET ROLE service_role'); try { await db.query(`SELECT delete_integration_connection_data($1, $2)`, [p.user, id]); } finally { await db.exec('RESET ROLE'); } };
+  assert.equal((await readGoals(p.user, harness().deps)).read, 1);
+  await deleteSource(conn);
+  assert.equal(await countRows(p.user), 0, 'the stored read goes with the source');
+  const again = (await one<{ id: string }>(`INSERT INTO integration_connections (user_id, provider_id, collection_mode) VALUES ($1, 'test-source', 'oauth_api') RETURNING id`, [p.user])).id;
+  const h = harness();
+  withForgetInCall(h, () => deleteSource(again));
+  assert.equal((await readGoals(p.user, { ...h.deps, now: hoursAfter(24) })).skipped, 'forgotten');
+  assert.equal(await countRows(p.user), 0);
+});
+
+test('(r7) no way round the guard: an insert that names no epoch is refused after a forget; service_role cannot write the epoch or a read\'s words', async () => {
+  const p = await seedPerson('rene');
+  assert.equal((await readGoals(p.user, harness().deps)).read, 1);
+  const id = (await one<{ id: string }>(`SELECT id FROM goal_reads WHERE user_id = $1`, [p.user])).id;
+  await db.exec('SET ROLE service_role');
+  try {
+    await assert.rejects(db.query(`UPDATE goal_reads SET read = '{}' WHERE id = $1`, [id]), /permission denied/);
+    await db.query(`UPDATE goal_reads SET checked = '{}', checked_at = now() WHERE id = $1`, [id]);
+    await assert.rejects(db.query(`DELETE FROM goal_reads WHERE id = $1`, [id]), /permission denied/);
+    await assert.rejects(db.query(`UPDATE goal_forget_epoch SET n = 0`), /permission denied/);
+    await assert.rejects(db.query(`INSERT INTO goal_forget_epoch (user_id, n) VALUES ($1, 0)`, [p.user]), /permission denied/);
+  } finally { await db.exec('RESET ROLE'); }
+  await forgetDuring(p.user, await rawOf(p.user, '%I keep saying I will run'));
+  const insert = (cols: string, vals: string) => db.query(`INSERT INTO goal_reads (user_id, version, run_key, model, read${cols}) VALUES ($1, 1, 'k', 'm', '{}'${vals})`, [p.user]);
+  await assert.rejects(insert('', ''), (e: { code?: string }) => e.code === 'GR001', 'the default 0 is refused once a forget has happened');
+  await assert.rejects(insert(', forget_seen', ', NULL'), (e: { code?: string }) => e.code === '23502');
+  await assert.rejects(insert(', forget_seen', ', 0'), (e: { code?: string }) => e.code === 'GR001');
+});

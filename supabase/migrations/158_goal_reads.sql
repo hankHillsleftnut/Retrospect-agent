@@ -38,8 +38,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_goal_reads_person_version ON goal_reads (us
 CREATE INDEX IF NOT EXISTS idx_goal_reads_user_read_at ON goal_reads (user_id, read_at);
 
 ALTER TABLE goal_reads ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON goal_reads FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT, UPDATE ON goal_reads TO service_role;
+-- service_role is in the REVOKE because Supabase's default privileges give it ALL on new tables. It inserts through the
+-- guard below; the only UPDATE is the check bite's, so a stored read's words cannot be rewritten around the guard.
+REVOKE ALL ON goal_reads FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON goal_reads TO service_role;
+GRANT UPDATE (checked, checked_at) ON goal_reads TO service_role;
 
 -- ----------------------------------------------------------------------------
 -- The forget guard. A read takes tens of seconds (one model call) between
@@ -57,13 +60,15 @@ GRANT SELECT, INSERT, UPDATE ON goal_reads TO service_role;
 -- is the forget itself that is detected, not a gone id.
 -- 159 (BR.forget-mark) re-declares forget_entry and MUST keep the epoch bump
 -- in step 6d, or the guard silently stops working (tests/goal-read.test.ts).
+-- Deleting a source's data is the other forget: part 3 of this file gives
+-- delete_integration_connection_data the same bump and delete.
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS goal_forget_epoch (
   user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   n       BIGINT NOT NULL DEFAULT 0
 );
 ALTER TABLE goal_forget_epoch ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON goal_forget_epoch FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON goal_forget_epoch FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON goal_forget_epoch TO service_role;
 
 CREATE OR REPLACE FUNCTION goal_reads_forget_guard() RETURNS TRIGGER
@@ -96,7 +101,7 @@ CREATE TRIGGER trg_goal_reads_forget_guard BEFORE INSERT ON goal_reads
 -- (BR.forget-mark), which re-declares forget_entry again and MUST be copied
 -- from this file's function, not from 157, or it silently drops step 6d.
 -- tests/forget-entry.test.ts (goal_reads) fails if it does.
--- Whole-person delete needs nothing here: goal_reads cascades from users.
+-- Whole-person delete needs nothing here: goal_reads and goal_forget_epoch cascade from users.
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION forget_entry(p_user UUID, p_raw UUID, p_delete JSONB, p_weaken JSONB)
@@ -358,3 +363,63 @@ GRANT EXECUTE ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) TO service_role
 
 COMMENT ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) IS
     'Forget one raw_content row and every claim that rested only on it, in one transaction. Planned by src/forget/entry.ts. Counts only. 158 adds the goal_reads step.';
+
+-- ============================================================================
+-- 158 (part 3): deleting a source's data also removes the person's goal reads
+--
+-- Re-declares 108's delete_integration_connection_data (no later migration
+-- touches it): 108's body plus the last three statements. Same reasons as
+-- forget_entry's step 6d: all the person's reads go, and the epoch moves so a
+-- read in flight is refused. Without it the source's words outlive the source.
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION delete_integration_connection_data(p_user_id UUID, p_connection_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM integration_connections WHERE id = p_connection_id AND user_id = p_user_id
+    ) THEN
+        RAISE EXCEPTION 'integration connection not found';
+    END IF;
+
+    INSERT INTO integration_audit_events (user_id, connection_id, actor_type, event_type, event_data)
+    VALUES (p_user_id, p_connection_id, 'worker', 'connection_data_deleted', '{}');
+
+    DELETE FROM entity_aliases
+    WHERE user_id = p_user_id
+      AND source_item_id IN (SELECT id FROM source_items WHERE connection_id = p_connection_id);
+    DELETE FROM raw_content
+    WHERE user_id = p_user_id
+      AND source_item_id IN (SELECT id FROM source_items WHERE connection_id = p_connection_id);
+    DELETE FROM integration_connections WHERE id = p_connection_id AND user_id = p_user_id;
+    DELETE FROM assertions a
+    WHERE a.user_id = p_user_id
+      AND a.assertion_kind <> 'user_confirmed'
+      AND NOT EXISTS (
+          SELECT 1 FROM assertion_evidence ae WHERE ae.assertion_id = a.id
+      );
+    DELETE FROM entities e
+    WHERE e.user_id = p_user_id
+      AND e.entity_type <> 'identity'
+      AND NOT EXISTS (SELECT 1 FROM entity_aliases ea WHERE ea.entity_id = e.id)
+      AND NOT EXISTS (
+          SELECT 1 FROM assertions a
+          WHERE a.subject_entity_id = e.id OR a.object_entity_id = e.id
+      );
+
+    -- 158: a stored or in-flight read may hold this source's words. The lock comes
+    -- AFTER the deletes above: forget_entry holds a raw_content row while it waits
+    -- for this lock, so taking it first could deadlock on that row.
+    PERFORM pg_advisory_xact_lock(hashtextextended('forget_entry:' || p_user_id::text, 0));
+    INSERT INTO goal_forget_epoch (user_id, n) VALUES (p_user_id, 1)
+        ON CONFLICT (user_id) DO UPDATE SET n = goal_forget_epoch.n + 1;
+    DELETE FROM goal_reads WHERE user_id = p_user_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION delete_integration_connection_data(UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION delete_integration_connection_data(UUID, UUID) TO service_role;
