@@ -12,6 +12,9 @@
  *                   waitlisted), or their connected data is still being read
  *   understanding   read; the first pass at the 36 questions comes next
  *   making_episode  answered; the first episode comes next (or is being made)
+ *   quiet           the first episode was tried and came to nothing to say
+ *                   (planner v2 quiet_week / nothing_safe_to_say, or the old
+ *                   writer on thin data); it is not tried again (BR.quiet)
  *   ready           a finished episode exists -- the app can bring them in
  *
  * advanceOnboarding() does the next step and is safe to call repeatedly.
@@ -20,7 +23,20 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 
-export type OnboardingStage = 'reading' | 'understanding' | 'making_episode' | 'ready';
+export type OnboardingStage = 'reading' | 'understanding' | 'making_episode' | 'quiet' | 'ready';
+
+/** Failed first-episode tries allowed per person per rolling 24 hours (BR.quiet). */
+export const FIRST_EPISODE_TRIES_PER_DAY = 3;
+/** The ledger kind every first-episode attempt that made no episode leaves behind. */
+export const FIRST_EPISODE_TRY = 'first_episode_try';
+/** Marks that end the first episode: a state, not a failure. */
+export const QUIET_OUTCOMES = ['quiet_week', 'nothing_safe_to_say'] as const;
+/**
+ * The note every first-episode podcast run carries in its trace: the fallback
+ * try count matches on it, so a weekly or manual run never uses up a try.
+ * (Planner v2 prefixes its own tag, hence a contains match.)
+ */
+export const FIRST_EPISODE_NOTE = 'first episode (onboarding pipeline)';
 
 export interface OnboardingFacts {
   /** Integration jobs still queued or running. */
@@ -41,6 +57,21 @@ export interface OnboardingFacts {
   episodesReady: number;
   /** An episode run started in the last 15 minutes and not finished. */
   episodeRunning: boolean;
+  /**
+   * A first-episode try ended quiet (spend_ledger kind 'first_episode_try',
+   * model quiet_week or nothing_safe_to_say) and nothing has arrived since:
+   * the first episode is over, no writer runs again for it. Material that
+   * lands after the mark (a slow import past the reading timeout) reopens it,
+   * bounded by firstEpisodeTries24h.
+   */
+  firstEpisodeQuiet: boolean;
+  /**
+   * First-episode tries in the last 24 hours: at most FIRST_EPISODE_TRIES_PER_DAY
+   * run. The larger of the ledger marks and the podcast traces the runs write
+   * themselves, so a mark that keeps failing to write still cannot rerun the
+   * writer every tick.
+   */
+  firstEpisodeTries24h: number;
   /**
    * users.access (backend migration 007). 'approved' or 'waitlisted' means they
    * are still answering the onboarding questions: the app calls
@@ -71,14 +102,23 @@ export function stageFor(f: OnboardingFacts, now: Date): OnboardingStage {
   if (!readingDone) return 'reading';
   // The first pass runs once per person: after one try, even one that answered nothing, the episode comes next.
   if (f.answers === 0 && f.firstPassRuns === 0) return 'understanding';
-  if (f.episodesReady === 0) return 'making_episode';
-  return 'ready';
+  if (f.episodesReady > 0) return 'ready';
+  // Tried, and there was nothing to say: over, not retried (a quiet week is a state, not a failure).
+  if (f.firstEpisodeQuiet) return 'quiet';
+  return 'making_episode';
 }
 
 export async function loadOnboardingFacts(userId: string, db: typeof supabase = supabase, now = new Date()): Promise<OnboardingFacts> {
   const count = async (q: PromiseLike<{ count: number | null }>) => (await q).count ?? 0;
+  // The gates that stop model spend fail closed: an unknown count stops this tick rather than counting as zero.
+  const countOrThrow = async (what: string, q: PromiseLike<{ count: number | null; error: { code?: string } | null }>) => {
+    const r = await q;
+    if (r.error) throw new Error(`could not count ${what} code=${r.error.code ?? 'unknown'}`);
+    return r.count ?? 0;
+  };
   const recent = new Date(now.getTime() - 15 * 60 * 1000).toISOString();
-  const [user, access, outstandingJobs, outstandingRows, latest, answers, firstPassRuns, episodesReady, running] = await Promise.all([
+  const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  const [user, access, outstandingJobs, outstandingRows, latest, answers, firstPassRuns, episodesReady, running, quietMark, ledgerTries24h, traceTries24h] = await Promise.all([
     db.from(Tables.USERS).select('created_at').eq('id', userId).single(),
     loadAccess(userId, db),
     count(db.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running'])),
@@ -88,16 +128,26 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
     count(db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'first_pass')),
     count(db.from(Tables.PODCAST_EPISODES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'ready')),
     count(db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').eq('status', 'running').gte('started_at', recent)),
+    db.from(Tables.SPEND_LEDGER).select('at').eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).in('model', [...QUIET_OUTCOMES]).order('at', { ascending: false }).limit(1).maybeSingle(),
+    countOrThrow('first-episode tries', db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).gte('at', dayAgo)),
+    countOrThrow('first-episode runs', db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').like('notes', `%${FIRST_EPISODE_NOTE}%`).gte('started_at', dayAgo)),
   ]);
+  if (quietMark.error) throw new Error(`could not read the quiet mark code=${quietMark.error.code ?? 'unknown'}`);
+  // An unknown latest arrival must not pass a stale quiet mark off as current.
+  if (latest.error) throw new Error(`could not read the latest arrival code=${latest.error.code ?? 'unknown'}`);
+  const quietAt = (quietMark.data as { at?: string } | null)?.at ?? null;
+  const lastArrivalAt = (latest.data as { created_at?: string } | null)?.created_at ?? null;
   return {
     outstandingJobs,
     outstandingRows,
-    lastArrivalAt: (latest.data as { created_at?: string } | null)?.created_at ?? null,
+    lastArrivalAt,
     startedAt: (user.data as { created_at?: string } | null)?.created_at ?? now.toISOString(),
     answers,
     firstPassRuns,
     episodesReady,
     episodeRunning: running > 0,
+    firstEpisodeQuiet: quietAt !== null && (lastArrivalAt === null || new Date(lastArrivalAt).getTime() <= new Date(quietAt).getTime()),
+    firstEpisodeTries24h: Math.max(ledgerTries24h, traceTries24h),
     access,
   };
 }
@@ -121,7 +171,15 @@ export interface AdvanceDeps {
   now?: () => Date;
 }
 
-export type AdvanceAction = 'waiting_for_reading' | 'ran_first_pass' | 'made_episode' | 'episode_already_running' | 'over_spending_limit' | 'nothing_to_do';
+export type AdvanceAction =
+  | 'waiting_for_reading'
+  | 'ran_first_pass'
+  | 'made_episode'
+  | 'episode_already_running'
+  /** FIRST_EPISODE_TRIES_PER_DAY first-episode tries in the last 24 hours: no model call until one ages out. */
+  | 'tries_used_today'
+  | 'over_spending_limit'
+  | 'nothing_to_do';
 
 export async function advanceOnboarding(userId: string, deps: AdvanceDeps): Promise<{ stage: OnboardingStage; action: AdvanceAction }> {
   const now = (deps.now ?? (() => new Date()))();
@@ -135,6 +193,7 @@ export async function advanceOnboarding(userId: string, deps: AdvanceDeps): Prom
       return { stage, action: 'ran_first_pass' };
     case 'making_episode':
       if (facts.episodeRunning) return { stage, action: 'episode_already_running' };
+      if (facts.firstEpisodeTries24h >= FIRST_EPISODE_TRIES_PER_DAY) return { stage, action: 'tries_used_today' };
       if (!(await deps.mayMakeEpisode(userId))) return { stage, action: 'over_spending_limit' };
       await deps.makeEpisode(userId);
       return { stage, action: 'made_episode' };

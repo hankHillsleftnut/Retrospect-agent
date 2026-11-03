@@ -14,7 +14,7 @@ const NOW = new Date('2026-10-19T22:00:00Z');
 const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
 const facts = (over: Partial<OnboardingFacts> = {}): OnboardingFacts => ({
   outstandingJobs: 0, outstandingRows: 0, lastArrivalAt: ago(QUIET_MS + 1000), startedAt: ago(5 * 60 * 1000),
-  answers: 0, firstPassRuns: 0, episodesReady: 0, episodeRunning: false, access: 'member', ...over,
+  answers: 0, firstPassRuns: 0, episodesReady: 0, episodeRunning: false, firstEpisodeQuiet: false, firstEpisodeTries24h: 0, access: 'member', ...over,
 });
 
 test('still reading while jobs or entries are outstanding', () => {

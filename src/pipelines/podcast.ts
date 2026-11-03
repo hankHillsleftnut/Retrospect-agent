@@ -280,6 +280,11 @@ async function loadContext(userId: string, daysBack: number) {
       .maybeSingle(),
   ]);
 
+  // The thin-data check below reads these four as "nothing there". A failed read must
+  // not pass for an empty one: it would be recorded as a quiet week and never retried (BR.quiet).
+  for (const [name, res] of [['insights', insightsRes], ['observations', observationsRes], ['onboarding profile', onboardingRes], ['understanding', understandingRes]] as const) {
+    if (res.error) throw new Error(`could not read ${name} code=${res.error.code ?? 'unknown'}`);
+  }
   const understanding = (understandingRes.data ?? null) as DbUserUnderstanding | null;
 
   return {
@@ -368,6 +373,14 @@ ${onboardingProfile.content.slice(0, 8000)}`;
 // ============================================
 // Main pipeline
 // ============================================
+/** The old writer with too little to say anything from: no episode, no model call, trace completed. */
+function quietResult(trace: Trace): PodcastResult {
+  return {
+    outcome: 'quiet_week', traceId: trace.id, episodeId: null, script: '', audioPath: null, audioUrl: null, summary: '', title: '', description: '',
+    mood: 'reflective', durationSeconds: 0, cost: costLines(trace.snapshot().cost_breakdown),
+  };
+}
+
 /** The legacy writer's model and voice calls, injectable so its outcomes can be tested (BR.timings). Defaults are the real ones. */
 export interface PodcastDeps {
   script: typeof cookC;
@@ -440,6 +453,9 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
         .eq('id', trace.id);
     }
 
+    // Nothing to work from yet: a quiet week, not a failure (BR.quiet). The trace
+    // completes and the result says so, so the onboarding pipeline records it once
+    // instead of trying again every tick, the way planner v2's quiet_week is handled.
     if (
       ctx.insights.length === 0 &&
       ctx.observations.length === 0 &&
@@ -447,9 +463,8 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
       !ctx.userUnderstandingDocument &&
       !options.outlineV1
     ) {
-      throw new Error(
-        'Not enough data to generate a podcast episode. Add onboarding context, run ingestion, or seed demo data first.'
-      );
+      await trace.complete();
+      return quietResult(trace);
     }
 
     // PASS A — Cook A

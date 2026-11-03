@@ -1,11 +1,11 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { runFirstPass } from '../questions/run-first-pass';
-import { runPodcast } from '../pipelines/podcast';
+import { runPodcast, type PodcastResult } from '../pipelines/podcast';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
-import { advanceOnboarding, loadOnboardingFacts, type AdvanceDeps } from '../onboarding/pipeline';
+import { advanceOnboarding, loadOnboardingFacts, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
 
 export interface FirstPassStepDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
@@ -70,11 +70,52 @@ export function onePerPerson(step: AdvanceDeps['firstPass']): AdvanceDeps['first
   };
 }
 
+export interface EpisodeStepDeps {
+  run?: (userId: string) => Promise<PodcastResult>;
+  db?: typeof supabase;
+  now?: () => Date;
+}
+
+/**
+ * The first episode as the pipeline runs it (BR.quiet). The writer traces its
+ * own cost; this step only leaves the mark stageFor reads when no episode came
+ * of it: one spend_ledger row, kind 'first_episode_try', $0, model = the
+ * outcome (quiet_week / nothing_safe_to_say: the first episode is over) or
+ * 'failed' (the writer threw: tried again, at most three times a day). A made
+ * episode leaves no mark; the ready episode row is the fact. A failure is
+ * re-thrown after the mark so the tick logs it as before. A mark that cannot
+ * be written is logged by code only: a crash between the run and the mark
+ * allows one extra try, bounded by the daily cap of three. The mark carries
+ * the run's START time, so material that arrived while the writer was running
+ * is newer than the mark and reopens the first episode.
+ */
+export function makeEpisodeStep(deps: EpisodeStepDeps = {}): AdvanceDeps['makeEpisode'] {
+  const run = deps.run ?? ((userId: string) => runPodcast({ userId, triggeredBy: 'cron', notes: FIRST_EPISODE_NOTE }));
+  const db = deps.db ?? supabase;
+  const now = deps.now ?? (() => new Date());
+  const mark = async (userId: string, model: string, at: string) => {
+    const { error } = await db.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at, kind: FIRST_EPISODE_TRY, usd: 0, model });
+    if (error) console.error(`[onboarding-pipeline] user=${userId} could not mark the first episode try (${model}) code=${error.code ?? 'unknown'}`);
+  };
+  return async (userId) => {
+    const startedAt = now().toISOString();
+    let result: PodcastResult;
+    try {
+      result = await run(userId);
+    } catch (err) {
+      await mark(userId, 'failed', startedAt);
+      throw err;
+    }
+    if (result.outcome !== 'made') await mark(userId, result.outcome, startedAt);
+    return result;
+  };
+}
+
 /** The real steps behind advanceOnboarding. */
 export const defaultAdvanceDeps: AdvanceDeps = {
   loadFacts: (userId) => loadOnboardingFacts(userId),
   firstPass: onePerPerson(makeFirstPassStep()),
-  makeEpisode: (userId) => runPodcast({ userId, triggeredBy: 'cron', notes: 'first episode (onboarding pipeline)' }),
+  makeEpisode: makeEpisodeStep(),
   mayMakeEpisode: async (userId) => (await checkDailySpend(userId)).allowed,
 };
 

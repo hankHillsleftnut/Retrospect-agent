@@ -26,6 +26,8 @@ export type SpendKind =
   | 'onboarding_goals'
   | 'onboarding_interpret'
   | 'first_pass'
+  /** A first-episode attempt that made no episode ($0; `model` = quiet_week | nothing_safe_to_say | failed). BR.quiet. */
+  | 'first_episode_try'
   | 'notification';
 
 /** Cost lines for token usage attributed to models, priced by the trace price table. */
