@@ -38,12 +38,10 @@ function jobDeps(deps: BriefJobDeps) {
 
 /** Only the backend owns access; older brain databases have no such column. */
 async function membersFor(db: typeof supabase): Promise<Array<{ id: string }>> {
-  const { data: columns, error: catalogError } = await db.schema('information_schema').from('columns')
-    .select('column_name').eq('table_schema', 'public').eq('table_name', Tables.USERS).eq('column_name', 'access');
-  if (catalogError) throw new Error('Could not check member access');
-  let query = db.from(Tables.USERS).select('id').eq('daily_brief_enabled', true).order('id');
-  if (columns?.length) query = query.in('access', ['member', 'staff']);
-  const { data, error } = await query;
+  const enabled = () => db.from(Tables.USERS).select('id').eq('daily_brief_enabled', true).order('id');
+  let { data, error } = await enabled().in('access', ['member', 'staff']);
+  // 42703: an older brain database with no access column, so every enabled person stays eligible.
+  if (error?.code === '42703') ({ data, error } = await enabled());
   if (error) throw new Error('Could not list members');
   return data ?? [];
 }
@@ -54,7 +52,14 @@ function incomplete(alarm: typeof captureException, log: Pick<Console, 'error'>,
 }
 
 /** Today's saved briefs are never made again, including during the catch-up. */
-export async function runDailyBriefs(deps: BriefJobDeps = {}): Promise<BriefRunReport> {
+let inFlight: Promise<BriefRunReport> | null = null;
+export function runDailyBriefs(deps: BriefJobDeps = {}): Promise<BriefRunReport> {
+  // The catch-up joins a still-running morning pass instead of racing it.
+  inFlight ??= runDailyBriefsOnce(deps).finally(() => { inFlight = null; });
+  return inFlight;
+}
+
+async function runDailyBriefsOnce(deps: BriefJobDeps): Promise<BriefRunReport> {
   const { db, now, run, mayRun, alarm, log } = jobDeps(deps);
   const date = now.toISOString().slice(0, 10);
   const report: BriefRunReport = {

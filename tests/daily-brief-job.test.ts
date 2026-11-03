@@ -12,7 +12,6 @@ let db: typeof supabase;
 let a: string;
 let b: string;
 let c: string;
-let columnReads = 0;
 const now = () => new Date('2026-11-03T23:30:00Z');
 const date = '2026-11-03';
 const alarms: Array<{ error: unknown; counts?: Record<string, unknown> }> = [];
@@ -39,32 +38,12 @@ before(async () => {
   a = await insertUser(sql); b = await insertUser(sql); c = await insertUser(sql);
   await sql.query('UPDATE users SET daily_brief_enabled = true');
   await sql.query("UPDATE users SET access = 'waitlisted' WHERE id = $1", [c]);
-  const client = supabaseOnPglite(sql);
-  // The shared client has no schema builder: answer this one catalog read with real SQL.
-  db = { ...client, schema: (schema: string) => {
-    assert.equal(schema, 'information_schema');
-    return { from: (table: string) => {
-      assert.equal(table, 'columns');
-      const filters: Record<string, string> = {};
-      const query = {
-        select: () => query,
-        eq: (key: string, value: string) => { filters[key] = value; return query; },
-        then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) => {
-          columnReads++;
-          return sql.query(`SELECT column_name FROM information_schema.columns
-            WHERE table_schema = $1 AND table_name = $2 AND column_name = $3`,
-          [filters.table_schema, filters.table_name, filters.column_name])
-            .then(({ rows }) => resolve({ data: rows, error: null }), reject);
-        },
-      };
-      return query;
-    } };
-  } } as unknown as typeof supabase;
+  db = supabaseOnPglite(sql) as unknown as typeof supabase;
 });
 after(async () => { await sql?.close(); });
 beforeEach(async () => {
   await sql.exec('DELETE FROM daily_briefs');
-  alarms.length = lines.length = errors.length = calls.length = columnReads = 0;
+  alarms.length = lines.length = errors.length = calls.length = 0;
 });
 
 test('members only; saved today is skipped before spend, yesterday is not', async () => {
@@ -74,7 +53,7 @@ test('members only; saved today is skipped before spend, yesterday is not', asyn
   assert.deepEqual(calls, [a]);
   assert.deepEqual(spendCalls, [a]);
   assert.deepEqual(report, { members: 2, made: 1, quiet: 0, alreadyMade: 1, skippedSpend: 0, failed: 0, audioReady: 1, audioFailed: 0, audioNone: 0 });
-  assert.equal(columnReads, 1); assert.equal(alarms.length, 0);
+  assert.equal(alarms.length, 0);
 });
 
 test('staff are included; disabled and suspended people are excluded', async () => {
@@ -91,7 +70,7 @@ test('staff are included; disabled and suspended people are excluded', async () 
 });
 
 test('a catalog read failure alarms once without leaking the database error', async () => {
-  const broken = { ...db, schema: () => { throw new Error('SENTINEL-ROW-TEXT'); } } as unknown as typeof supabase;
+  const broken = { ...db, from: () => { throw new Error('SENTINEL-ROW-TEXT'); } } as unknown as typeof supabase;
   await runDailyBriefs({ ...deps(), db: broken });
   assert.equal(alarms.length, 1); assert.equal(calls.length, 0);
   assert.doesNotMatch(JSON.stringify(alarms) + errors.join('\n'), /SENTINEL/);
@@ -164,7 +143,7 @@ test('without access, every enabled person remains eligible', async () => {
   await sql.exec('ALTER TABLE users DROP COLUMN access');
   try {
     const report = await runDailyBriefs(deps());
-    assert.equal(report.members, 3); assert.equal(calls.length, 3); assert.equal(columnReads, 1);
+    assert.equal(report.members, 3); assert.equal(calls.length, 3);
   } finally {
     await sql.exec("ALTER TABLE users ADD COLUMN access text DEFAULT 'member'");
     await sql.query("UPDATE users SET access = 'waitlisted' WHERE id = $1", [c]);
