@@ -462,6 +462,8 @@ export interface UserUnderstandingDocument {
     content: string;
     first_seen_at: string;
   }[];
+  /** BR.forget-mark: what the person deleted; readers skip the lines resting on it. Add-only. */
+  forgotten?: import('../forget/marks').ForgottenMark[];
 }
 
 export interface DbUserUnderstanding {

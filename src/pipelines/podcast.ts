@@ -1,4 +1,5 @@
 import { completeDocument } from '../brain/complete-document';
+import { redactForgotten } from '../forget/marks';
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { config } from '../config';
@@ -116,7 +117,7 @@ async function cookA(input: {
     input.voicePersona
   );
 
-  const understandingBlock = formatUserUnderstanding(input.userUnderstanding);
+  const understandingBlock = formatUserUnderstanding(input.userUnderstanding && redactForgotten(input.userUnderstanding).doc as UserUnderstandingDocument);
 
   const userMessage = `${understandingBlock}
 ${input.knownBlock ? `\n${input.knownBlock}\n` : ''}
@@ -305,7 +306,7 @@ async function loadContext(userId: string, daysBack: number) {
   };
 }
 
-function formatUserUnderstanding(doc: UserUnderstandingDocument | null): string {
+export function formatUserUnderstanding(doc: UserUnderstandingDocument | null): string {
   if (!doc) {
     return `# USER UNDERSTANDING DOCUMENT
 (none yet — Cook 0 has not produced a document for this user. Fall back to deriving identity from observations + onboarding.)`;

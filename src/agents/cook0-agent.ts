@@ -4,6 +4,7 @@ import { claudeJsonCompletion } from '../services/anthropic';
 import { config } from '../config';
 import { COOK0_SYSTEM_PROMPT } from '../prompts/cook0';
 import type { Trace } from '../pipelines/trace';
+import { redactForgotten, forgottenBlock, forgottenOf } from '../forget/marks';
 import type {
   Cook0Result,
   DbGoal,
@@ -30,7 +31,7 @@ interface Cook0Input {
  * and writing the new document version. This separation keeps Cook 0 itself
  * pure-ish and easier to test/replay.
  */
-export async function runCook0(input: Cook0Input): Promise<Cook0Result> {
+export async function runCook0(input: Cook0Input, complete: typeof claudeJsonCompletion = claudeJsonCompletion): Promise<Cook0Result> {
   // 1. Pull the inputs Cook 0 needs.
   const recentObsSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const provisionalCutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
@@ -88,7 +89,7 @@ export async function runCook0(input: Cook0Input): Promise<Cook0Result> {
   // 2. Format inputs for the LLM.
   const priorDocBlock = input.currentDocument
     ? `# PRIOR DOCUMENT (most recent version)
-${JSON.stringify(input.currentDocument, null, 2)}`
+${JSON.stringify(redactForgotten(input.currentDocument).doc, null, 2)}${forgottenBlock(input.currentDocument) ? `\n\n${forgottenBlock(input.currentDocument)}` : ''}`
     : `# PRIOR DOCUMENT
 (none — this is a cold start. Generate the first ever document from scratch.)`;
 
@@ -165,7 +166,7 @@ ${feedbackBlock}
 Produce the next User Understanding Document. Return STRICT JSON per the schema in your system prompt.`;
 
   // 3. Call Claude.
-  const { data, usage } = await claudeJsonCompletion<Cook0Result>(
+  const { data, usage } = await complete<Cook0Result>(
     COOK0_SYSTEM_PROMPT,
     userMessage,
     { maxTokens: 8000, model: config.anthropic.cook0Model }
@@ -181,7 +182,11 @@ Produce the next User Understanding Document. Return STRICT JSON per the schema 
 
   // 4. Defensive normalization — Claude may omit fields under pressure.
   return {
-    document: normalizeDocument(data.document),
+    // A mark is never lost to a rewrite: re-attached verbatim, in code.
+    document: {
+      ...normalizeDocument(data.document),
+      ...(forgottenOf(input.currentDocument).length > 0 ? { forgotten: forgottenOf(input.currentDocument) } : {}),
+    },
     generation_notes: data.generation_notes ?? '',
     promote_inference_ids: Array.isArray(data.promote_inference_ids)
       ? data.promote_inference_ids.filter((x) => typeof x === 'string')

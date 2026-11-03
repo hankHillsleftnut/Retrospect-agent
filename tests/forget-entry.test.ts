@@ -522,7 +522,8 @@ test('(f) every table that references raw_content is handled by forget_entry or 
     assert.ok(new RegExp(`\\b${column}\\b`).test(fn!.body), `forget_entry does not touch ${ref}`);
   }
   // The prose tables the scope's rule does not cover are kept, with the question carried to the founder.
-  for (const t of ['user_understanding', 'goal_candidates']) assert.ok(kept.has(t) && /founder question/.test(KEPT_ON_FORGET[t]!), `${t} is neither kept with the founder question nor handled`);
+  assert.ok(kept.has('user_understanding') && /BR\.forget-mark/.test(KEPT_ON_FORGET.user_understanding!), 'user_understanding is marked, not deleted (159)');
+  assert.ok(kept.has('goal_candidates') && /founder question/.test(KEPT_ON_FORGET.goal_candidates!), 'goal_candidates is neither kept with the founder question nor handled');
 });
 
 test('(f) a future table referencing raw_content fails the sweep until it is handled', async () => {
