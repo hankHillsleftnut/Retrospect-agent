@@ -25,8 +25,8 @@ export interface RuntimeLoop {
 }
 
 /** `true`/`false` in the environment, else the fallback (off unless said otherwise). */
-export function envFlag(name: string, fallback = false): boolean {
-  const raw = process.env[name];
+export function envFlag(name: string, fallback = false, env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env[name];
   if (raw === 'true') return true;
   if (raw === 'false') return false;
   return fallback;
