@@ -1,6 +1,6 @@
 import { envFlag } from './job';
 import type { CronJob, RuntimeLoop } from './job';
-import { dailyBrief } from './daily-brief';
+import { dailyBrief, dailyBriefCatchUp, dailyBriefWatchdog } from './daily-brief';
 import { materialArrivals } from './material-arrivals';
 import { onboardingPipeline } from './onboarding-pipeline';
 import { dailyIngestion } from './daily-ingestion';
@@ -19,6 +19,8 @@ export type { CronJob, RuntimeLoop } from './job';
  */
 export const crons: readonly CronJob[] = [
   dailyBrief,
+  dailyBriefCatchUp,
+  dailyBriefWatchdog,
   materialArrivals,
   onboardingPipeline,
   dailyIngestion,
