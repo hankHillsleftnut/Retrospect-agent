@@ -165,7 +165,7 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
       const { count } = await supabase.from(Tables.PODCAST_EPISODES).select('*', { count: 'exact', head: true }).eq('user_id', options.userId).eq('status', 'ready');
       const { data: row, error } = await supabase.from(Tables.PODCAST_EPISODES).insert({
         user_id: options.userId, title: episode.title, description: summary.split('\n')[0]!.slice(0, 280), script,
-        audio_path: audioPath, audio_url: audioUrl, duration_seconds: durationSeconds, mood: 'reflective', generation_type: 'weekly', status: 'ready',
+        audio_path: audioPath, audio_url: audioUrl, duration_seconds: durationSeconds, mood: 'reflective', generation_type: options.kind ?? 'weekly', status: 'ready',
         episode_number: (count ?? 0) + 1, covers_period_start: new Date(now.getTime() - 28 * 864e5).toISOString(), covers_period_end: now.toISOString(),
         outline: { planner: 'v2', style, plan } as unknown as Record<string, unknown>,
         topics_covered: plan.items.map((i) => i.kind), summary, summary_embedding: await deps.embed(summary),

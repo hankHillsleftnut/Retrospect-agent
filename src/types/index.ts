@@ -163,7 +163,7 @@ export interface DbPodcastEpisode {
   duration_seconds: number | null;
   mood: string | null;
   status: 'generating' | 'ready' | 'failed';
-  generation_type: 'weekly' | 'on_demand' | 'milestone';
+  generation_type: 'weekly' | 'first' | 'on_demand' | 'milestone';
   insight_ids: string[];
   goal_ids: string[];
   outline?: Record<string, unknown>;

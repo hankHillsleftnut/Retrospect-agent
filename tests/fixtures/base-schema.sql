@@ -554,7 +554,7 @@ CREATE TABLE IF NOT EXISTS podcast_episodes (
     audio_url TEXT,
     duration_seconds INTEGER,
     mood TEXT,
-    generation_type TEXT DEFAULT 'weekly' CHECK (generation_type IN ('weekly', 'on_demand', 'milestone')),
+    generation_type TEXT DEFAULT 'weekly' CHECK (generation_type IN ('weekly', 'first', 'on_demand', 'milestone')),
     status TEXT DEFAULT 'generating' CHECK (status IN ('generating', 'ready', 'failed')),
     -- What went into this episode
     insight_ids UUID[] DEFAULT '{}',
