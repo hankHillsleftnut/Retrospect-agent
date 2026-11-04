@@ -186,8 +186,12 @@ test('(i) a forget that lands while Cook 0 runs is not lost: the write unions th
     }) as never,
   );
   assert.equal(result.document.forgotten, undefined);
-  const n = await writeNewDocumentVersion({ userId: p.user, document: result.document, generationNotes: 'n', inferenceIdsAtVersion: [], sourceIngestionRunId: null });
+  const { version: n, document: written } = await writeNewDocumentVersion({ userId: p.user, document: result.document, generationNotes: 'n', inferenceIdsAtVersion: [], sourceIngestionRunId: null });
   assert.equal(n, 3);
+  // what a trace is given: the stored document, with the forgotten sentence gone and no stale copy
+  assert.equal(written.identity_core, 'Likes long runs.');
+  const { forgotten: _marks, ...prose } = written as UserUnderstandingDocument & { forgotten?: unknown };
+  assert.ok(!JSON.stringify(prose).toLowerCase().includes('maps the week'));
   const latest = (await versions(p.user)).at(-1)!.document as unknown as UserUnderstandingDocument;
   assert.deepEqual(forgottenOf(latest).flatMap((m) => m.claims), [CLAIM_INF, CLAIM_FACT]);
   assert.equal(latest.identity_core, 'Likes long runs.');

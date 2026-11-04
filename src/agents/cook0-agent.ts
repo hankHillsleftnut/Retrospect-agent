@@ -293,7 +293,7 @@ export async function writeNewDocumentVersion(opts: {
   generationNotes: string;
   inferenceIdsAtVersion: string[];
   sourceIngestionRunId: string | null;
-}): Promise<number> {
+}): Promise<{ version: number; document: UserUnderstandingDocument }> {
   const maxAttempts = 3;
   let lastError: unknown = null;
 
@@ -328,7 +328,7 @@ export async function writeNewDocumentVersion(opts: {
         model: config.anthropic.cook0Model,
       });
 
-    if (!insErr) return nextVersion;
+    if (!insErr) return { version: nextVersion, document };
 
     // 23505 = unique_violation — a concurrent run grabbed this version.
     if ((insErr as { code?: string }).code === '23505' && attempt < maxAttempts) {
