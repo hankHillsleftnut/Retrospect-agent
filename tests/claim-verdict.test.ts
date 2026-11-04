@@ -7,6 +7,8 @@ import { readClaim, type NodeKind } from '../src/understanding/claims';
 import { readUnderstanding } from '../src/understanding/read';
 import type { supabase } from '../src/db/supabase';
 import { Tables } from '../src/db/tables';
+import { freshDatabase, insertUser } from './support/fresh-database';
+import { supabaseOnPglite } from './support/supabase-on-pglite';
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -25,7 +27,7 @@ function store() {
     [Tables.QUESTION_DOMAINS]: [{ id: 'work', confidence_floor: 0.8 }],
     [Tables.DOMAIN_COVERAGE]: [{ user_id: A, domain_id: 'work', may_speak: true }],
   };
-  const writes: Array<{ table: string; filters: Array<[string, unknown]>; values: Row }> = [];
+  const writes: Array<{ table: string; filters: Array<[string, unknown]>; values: Row; rpc?: { name: string; args: Row } }> = [];
   const failure = { read: false, write: false };
   const db = { from(table: string) {
     const filters: Array<[string, unknown]> = [];
@@ -53,6 +55,15 @@ function store() {
       },
     };
     return query;
+  }, async rpc(name: string, args: Row) {
+    assert.equal(name, 'record_answer_verdict');
+    if (failure.write) return { data: null, error: { message: WORDS } };
+    const found = rows[Tables.QUESTION_ANSWERS]!.find(r => r.user_id === args.p_user && r.id === args.p_answer);
+    if (!found) return { data: null, error: { message: 'not found' } };
+    const values = { user_verdict: args.p_verdict, verdict_at: new Date().toISOString() };
+    writes.push({ table: Tables.QUESTION_ANSWERS, filters: [['user_id', args.p_user], ['id', args.p_answer]], values, rpc: { name, args } });
+    Object.assign(found, values);
+    return { data: null, error: null };
   } } as unknown as typeof supabase;
   return { db, rows, writes, failure };
 }
@@ -130,6 +141,7 @@ test('owner confirms answer and fact once, scoped by user and id; both reads ref
     assert.ok(write.filters.some(([k, v]) => k === 'user_id' && v === A));
     assert.ok(write.filters.some(([k, v]) => k === 'id' && v === id));
     if (kind === 'answer') {
+      assert.deepEqual(write.rpc, { name: 'record_answer_verdict', args: { p_user: A, p_answer: ANSWER, p_verdict: 'confirmed' } });
       assert.equal(write.values.user_verdict, 'confirmed');
       assert.ok(Date.parse(write.values.verdict_at) >= start && Date.parse(write.values.verdict_at) <= Date.now());
     } else assert.deepEqual(write.values, { assertion_kind: 'user_confirmed' });
@@ -162,4 +174,31 @@ test('read throws and database write errors never expose private text in respons
     assert.ok(!output.join(' ').includes(A));
     assert.ok(!output.join(' ').includes(ANSWER));
   } finally { console.log = log; console.error = error; }
+});
+
+test('answer confirmation works under service_role without direct answer UPDATE permission', async () => {
+  const { db } = await freshDatabase();
+  try {
+    const user = await insertUser(db);
+    await db.exec('UPDATE question_domains SET always_active = true');
+    const { rows: [entry] } = await db.query<{ id: string }>(
+      `INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', $2) RETURNING id`, [user, WORDS]);
+    const { rows: [answer] } = await db.query<{ id: string }>(`SELECT record_answer($1::jsonb) AS id`, [JSON.stringify({
+      user_id: user, question_id: 6, answer: WORDS, derived_by: 'first_pass', derivation_key: 'claim-verdict-service-role',
+      evidence: [{ raw_content_id: entry!.id, excerpt: WORDS }],
+    })]);
+    const client = supabaseOnPglite(db) as unknown as typeof supabase;
+    await db.exec('SET ROLE service_role');
+    try {
+      await assert.rejects(
+        db.query(`UPDATE question_answers SET user_verdict = 'confirmed' WHERE user_id = $1 AND id = $2`, [user, answer!.id]),
+        (err: any) => err.code === '42501');
+      const { confirmClaim } = require('../src/understanding/verdict');
+      assert.deepEqual(await confirmClaim(user, 'answer', answer!.id, client), { confirmed: true });
+      const { rows: [confirmed] } = await db.query<{ user_verdict: string; verdict_at: Date | null }>(
+        `SELECT user_verdict, verdict_at FROM question_answers WHERE user_id = $1 AND id = $2`, [user, answer!.id]);
+      assert.equal(confirmed!.user_verdict, 'confirmed');
+      assert.ok(confirmed!.verdict_at);
+    } finally { await db.exec('RESET ROLE'); }
+  } finally { await db.close(); }
 });
