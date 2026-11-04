@@ -161,6 +161,7 @@ test('one person\'s grants and files go, another person\'s stay, and no row is d
     grantsRevoked: 1, // gmail and youtube share one grant: revoked once
     grantsFailed: 0,
     grantsNothingToRevoke: 0,
+    grantsSkipped: 0,
     objectsDeleted: { ...ZERO, 'podcast-audio': 2502, 'brief-audio': 1, 'integration-imports': 2, 'integration-media': 1, 'integration-evidence': 2 },
     objectsSkipped: 0,
     ok: true,
@@ -189,7 +190,7 @@ test('one person\'s grants and files go, another person\'s stay, and no row is d
 
   // Logs: counts and her id only.
   assert.equal(logs.length, 1);
-  assert.match(logs[0]!, new RegExp(`^\\[user-delete\\] user=${alice.id} grantsRevoked=1 grantsFailed=0 grantsNothingToRevoke=0 objects=2508 objectsSkipped=0 ok=true$`));
+  assert.match(logs[0]!, new RegExp(`^\\[user-delete\\] user=${alice.id} grantsRevoked=1 grantsFailed=0 grantsNothingToRevoke=0 grantsSkipped=0 objects=2508 objectsSkipped=0 ok=true$`));
 });
 
 test('a second call finds nothing left: zeros and ok', async () => {
@@ -200,7 +201,7 @@ test('a second call finds nothing left: zeros and ok', async () => {
 
   const second = depsFor(storage, { [alice.id]: alice.token });
   const report = await deleteEverything(alice.id, second.deps);
-  assert.deepEqual(report, { grantsRevoked: 0, grantsFailed: 0, grantsNothingToRevoke: 0, objectsDeleted: ZERO, objectsSkipped: 0, ok: true, failedSteps: [] });
+  assert.deepEqual(report, { grantsRevoked: 0, grantsFailed: 0, grantsNothingToRevoke: 0, grantsSkipped: 0, objectsDeleted: ZERO, objectsSkipped: 0, ok: true, failedSteps: [] });
   assert.deepEqual(second.revoked, [], 'a revoked grant is not revoked again');
 });
 
@@ -229,6 +230,33 @@ test('a Google connection with no stored credential is nothing to revoke: report
   const second = depsFor(storage, { [alice.id]: alice.token });
   const again = await deleteEverything(alice.id, second.deps);
   assert.deepEqual([again.grantsRevoked, again.grantsFailed, again.grantsNothingToRevoke, again.ok], [0, 0, 0, true], 'second call: zeros');
+});
+
+test('non-Google grants: no credential is nothing to revoke, unconfigured is skipped, a revoked one is marked and not sent again', async () => {
+  const storage = new FakeStorage();
+  const id = await insertUser(db);
+  const reddit = await connection(id, 'reddit');
+  const x = await connection(id, 'x'); // connect started, never finished: no credential row
+  const linkedin = await connection(id, 'linkedin');
+  await credential(id, reddit);
+  await credential(id, linkedin);
+  void x;
+  const sent: string[] = [];
+  const make = () => {
+    const { deps } = depsFor(storage, {});
+    deps.revoke = {
+      ...deps.revoke,
+      loadCredentials: async (_u, connectionId) => ({ refresh_token: `tok-${connectionId === reddit ? 'reddit' : 'linkedin'}` }),
+      revokeProviderToken: async (provider, token) => { sent.push(`${provider}:${token}`); return provider === 'reddit' ? true : 'skipped'; },
+    };
+    return deps;
+  };
+  const report = await deleteEverything(id, make());
+  assert.deepEqual([report.grantsRevoked, report.grantsFailed, report.grantsNothingToRevoke, report.grantsSkipped, report.ok], [1, 0, 1, 1, true]);
+  assert.deepEqual([...sent].sort(), ['linkedin:tok-linkedin', 'reddit:tok-reddit']);
+  const again = await deleteEverything(id, make());
+  assert.deepEqual([again.grantsRevoked, again.grantsFailed, again.grantsNothingToRevoke, again.grantsSkipped, again.ok], [0, 0, 0, 1, true]);
+  assert.deepEqual(sent.slice(2), ['linkedin:tok-linkedin'], 'the revoked Reddit grant is not sent again');
 });
 
 test('a credential the vault cannot open is still a failure', async () => {
@@ -376,7 +404,7 @@ before(async () => {
   app.use('/users', requireInternalSecret, makeUsersRouter({
     deleteEverything: async (userId) => {
       calls.push(userId);
-      return { grantsRevoked: 0, grantsFailed: nextOk ? 0 : 1, grantsNothingToRevoke: 0, objectsDeleted: {}, objectsSkipped: 0, ok: nextOk, failedSteps: nextOk ? [] : ['grants'] };
+      return { grantsRevoked: 0, grantsFailed: nextOk ? 0 : 1, grantsNothingToRevoke: 0, grantsSkipped: 0, objectsDeleted: {}, objectsSkipped: 0, ok: nextOk, failedSteps: nextOk ? [] : ['grants'] };
     },
   }));
   server = app.listen(0, '127.0.0.1');
