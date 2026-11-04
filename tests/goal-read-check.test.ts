@@ -171,3 +171,13 @@ test('verdict variants (hyphen forms, spacing, plurals, case) are dropped; unbal
   // an apostrophe is not a quote
   assert.equal(checkRead(read({ wants: { text: "You don't quit; \"half marathon\".", cites: ['a'] } }), items).kept, 1);
 });
+
+test('(nested) a quotation opening inside another is quote_failed; non-nested mixed and German pairs still verify', () => {
+  const it = pack({ r: 'I think running is fine, you hate your father' });
+  const nested = checkRead(read({ wants: { text: 'You said "I think “you hate your father” is fine".', cites: ['r'] } }), it);
+  assert.equal(nested.kept, 0);
+  assert.equal(nested.checked.dropped.wants, 'quote_failed');
+  for (const t of ['You said „I think running“ fine.', 'You said “I think running” fine.', 'You said "I think running” fine.', 'You said “I think running" fine.']) {
+    assert.equal(checkRead(read({ wants: { text: t, cites: ['r'] } }), it).kept, 1, t);
+  }
+});

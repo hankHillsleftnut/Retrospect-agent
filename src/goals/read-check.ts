@@ -24,14 +24,27 @@ export interface CheckResult { checked: Checked; kept: number; droppedCount: num
 export type PackItem = { kind: string; text: string };
 
 const OPEN = /["\u201c\u201d\u201e\u00ab\u2018]/;
+/** Which marks may close a span, by the mark that opened it. Any other quote mark inside a span is a nested quotation. */
+const CLOSERS: Record<string, string> = { '"': '"\u201d', '\u201c': '"\u201d', '\u201d': '"\u201d', '\u201e': '"\u201c\u201d' };
 /**
  * Spans in double quotes (straight or curly, mixed allowed). `balanced` is false when any quote mark is left over
- * (an unclosed or stray one): such a line cannot be verified and is dropped.
+ * (an unclosed or stray one) or when a quotation opens inside another one: such a line cannot be verified and is
+ * dropped. German low-high pairs (\u201ex\u201c) and mixed straight/curly pairs that do not nest still extract.
  */
 export function quotedSpans(text: string): { spans: string[]; balanced: boolean } {
   const spans: string[] = [];
-  const rest = text.replace(/["\u201c\u201d\u201e]([^"\u201c\u201d\u201e]*)["\u201c\u201d]/g, (_m, s: string) => { spans.push(s.trim()); return ' '; });
-  return { spans, balanced: !OPEN.test(rest.replace(/(?<=\p{L})\u2019|(?<=\p{L})'/gu, '')) };
+  let outside = '', inner = '', opener = '', balanced = true;
+  for (const ch of text) {
+    if (!opener) {
+      if (CLOSERS[ch]) { opener = ch; inner = ''; } else outside += ch;
+    } else if (CLOSERS[opener]!.includes(ch)) {
+      spans.push(inner.trim()); opener = ''; outside += ' ';
+    } else if (CLOSERS[ch]) {
+      balanced = false; inner += ch; // a quotation opens while another is still open
+    } else inner += ch;
+  }
+  if (opener) balanced = false;
+  return { spans, balanced: balanced && !OPEN.test(outside.replace(/(?<=\p{L})\u2019|(?<=\p{L})'/gu, '')) };
 }
 
 export function checkRead(read: GoalRead, items: Map<string, PackItem>): CheckResult {
