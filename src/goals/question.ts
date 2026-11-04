@@ -54,7 +54,7 @@ export async function askGoalQuestion(userId: string, deps: QuestionDeps = {}): 
   if (!current) return skip('forgotten');
   await rows(db.from(Tables.HYPOTHESES).insert({
     user_id: userId, framework: FRAMEWORK, domain_id: null,
-    question: `is "${current.title.slice(0, 80)}" still something you want?`,
+    question: 'is this goal still something you want?', // the title stays out of the row: forget never touches hypotheses
     rationale: 'you said this was on your mind', supports: [{ kind: 'goal', id: goal.id }],
     status: 'stored', model_version: 'goal-question-v1', created_at: now.toISOString(), status_at: now.toISOString(),
   }));

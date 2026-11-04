@@ -44,7 +44,7 @@ test('one stored question, weekly gate including expired rows, then the never-as
   assert.deepEqual(await ask(user), { asked: true, skipped: null });
   const [h] = await asks(user);
   assert.equal(h.framework, 'goal.stillOnIt'); assert.equal(h.status, 'stored');
-  assert.equal(h.question, `is "${titles[0]}" still something you want?`);
+  assert.equal(h.question, 'is this goal still something you want?');
   assert.equal(h.rationale, 'you said this was on your mind'); assert.equal(h.domain_id, null);
   assert.equal(h.model_version, 'goal-question-v1');
   assert.deepEqual(h.supports, [{ kind: 'goal', id: ids[0] }]);
@@ -90,7 +90,7 @@ test('oldest last question wins; title is cut verbatim at 80 characters', async 
   await prior(user, ids[0]!, 'confirmed', 80); await prior(user, ids[1]!, 'expired', 70);
   assert.equal((await ask(user)).asked, true);
   const h = (await asks(user))[2];
-  assert.equal(h.question, `is "${title.slice(0, 80)}" still something you want?`);
+  assert.equal(h.question, 'is this goal still something you want?');
   assert.deepEqual(h.supports, [{ kind: 'goal', id: ids[0] }]);
 });
 
