@@ -29,6 +29,7 @@ function store() {
   };
   const writes: Array<{ table: string; filters: Array<[string, unknown]>; values: Row; rpc?: { name: string; args: Row } }> = [];
   const failure = { read: false, write: false };
+  const hooks: { beforeUpdate?: () => void } = {};
   const db = { from(table: string) {
     const filters: Array<[string, unknown]> = [];
     const predicates: Array<(r: Row) => boolean> = [];
@@ -40,7 +41,7 @@ function store() {
       in(k: string, vs: unknown[]) { predicates.push(r => vs.includes(r[k])); return query; },
       gte() { return query; }, order() { return query; }, range() { return query; }, limit() { return query; },
       maybeSingle() { single = true; return query; },
-      update(v: Row) { values = v; return query; },
+      update(v: Row) { values = v; const h = hooks.beforeUpdate; hooks.beforeUpdate = undefined; h?.(); return query; },
       then(resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) {
         return Promise.resolve().then(() => {
           if (failure.read && !values) throw new Error(WORDS);
@@ -65,7 +66,7 @@ function store() {
     Object.assign(found, values);
     return { data: null, error: null };
   } } as unknown as typeof supabase;
-  return { db, rows, writes, failure };
+  return { db, rows, writes, failure, hooks };
 }
 
 function harness(s = store()) {
@@ -155,6 +156,13 @@ test('owner confirms answer and fact once, scoped by user and id; both reads ref
   const understanding = await h.request('GET', `/understanding/${A}`);
   assert.equal(understanding.status, 200);
   assert.equal(understanding.body.answers[0].confirmed, true);
+});
+
+test('a fact retired between the read and the write is not confirmed: 404, row untouched', async () => {
+  const h = harness();
+  h.hooks.beforeUpdate = () => { h.rows[Tables.ASSERTIONS]![0]!.status = 'retired'; };
+  assert.deepEqual(await h.post(A, 'fact', FACT), { status: 404, body: { error: 'not found' } });
+  assert.equal(h.rows[Tables.ASSERTIONS]![0]!.assertion_kind, 'inferred');
 });
 
 test('read throws and database write errors never expose private text in responses or logs', async () => {

@@ -15,8 +15,8 @@ const uuid = z.string().uuid();
 
 /**
  * Mounted behind requireInternalSecret (http/groups/understanding.ts): the
- * backend's you doors (BE5.understand, BE5.node) are the callers. Reads are
- * scoped to the userId in the path (the backend sets it from the token). The
+ * backend's you doors (BE5.understand, BE5.node) are the callers. Reads and
+ * the one write (the verdict) are scoped to the userId in the path (the backend sets it from the token). The
  * answers carry the person's own words; nothing here logs them, only counts.
  *
  * GET /understanding/:userId -> the whole UnderstandingContract (readUnderstanding).
