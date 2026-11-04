@@ -1,5 +1,6 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
+import { redactForgotten } from '../forget/marks';
 import type { AgentToolCall, CostBreakdown, UserUnderstandingDocument } from '../types';
 
 export type TraceKind = 'ingest' | 'podcast' | 'cookA' | 'cookB' | 'cookC';
@@ -244,7 +245,9 @@ export class Trace {
   }
 
   setUserUnderstanding(document: UserUnderstandingDocument, version: number) {
-    this.fields.user_understanding_document = document;
+    // BR.forget-mark: the trace row is not swept by a forget, so it never keeps the marks (the deleted claims' words);
+    // the stored user_understanding version keeps them. Prose that rests on a mark is redacted too.
+    this.fields.user_understanding_document = redactForgotten(document).doc;
     this.fields.user_understanding_version = version;
   }
 

@@ -13,6 +13,7 @@ import { formatUserUnderstanding } from '../src/pipelines/podcast';
 import { runCook0, writeNewDocumentVersion } from '../src/agents/cook0-agent';
 import { patchDocument, PORTRAIT_SLOTS, emptyBlock } from '../src/brain/portrait';
 import { completeDocument } from '../src/brain/complete-document';
+import { Trace } from '../src/pipelines/trace';
 import type { UserUnderstandingDocument } from '../src/types';
 
 let db: PGlite;
@@ -192,6 +193,17 @@ test('(i) a forget that lands while Cook 0 runs is not lost: the write unions th
   assert.equal(written.identity_core, 'Likes long runs.');
   const { forgotten: _marks, ...prose } = written as UserUnderstandingDocument & { forgotten?: unknown };
   assert.ok(!JSON.stringify(prose).toLowerCase().includes('maps the week'));
+  // the trace, as the Cook 0 route and after-reading write it: read back from the stored row, not from the return value
+  const trace = await Trace.start({ userId: p.user, kind: 'cookA' });
+  trace.setUserUnderstanding(written, n);
+  await trace.complete();
+  const stored = (await db.query<{ user_understanding_document: Record<string, unknown>; user_understanding_version: number }>(
+    `SELECT user_understanding_document, user_understanding_version FROM pipeline_run_traces WHERE id = $1`, [trace.id])).rows[0]!;
+  assert.equal(stored.user_understanding_version, 3);
+  assert.equal(stored.user_understanding_document.identity_core, 'Likes long runs.');
+  assert.ok(!('forgotten' in stored.user_understanding_document), 'the stored trace keeps no forgotten marks');
+  assert.ok(!JSON.stringify(stored.user_understanding_document).toLowerCase().includes('maps the week'));
+  assert.ok(!JSON.stringify(stored.user_understanding_document).toLowerCase().includes(CLAIM_FACT));
   const latest = (await versions(p.user)).at(-1)!.document as unknown as UserUnderstandingDocument;
   assert.deepEqual(forgottenOf(latest).flatMap((m) => m.claims), [CLAIM_INF, CLAIM_FACT]);
   assert.equal(latest.identity_core, 'Likes long runs.');
