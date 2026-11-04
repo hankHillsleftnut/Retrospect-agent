@@ -23,7 +23,7 @@
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
-import { revokeAccountGrants, defaultRevokeDeps, type RevokeDeps } from '../integrations/revoke';
+import { revokeAccountGrants, defaultRevokeDeps, grantOf, type RevokeDeps } from '../integrations/revoke';
 import { AUDIO_BUCKET } from '../services/audio-storage';
 import { BRIEF_AUDIO_BUCKET } from '../briefs/brief-audio';
 
@@ -64,7 +64,7 @@ export interface DeleteEverythingDeps {
   db: Pick<typeof supabase, 'from'>;
   storage: (bucket: string) => SweepBucket;
   /** The revoke engine's provider calls. Its connection listing is replaced here (unrevoked only). */
-  revoke: Pick<RevokeDeps, 'loadCredentials' | 'revokeGoogleToken'>;
+  revoke: Pick<RevokeDeps, 'loadCredentials' | 'revokeGoogleToken' | 'revokeProviderToken'>;
   now: () => Date;
   log: (line: string) => void;
 }
@@ -80,8 +80,13 @@ export const defaultDeleteDeps = (): DeleteEverythingDeps => ({
 export interface DeleteReport {
   grantsRevoked: number;
   grantsFailed: number;
-  /** Google connections with no stored credential: no grant exists, so nothing to revoke (not a failure). */
+  /** Connections with no stored credential: no grant exists, so nothing to revoke (not a failure). */
   grantsNothingToRevoke: number;
+  /**
+   * Grants we could not try or were refused for a reason a retry will not fix (the provider's app
+   * credentials are missing or rejected). Recorded, never counted revoked, and they do not block deletion.
+   */
+  grantsSkipped: number;
   objectsDeleted: Record<string, number>;
   /**
    * Rows naming a file this sweep will not touch: a path outside the person's
@@ -100,11 +105,12 @@ class StepFailed extends Error {}
 
 interface ConnectionRow { id: string; provider_id: string; metadata: Record<string, unknown> | null }
 
-async function revokeGrants(userId: string, deps: DeleteEverythingDeps): Promise<{ revoked: number; failed: number; nothingToRevoke: number }> {
+async function revokeGrants(userId: string, deps: DeleteEverythingDeps): Promise<{ revoked: number; failed: number; skipped: number; nothingToRevoke: number }> {
   let connections: ConnectionRow[] = [];
   const tokenOf = new Map<string, string>();
   const revokedTokens = new Set<string>();
-  // Connections with no stored credential (a Google connect started, never finished): no grant exists.
+  const providerOf = new Map<string, string>();
+  // Connections with no stored credential (a connect started, never finished): no grant exists.
   const absent = new Set<string>();
   const engine: RevokeDeps = {
     listConnections: async (u) => {
@@ -113,6 +119,7 @@ async function revokeGrants(userId: string, deps: DeleteEverythingDeps): Promise
       if (error) throw new StepFailed('connections');
       // A grant this sweep already revoked (or found absent) is not handled, or counted, twice.
       connections = ((data ?? []) as ConnectionRow[]).filter((c) => !c.metadata?.grant_revoked_at && !c.metadata?.grant_absent_at);
+      for (const c of connections) providerOf.set(c.id, c.provider_id);
       return connections;
     },
     loadCredentials: async (u, connectionId) => {
@@ -124,14 +131,21 @@ async function revokeGrants(userId: string, deps: DeleteEverythingDeps): Promise
       if (error) throw new StepFailed('credentials');
       if (!row) { absent.add(connectionId); return {}; }
       const creds = await deps.revoke.loadCredentials(u, connectionId);
-      const token = String(creds.refresh_token ?? creds.access_token ?? '');
-      if (token) tokenOf.set(connectionId, token);
+      const grant = grantOf(providerOf.get(connectionId) ?? '', creds);
+      if (grant) tokenOf.set(connectionId, grant.key);
       else absent.add(connectionId);
       return creds;
     },
     revokeGoogleToken: async (token) => {
       const ok = await deps.revoke.revokeGoogleToken(token);
-      if (ok) revokedTokens.add(token);
+      if (ok) revokedTokens.add(JSON.stringify(['google', token]));
+      return ok;
+    },
+    revokeProviderToken: async (providerId, token) => {
+      const send = deps.revoke.revokeProviderToken ?? defaultRevokeDeps.revokeProviderToken!;
+      const ok = await send(providerId, token);
+      // Tracked by provider and token, like Google, so a revoked grant is marked and not sent again.
+      if (ok === true) revokedTokens.add(JSON.stringify([providerId, token]));
       return ok;
     },
   };
@@ -141,8 +155,8 @@ async function revokeGrants(userId: string, deps: DeleteEverythingDeps): Promise
   const at = deps.now().toISOString();
   let unmarked = 0;
   for (const c of connections) {
-    const token = tokenOf.get(c.id);
-    const revoked = token !== undefined && revokedTokens.has(token);
+    const key = tokenOf.get(c.id);
+    const revoked = key !== undefined && revokedTokens.has(key);
     if (!revoked && !absent.has(c.id)) continue;
     const mark = revoked ? { grant_revoked_at: at } : { grant_absent_at: at };
     const { error } = await deps.db.from(Tables.INTEGRATION_CONNECTIONS)
@@ -258,11 +272,13 @@ export async function deleteEverything(rawUserId: string, deps: DeleteEverything
   let grantsRevoked = 0;
   let grantsFailed = 0;
   let grantsNothingToRevoke = 0;
+  let grantsSkipped = 0;
   await step('grants', async () => {
     const r = await revokeGrants(userId, deps);
     grantsRevoked = r.revoked;
     grantsFailed = r.failed;
     grantsNothingToRevoke = r.nothingToRevoke;
+    grantsSkipped = r.skipped;
   });
 
   // 2. Files the person's rows point at (archives they imported, media of their sources).
@@ -303,9 +319,9 @@ export async function deleteEverything(rawUserId: string, deps: DeleteEverything
   const ok = failedSteps.length === 0 && grantsFailed === 0;
   const total = Object.values(objectsDeleted).reduce((a, b) => a + b, 0);
   deps.log(
-    `[user-delete] user=${userId} grantsRevoked=${grantsRevoked} grantsFailed=${grantsFailed} grantsNothingToRevoke=${grantsNothingToRevoke}` +
+    `[user-delete] user=${userId} grantsRevoked=${grantsRevoked} grantsFailed=${grantsFailed} grantsNothingToRevoke=${grantsNothingToRevoke} grantsSkipped=${grantsSkipped}` +
     ` objects=${total} objectsSkipped=${objectsSkipped} ok=${ok}` +
     (failedSteps.length ? ` failedSteps=${failedSteps.join(',')}` : ''),
   );
-  return { grantsRevoked, grantsFailed, grantsNothingToRevoke, objectsDeleted, objectsSkipped, ok, failedSteps };
+  return { grantsRevoked, grantsFailed, grantsNothingToRevoke, grantsSkipped, objectsDeleted, objectsSkipped, ok, failedSteps };
 }
