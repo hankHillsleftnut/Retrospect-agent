@@ -30,8 +30,18 @@ export interface PendingGuess {
 }
 
 function frameworkOf(id: string): PendingGuess['framework'] {
+  if (id === 'goal.stillOnIt') return { name: 'what you told me' };
   const f = FRAMEWORKS[id as FrameworkId];
   return f ? { name: f.name, source: f.cite, wonders: f.wonders } : { name: id };
+}
+
+/** Goal supports live outside the understanding contract; ownership and active status still apply. */
+async function resolveGoals(userId: string, supports: Array<{ kind: string; id: string }>, lines: Map<string, string>): Promise<void> {
+  const ids = [...new Set(supports.filter((s) => s.kind === 'goal' && UUID.test(s.id)).map((s) => s.id))];
+  if (!ids.length) return;
+  const { data, error } = await supabase.from('goals').select('id,title').eq('user_id', userId).eq('status', 'active').in('id', ids);
+  if (error) throw new Error('goal_support_db');
+  for (const g of data ?? []) lines.set(`goal:${g.id}`, g.title);
 }
 
 export function makeHypothesesRouter(deps: Partial<HypothesesDeps> = {}): Router {
@@ -53,6 +63,7 @@ export function makeHypothesesRouter(deps: Partial<HypothesesDeps> = {}): Router
       if (!dial.speak) return res.json({ speaking: false, guesses: [] });
       const [rows, contract] = await Promise.all([loadOfferable(userId), d.readUnderstanding(userId)]);
       const lines = new Map(evidenceLines(contract).map((l) => [`${l.kind}:${l.id}`, l.text]));
+      await resolveGoals(userId, rows.flatMap((r) => r.supports), lines);
       const guesses: PendingGuess[] = [];
       for (const r of [...rows].sort((a, b) => b.created_at.localeCompare(a.created_at))) {
         const restsOn = r.supports.map((s) => ({ kind: s.kind, id: s.id, text: lines.get(`${s.kind}:${s.id}`) ?? '' }));
@@ -83,6 +94,7 @@ export function makeHypothesesRouter(deps: Partial<HypothesesDeps> = {}): Router
     const h = data as { question: string; framework: string; rationale: string | null; supports: Array<{ kind: string; id: string }>; status: string; created_at: string };
     try {
       const lines = new Map(evidenceLines(await d.readUnderstanding(userId)).map((l) => [`${l.kind}:${l.id}`, l.text]));
+      await resolveGoals(userId, h.supports ?? [], lines);
       return res.json({
         id, question: h.question, status: h.status === 'stored' ? 'offered' : h.status, framework: frameworkOf(h.framework), rationale: h.rationale,
         restsOn: (h.supports ?? []).map((s) => ({ kind: s.kind, id: s.id, text: lines.get(`${s.kind}:${s.id}`) ?? '' })), createdAt: h.created_at,
