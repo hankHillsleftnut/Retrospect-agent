@@ -25,7 +25,7 @@ export function parseArgs(args: string[]) {
     } else { if (ratings) throw new Error('invalid_arguments'); ratings = value; }
   }
   if (user && !consent) throw new Error('account_consent_required');
-  if ((user && personas.length) || (ratings && (user || personas.length || fake || consent))) throw new Error('mixed_modes');
+  if ((user && (personas.length || fake)) || (ratings && (user || personas.length || fake || consent))) throw new Error('mixed_modes');
   return { personas, user, ratings, fake };
 }
 
@@ -160,7 +160,7 @@ async function main() {
     }
   }
   mkdirSync(join(__dirname, 'outputs'), { recursive: true });
-  writeFileSync(join(__dirname, '..', outputPath()), renderSheet(allRows), { mode: 0o600 });
+  writeFileSync(join(__dirname, '..', outputPath()), renderSheet(allRows), { mode: 0o600, flag: 'wx' });
   console.log(JSON.stringify({ accounts, kept: allRows.filter((r) => r.kind === 'kept').length, judged: allRows.filter((r) => r.kind === 'kept' && r.judge).length, stopped: Number(stopped) }));
 }
 
