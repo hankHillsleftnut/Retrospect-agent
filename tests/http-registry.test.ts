@@ -32,6 +32,8 @@ const PROTECTED_PREFIXES = [
   '/users',
   '/portrait',
   '/lineage',
+  '/understanding',
+  '/claims',
 ];
 
 /** The switches src/index.ts @ 4775b20 read: five cron jobs and the three integration-runtime ones. */
@@ -67,7 +69,7 @@ function isRouter(handle: unknown): boolean {
   return typeof handle === 'function' && Array.isArray((handle as { stack?: unknown }).stack);
 }
 
-test('buildApp() mounts the 19 protected prefixes, each as requireInternalSecret then its router, in the old order', () => {
+test('buildApp() mounts the 21 protected prefixes, each as requireInternalSecret then its router, in the old order', () => {
   const app = buildApp();
   const layers = layersOf(app);
   // Walk the stack in order: a protected mount is two consecutive layers on the same prefix.
