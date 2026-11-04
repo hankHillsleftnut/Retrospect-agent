@@ -43,6 +43,9 @@ export function grantOf(providerId: string, creds: Record<string, unknown>): { k
   return { key: JSON.stringify([google ? 'google' : providerId, token]), token, usable: true };
 }
 
+// A hung provider must not hang account deletion; a timeout is a failure (retryable), never a success.
+const REVOKE_TIMEOUT_MS = 10_000;
+
 async function revokeProviderToken(providerId: string, token: string): Promise<boolean | 'skipped'> {
   const spec = PROVIDER_REVIEW[providerId as ReviewProviderId]?.revoke;
   if (!spec) return 'skipped';
@@ -65,13 +68,15 @@ async function revokeProviderToken(providerId: string, token: string): Promise<b
     body.set('client_secret', clientSecret);
   }
   try {
-    const response = await fetch(spec.url, { method: 'POST', headers, body });
+    const response = await fetch(spec.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS) });
     if (response.status === 200 || response.status === 204) return true;
     // 401 can mean our own app credentials were rejected (rotated or wrong): the grant may be live.
     // Never a success; also not a retry loop that blocks deletion.
     if (response.status === 401) return 'skipped';
     if (response.status === 400) {
       const result = await response.json() as { error?: unknown };
+      // Our own app credentials rejected: same as 401, recorded and not a loop that blocks deletion.
+      if (result.error === 'invalid_client') return 'skipped';
       return result.error === 'invalid_token';
     }
     return false;
@@ -92,6 +97,7 @@ export const defaultRevokeDeps: RevokeDeps = {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ token }),
+      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
     });
     // 400 "invalid_token" means it was already revoked or expired: nothing left to end.
     return res.ok || res.status === 400;

@@ -97,7 +97,7 @@ test('default revocation encodes authentication, classifies responses, and logs 
   assert.equal(params.get('client_key'), 'fixture-key');
   assert.equal(params.get('client_secret'), 'fixture-secret');
   body = JSON.stringify({ error: 'invalid_client' });
-  assert.equal(await send('reddit', 'fixture-token'), false);
+  assert.equal(await send('reddit', 'fixture-token'), 'skipped');
   status = 401; // our own app credentials may have been rejected: never a success
   assert.equal(await send('reddit', 'fixture-token'), 'skipped');
   status = 204;
@@ -139,4 +139,23 @@ test('all connector sources obey GET, token POSTs, and listed read-POSTs', async
 
 test('the server never loads the TypeScript compiler through the provider rules', () => {
   assert.equal(/from 'typescript'/.test(readFileSync(join(process.cwd(), 'src/integrations/provider-rules.ts'), 'utf8')), false);
+});
+
+test('a hung provider or Google revoke is bounded by a timeout and counts as failed, never revoked', async (t) => {
+  const settings = { ...config.integrations };
+  Object.assign(config.integrations, { redditClientId: 'fixture-id', redditClientSecret: 'fixture-secret' });
+  t.after(() => Object.assign(config.integrations, settings));
+  const signals: Array<AbortSignal | null | undefined> = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    signals.push(init.signal);
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  });
+  assert.equal(await revoke.defaultRevokeDeps.revokeProviderToken!('reddit', 'fixture-token'), false);
+  assert.ok(signals[0] instanceof AbortSignal);
+  await assert.rejects(revoke.defaultRevokeDeps.revokeGoogleToken('fixture-token'));
+  assert.ok(signals[1] instanceof AbortSignal);
+  // Through the engine, the Google timeout is a counted failure and the loop continues.
+  const { deps } = fixture(['gmail', 'reddit']);
+  deps.revokeGoogleToken = revoke.defaultRevokeDeps.revokeGoogleToken;
+  assert.deepEqual(await revoke.revokeAccountGrants('user', deps), { revoked: 1, failed: 1, skipped: 0 });
 });
