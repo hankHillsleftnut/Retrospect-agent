@@ -54,7 +54,7 @@ async function isFlagged(userId: string, subjectKind: string, id: string, db: Db
   }
 }
 
-async function readBody(userId: string, kind: NodeKind, id: string, db: Db): Promise<ClaimBody | null> {
+export async function readBody(userId: string, kind: NodeKind, id: string, db: Db): Promise<ClaimBody | null> {
   if (kind === 'answer') {
     const [a] = await q<Array<{ id: string; question_id: number; answer: string; user_verdict: string | null; last_moved_at: string | null }>>(
       db.from(Tables.QUESTION_ANSWERS).select('id,question_id,answer,user_verdict,last_moved_at').eq('user_id', userId).eq('id', id).eq('status', 'active'), 'answer');

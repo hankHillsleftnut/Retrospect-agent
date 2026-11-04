@@ -2,19 +2,21 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { readUnderstanding, type UnderstandingContract } from '../understanding/read';
 import { readClaim, NODE_KINDS, type ClaimResponse, type NodeKind } from '../understanding/claims';
+import { confirmClaim } from '../understanding/verdict';
 
 export interface UnderstandingDeps {
   readUnderstanding: (userId: string) => Promise<UnderstandingContract>;
   readClaim: (userId: string, kind: NodeKind, id: string) => Promise<ClaimResponse | null>;
+  confirmClaim: (userId: string, kind: NodeKind, id: string) => Promise<{ confirmed: true } | null>;
 }
 
-const defaults: UnderstandingDeps = { readUnderstanding: (u) => readUnderstanding(u), readClaim: (u, k, i) => readClaim(u, k, i) };
+const defaults: UnderstandingDeps = { readUnderstanding: (u) => readUnderstanding(u), readClaim: (u, k, i) => readClaim(u, k, i), confirmClaim: (u, k, i) => confirmClaim(u, k, i) };
 const uuid = z.string().uuid();
 
 /**
  * Mounted behind requireInternalSecret (http/groups/understanding.ts): the
- * backend's you doors (BE5.understand, BE5.node) are the callers. Read-only,
- * scoped to the userId in the path (the backend sets it from the token). The
+ * backend's you doors (BE5.understand, BE5.node) are the callers. Reads and
+ * the one write (the verdict) are scoped to the userId in the path (the backend sets it from the token). The
  * answers carry the person's own words; nothing here logs them, only counts.
  *
  * GET /understanding/:userId -> the whole UnderstandingContract (readUnderstanding).
@@ -46,6 +48,24 @@ export function makeUnderstandingRouter(deps: Partial<UnderstandingDeps> = {}): 
 export function makeClaimsRouter(deps: Partial<UnderstandingDeps> = {}): Router {
   const d = { ...defaults, ...deps };
   const router = Router();
+  router.post('/:userId/:kind/:id/verdict', async (req, res) => {
+    const userId = uuid.safeParse(req.params.userId);
+    if (!userId.success) return res.status(400).json({ error: 'invalid userId' });
+    const id = uuid.safeParse(req.params.id);
+    if (!id.success) return res.status(400).json({ error: 'invalid id' });
+    const kind = req.params.kind!;
+    if (!NODE_KINDS.has(kind)) return res.status(400).json({ error: 'invalid kind' });
+    if (req.body?.verdict !== 'confirmed') return res.status(400).json({ error: 'invalid verdict' });
+    try {
+      const out = await d.confirmClaim(userId.data.toLowerCase(), kind as NodeKind, id.data.toLowerCase());
+      if (!out) return res.status(404).json({ error: 'not found' });
+      return res.json(out);
+    } catch {
+      // Database errors can contain the person's words.
+      console.error('[claims] confirmation failed');
+      return res.status(500).json({ error: 'claim confirmation failed' });
+    }
+  });
   router.get('/:userId/:kind/:id', async (req, res) => {
     const userId = uuid.safeParse(req.params.userId);
     if (!userId.success) return res.status(400).json({ error: 'invalid userId' });
