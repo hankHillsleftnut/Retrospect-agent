@@ -99,7 +99,7 @@ cook0Router.post('/run', async (req, res) => {
       .is('retired_at', null);
     const postActiveIds = (postRows ?? []).map((r) => r.id as string);
 
-    const version = await writeNewDocumentVersion({
+    const { version, document: written } = await writeNewDocumentVersion({
       userId,
       document: result.document,
       generationNotes: result.generation_notes,
@@ -107,7 +107,7 @@ cook0Router.post('/run', async (req, res) => {
       sourceIngestionRunId: trace.id,
     });
 
-    trace.setUserUnderstanding(result.document, version);
+    trace.setUserUnderstanding(written, version);
     await trace.complete();
 
     return res.json({

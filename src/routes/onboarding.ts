@@ -67,7 +67,7 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
       const prior = (latest as DbUserUnderstanding | null)?.document ?? null;
       const merged = mergeMomentsIntoDocument(prior, result.moments);
 
-      const version = await writeNewDocumentVersion({
+      const { version } = await writeNewDocumentVersion({
         userId,
         document: merged,
         generationNotes: `Seeded ${result.moments.length} magic moment(s) from onboarding interpretation: ${result.moments

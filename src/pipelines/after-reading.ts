@@ -59,7 +59,7 @@ export async function runCook0Step(input: {
       .is('retired_at', null);
     const activeInferenceIds = (activeRows ?? []).map((r) => r.id);
 
-    const version = await writeNewDocumentVersion({
+    const { version, document: written } = await writeNewDocumentVersion({
       userId,
       document: cook0Result.document,
       generationNotes: cook0Result.generation_notes,
@@ -67,7 +67,8 @@ export async function runCook0Step(input: {
       sourceIngestionRunId: trace.id,
     });
 
-    trace.setUserUnderstanding(cook0Result.document, version);
+    // The stored document (marks unioned, prose redacted), never the pre-write one: a trace must not keep a forgotten line.
+    trace.setUserUnderstanding(written, version);
     return { version, failed: false };
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);

@@ -4,6 +4,7 @@ import { claudeJsonCompletion } from '../services/anthropic';
 import { config } from '../config';
 import { COOK0_SYSTEM_PROMPT } from '../prompts/cook0';
 import type { Trace } from '../pipelines/trace';
+import { redactForgotten, forgottenBlock, forgottenOf } from '../forget/marks';
 import type {
   Cook0Result,
   DbGoal,
@@ -30,7 +31,7 @@ interface Cook0Input {
  * and writing the new document version. This separation keeps Cook 0 itself
  * pure-ish and easier to test/replay.
  */
-export async function runCook0(input: Cook0Input): Promise<Cook0Result> {
+export async function runCook0(input: Cook0Input, complete: typeof claudeJsonCompletion = claudeJsonCompletion): Promise<Cook0Result> {
   // 1. Pull the inputs Cook 0 needs.
   const recentObsSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
   const provisionalCutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
@@ -88,7 +89,7 @@ export async function runCook0(input: Cook0Input): Promise<Cook0Result> {
   // 2. Format inputs for the LLM.
   const priorDocBlock = input.currentDocument
     ? `# PRIOR DOCUMENT (most recent version)
-${JSON.stringify(input.currentDocument, null, 2)}`
+${JSON.stringify(redactForgotten(input.currentDocument).doc, null, 2)}${forgottenBlock(input.currentDocument) ? `\n\n${forgottenBlock(input.currentDocument)}` : ''}`
     : `# PRIOR DOCUMENT
 (none — this is a cold start. Generate the first ever document from scratch.)`;
 
@@ -165,7 +166,7 @@ ${feedbackBlock}
 Produce the next User Understanding Document. Return STRICT JSON per the schema in your system prompt.`;
 
   // 3. Call Claude.
-  const { data, usage } = await claudeJsonCompletion<Cook0Result>(
+  const { data, usage } = await complete<Cook0Result>(
     COOK0_SYSTEM_PROMPT,
     userMessage,
     { maxTokens: 8000, model: config.anthropic.cook0Model }
@@ -181,7 +182,11 @@ Produce the next User Understanding Document. Return STRICT JSON per the schema 
 
   // 4. Defensive normalization — Claude may omit fields under pressure.
   return {
-    document: normalizeDocument(data.document),
+    // A mark is never lost to a rewrite: re-attached verbatim, in code.
+    document: {
+      ...normalizeDocument(data.document),
+      ...(forgottenOf(input.currentDocument).length > 0 ? { forgotten: forgottenOf(input.currentDocument) } : {}),
+    },
     generation_notes: data.generation_notes ?? '',
     promote_inference_ids: Array.isArray(data.promote_inference_ids)
       ? data.promote_inference_ids.filter((x) => typeof x === 'string')
@@ -260,6 +265,20 @@ export async function applyCook0Decisions(result: Cook0Result): Promise<void> {
   }
 }
 
+/** The document with the marks of both inputs, its prose redacted against all of them. Unchanged when there are none. */
+function withLatestMarks(doc: UserUnderstandingDocument, latestDoc: unknown): UserUnderstandingDocument {
+  const seen = new Set<string>();
+  const marks = [...forgottenOf(latestDoc as { forgotten?: unknown } | null), ...forgottenOf(doc)].filter((m) => {
+    const k = JSON.stringify(m);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  if (marks.length === 0) return doc;
+  const merged = { ...doc, forgotten: marks };
+  return { ...redactForgotten(merged).doc, forgotten: marks } as UserUnderstandingDocument;
+}
+
 /**
  * Append-only write of a new document version, with optimistic concurrency.
  *
@@ -274,14 +293,14 @@ export async function writeNewDocumentVersion(opts: {
   generationNotes: string;
   inferenceIdsAtVersion: string[];
   sourceIngestionRunId: string | null;
-}): Promise<number> {
+}): Promise<{ version: number; document: UserUnderstandingDocument }> {
   const maxAttempts = 3;
   let lastError: unknown = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const { data: latest, error: readErr } = await supabase
       .from(Tables.USER_UNDERSTANDING)
-      .select('version')
+      .select('version, document')
       .eq('user_id', opts.userId)
       .order('version', { ascending: false })
       .limit(1)
@@ -291,19 +310,25 @@ export async function writeNewDocumentVersion(opts: {
 
     const nextVersion = ((latest?.version as number | undefined) ?? 0) + 1;
 
+    // A forget can commit between the caller's read of the prior document and this write (Cook 0 runs
+    // for seconds). Marks are re-read from the row we are about to supersede, unioned with the caller's,
+    // and the prose is redacted against all of them, so a mark is never lost to a stale rewrite. A forget
+    // landing after this read takes version nextVersion first and our insert retries (23505).
+    const document = withLatestMarks(opts.document, latest?.document);
+
     const { error: insErr } = await supabase
       .from(Tables.USER_UNDERSTANDING)
       .insert({
         user_id: opts.userId,
         version: nextVersion,
-        document: opts.document,
+        document,
         inference_ids_at_version: opts.inferenceIdsAtVersion,
         generation_notes: opts.generationNotes,
         source_ingestion_run_id: opts.sourceIngestionRunId,
         model: config.anthropic.cook0Model,
       });
 
-    if (!insErr) return nextVersion;
+    if (!insErr) return { version: nextVersion, document };
 
     // 23505 = unique_violation — a concurrent run grabbed this version.
     if ((insErr as { code?: string }).code === '23505' && attempt < maxAttempts) {

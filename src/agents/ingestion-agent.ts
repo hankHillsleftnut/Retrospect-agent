@@ -1,4 +1,5 @@
 import { completeDocument } from '../brain/complete-document';
+import { redactForgotten } from '../forget/marks';
 import { jsonChatCompletion } from '../services/openai';
 import { config } from '../config';
 import { INGESTION_SYSTEM_PROMPT } from '../prompts/ingestion';
@@ -223,7 +224,9 @@ Extract identity_inferences first, then observations, insights, and any goal_can
 }
 
 function formatDocumentForAgent(stored: UserUnderstandingDocument | null): string {
-  const doc = completeDocument(stored);
+  const completed = completeDocument(stored);
+  // BR.forget-mark: the extractor is not shown prose that rests on a forgotten claim.
+  const doc = completed && (redactForgotten(completed).doc as UserUnderstandingDocument);
   if (!doc) {
     return `# Current User Understanding Document
 (none yet — this is the first ingestion. Generate identity inferences freely; nothing to deduplicate against.)`;

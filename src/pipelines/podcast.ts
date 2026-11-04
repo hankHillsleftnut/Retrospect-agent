@@ -1,4 +1,5 @@
 import { completeDocument } from '../brain/complete-document';
+import { redactForgotten } from '../forget/marks';
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { config } from '../config';
@@ -306,7 +307,9 @@ async function loadContext(userId: string, daysBack: number) {
   };
 }
 
-function formatUserUnderstanding(doc: UserUnderstandingDocument | null): string {
+export function formatUserUnderstanding(stored: UserUnderstandingDocument | null): string {
+  // BR.forget-mark: lines that rest on a forgotten claim never reach the writer; the redaction lives here so no caller can skip it.
+  const doc = stored && (redactForgotten(stored).doc as UserUnderstandingDocument);
   if (!doc) {
     return `# USER UNDERSTANDING DOCUMENT
 (none yet — Cook 0 has not produced a document for this user. Fall back to deriving identity from observations + onboarding.)`;
