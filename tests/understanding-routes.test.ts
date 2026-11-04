@@ -151,3 +151,33 @@ test('a connected source older than 20 newer entries still shows in the evidence
   assert.ok(r.body.evidence.some((e: any) => e.kind === 'source_item' && e.id === item && e.contentType === 'calendar_event'), 'the connected source is kept');
   assert.equal(r.body.evidence.length, 20);
 });
+
+test('with only connected sources, all six show (unused places are filled from them)', async () => {
+  const a = await person('six words');
+  await db.query(`DELETE FROM assertion_evidence WHERE assertion_id = $1`, [a.fact]);
+  const conn = await one(`INSERT INTO integration_connections (user_id, provider_id, collection_mode) VALUES ($1, 'testprov', 'oauth_api') RETURNING id`, [a.user]);
+  for (let i = 0; i < 6; i++) {
+    const item = await one(`INSERT INTO source_items (user_id, connection_id, provider_object_type, provider_object_id, canonical_type, normalizer_version, occurred_at) VALUES ($1, $2, 't', $3, 'calendar_event', 'v1', NOW() - make_interval(days => $4::int)) RETURNING id`, [a.user, conn, `o${i}`, i + 1]);
+    await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, source_item_id, evidence_role) VALUES ($1, $2, $3, 'supports')`, [a.user, a.fact, item]);
+  }
+  const r = await get(`/claims/${a.user}/fact/${a.fact}`);
+  assert.equal(r.body.total, 6);
+  assert.equal(r.body.evidence.length, 6);
+});
+
+test('an open lint finding past the first 1,000 rows still hides the claim', async () => {
+  const a = await person('past the cap words');
+  await db.query(`INSERT INTO lint_findings (user_id, check_id, subject_kind, subject_ids, severity, resolution, fingerprint, prevents, suggested_remediation)
+    SELECT $1, 'x', 'question_answer', ARRAY[uuid_generate_v4()], 'bug', 'open', 'bulk-' || $2 || g, 'p', 'r' FROM generate_series(1, 1005) g`, [a.user, a.answer]);
+  await db.query(`INSERT INTO lint_findings (id, user_id, check_id, subject_kind, subject_ids, severity, resolution, fingerprint, prevents, suggested_remediation) VALUES ('ffffffff-ffff-4fff-8fff-ffffffffffff', $1, 'x', 'question_answer', $2, 'bug', 'open', $3, 'p', 'r')`, [a.user, [a.answer], `last-${a.answer}`]);
+  assert.equal((await get(`/claims/${a.user}/answer/${a.answer}`)).status, 404);
+});
+
+test('a lint read error hides the claim (fail closed)', async () => {
+  const a = await person('fail closed words');
+  const real = supabase.from;
+  Object.assign(supabase, { from: (t: string) => t === 'lint_findings' ? { select: () => { const b: any = new Proxy({}, { get: (_t, k) => k === 'then' ? (res: any) => res({ data: null, error: { message: 'boom' } }) : () => b }); return b; } } : real(t) });
+  try {
+    assert.equal((await get(`/claims/${a.user}/answer/${a.answer}`)).status, 404);
+  } finally { Object.assign(supabase, { from: real }); }
+});

@@ -8,7 +8,7 @@
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
-import { chunks } from '../db/paged';
+import { chunks, selectAll } from '../db/paged';
 import { walkEvidence, type EvidenceNode } from '../brain/lineage';
 
 export type NodeKind = 'fact' | 'answer';
@@ -40,11 +40,18 @@ function factText(value: unknown): string {
   return '';
 }
 
-/** An open lint finding names this claim: /understanding keeps it out, so this does too. */
+/**
+ * An open lint finding names this claim: /understanding keeps it out, so this does too. Pages past PostgREST's
+ * 1,000-row cap, and fails closed: a read error counts as flagged (the claim stays hidden).
+ */
 async function isFlagged(userId: string, subjectKind: string, id: string, db: Db): Promise<boolean> {
-  const rows = await q<Array<{ subject_ids: string[] }>>(
-    db.from(Tables.LINT_FINDINGS).select('subject_ids').eq('user_id', userId).eq('subject_kind', subjectKind).eq('resolution', 'open').neq('severity', 'info'), 'lint');
-  return rows.some((r) => (r.subject_ids ?? []).includes(id));
+  try {
+    const rows = await selectAll<{ subject_ids: string[] }>((from, to) =>
+      db.from(Tables.LINT_FINDINGS).select('subject_ids').eq('user_id', userId).eq('subject_kind', subjectKind).eq('resolution', 'open').neq('severity', 'info').order('id').range(from, to));
+    return rows.some((r) => (r.subject_ids ?? []).includes(id));
+  } catch {
+    return true;
+  }
 }
 
 async function readBody(userId: string, kind: NodeKind, id: string, db: Db): Promise<ClaimBody | null> {
@@ -108,6 +115,9 @@ export async function readClaim(userId: string, kind: NodeKind, id: string, db: 
   // Newest first, but connected sources keep up to 5 of the 20 places: a pile of newer entries must not push them out.
   const byNewest = (a: EvidenceRow, b: EvidenceRow) => (b.at ?? '').localeCompare(a.at ?? '');
   const items = rows.filter((r) => r.kind === 'source_item').sort(byNewest).slice(0, RESERVED_SOURCE_ITEMS);
-  const shown = [...items, ...rows.filter((r) => r.kind === 'raw_content').sort(byNewest).slice(0, MAX_EVIDENCE - items.length)].sort(byNewest);
+  const rawShown = rows.filter((r) => r.kind === 'raw_content').sort(byNewest).slice(0, MAX_EVIDENCE - items.length);
+  // Places the entries do not use go back to the remaining connected sources, up to the limit.
+  const spare = rows.filter((r) => r.kind === 'source_item').sort(byNewest).slice(items.length, items.length + MAX_EVIDENCE - items.length - rawShown.length);
+  const shown = [...items, ...rawShown, ...spare].sort(byNewest);
   return { claim: { ...claim, sources: claim.kind === 'fact' ? rows.length : claim.sources }, evidence: shown, total: rows.length };
 }
