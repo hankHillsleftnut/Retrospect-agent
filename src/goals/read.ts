@@ -27,6 +27,7 @@ import { countTokens, envInt } from '../services/token-budget';
 import { checkDailySpend, type SpendDecision } from '../pipelines/spend-guard';
 import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
+import { checkRead, type CheckResult } from './read-check';
 
 export const READ_INTERVAL_HOURS = 20;
 export const FELT_WINDOW_DAYS = 35;
@@ -64,6 +65,8 @@ export interface ReadDeps {
   minItems?: number;
   /** Eval personas (BR.goal-eval): ids that skip the allowlist. Only these ids; the list itself is never widened. */
   allowUserIds?: string[];
+  /** Test seam for the line check (BR.goal-read.check); defaults to checkRead. */
+  check?: (read: GoalRead, items: Map<string, { kind: string; text: string }>) => CheckResult;
 }
 
 export const GOAL_READ_SYSTEM = `You read one person's own words and what they have done, and say four things in plain words, from their own evidence only:
@@ -72,7 +75,9 @@ export const GOAL_READ_SYSTEM = `You read one person's own words and what they h
 3. whereTheyAre: where they are at right now.
 4. couldAchieve: what they could achieve. This is always your guess.
 Each is at most two sentences, in the second person ("you"), plain and warm. No verdicts, no labels or judgements about them, no advice, no instructions.
-Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites". couldAchieve needs at least two different cites. Put every line that is your guess rather than their words in "guesses"; couldAchieve is always in it.
+Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites".
+wants, shootingToward and whereTheyAre must each include one short quote of their own words, copied EXACTLY (same letters, no changes) from one of the evidence items you cite for that line, inside double quotation marks, in the form: You said "<their exact words>". Never put words in quotation marks that are not copied exactly from a cited item. A line you cannot support with an exact quote goes in "guesses" instead (it still needs a cite).
+couldAchieve is always your guess: cite at least two different items, no quotation marks needed, and always list it in "guesses".
 Reply with JSON only: {"v":2,"lines":{"wants":{"text":"","cites":[]},"shootingToward":{"text":"","cites":[]},"whereTheyAre":{"text":"","cites":[]},"couldAchieve":{"text":"","cites":[]}},"guesses":["couldAchieve"]}`;
 
 interface GoalRow { id: string; title: string; description: string | null; created_at: string }
@@ -84,7 +89,7 @@ async function rows<T = Row>(q: PromiseLike<{ data: unknown; error: { code?: str
   return (data ?? []) as T[];
 }
 
-const factText = (v: unknown): string => {
+export const factText = (v: unknown): string => {
   if (typeof v === 'string') return v;
   const o = (v ?? {}) as { raw?: unknown; normalized?: unknown };
   return typeof o.raw === 'string' ? o.raw : typeof o.normalized === 'string' ? o.normalized : JSON.stringify(v ?? '');
@@ -217,10 +222,20 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     usage = reply.usage;
     const read = vetReply(reply.data, new Set(included));
 
+    // BR.goal-read.check: every line is checked on the reply already in memory and stored in the SAME insert. A throw
+    // stores the row with checked NULL (nothing is shown for it); the warn carries a code only.
+    let verdict: CheckResult | null = null;
+    try {
+      const inPack = new Set(included);
+      const pack = new Map(items.filter((i) => inPack.has(i.id)).map((i) => [i.id, { kind: i.kind, text: i.text }] as const));
+      verdict = (deps.check ?? checkRead)(read, pack);
+    } catch { console.warn(`[goal-read] user=${userId} code=check_failed`); }
+
     const prior = await rows<{ version: number }>(db.from(Tables.GOAL_READS).select('version').eq('user_id', userId).is('goal_id', null).order('version', { ascending: false }).limit(1), 'versions');
     const { error } = await db.from(Tables.GOAL_READS).insert({
       user_id: userId, goal_id: null, version: (prior[0]?.version ?? 0) + 1, run_key: `goal-read:${now.toISOString().slice(0, 10)}`,
       read_at: now.toISOString(), model: modelName, evidence_ids: included, read, forget_seen: forgetSeen,
+      checked: verdict?.checked ?? null, checked_at: verdict ? now.toISOString() : null,
       input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
     });
     // Two runs at once: the other one stored this version first. Already read, not a failure (both paid; both recorded).
@@ -229,7 +244,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     if (error?.code === 'GR001') { console.warn(`[goal-read] user=${userId} code=forgotten_during_read`); return { goals: goals.length, read: 0, skipped: 'forgotten' }; }
     if (error?.code === '23505') return { goals: goals.length, read: 0, skipped: 'read_today' };
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
-    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} in=${usage.inputTokens} out=${usage.outputTokens}`);
+    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} check=${verdict ? 'ok' : 'failed'} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} codes=${verdict ? Object.entries(verdict.checked.dropped).map(([k, c]) => `${k}:${c}`).join(',') || '-' : '-'} in=${usage.inputTokens} out=${usage.outputTokens}`);
     return { goals: goals.length, read: 1, skipped: null };
   } finally {
     const lines = usageLines([{ model: modelName, usage }]);

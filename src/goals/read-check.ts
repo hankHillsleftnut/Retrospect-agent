@@ -1,0 +1,98 @@
+/**
+ * BR.goal-read.check (goals v1 re-cut): the code check every line of a person's read must pass before anyone
+ * sees it. Per line of `wants, shootingToward, whereTheyAre, couldAchieve`:
+ *  - cites: ids not in the pack are removed; a line left with none is dropped (`no_cite`). couldAchieve needs
+ *    two different known cites;
+ *  - verdict words: dropped (`verdict`);
+ *  - quotes: every span in quotation marks must pass `verifyExcerpt` against a CITED item's text, else the line
+ *    is dropped (`quote_failed`), never repaired;
+ *  - a line not named in `guesses` needs at least one verified quote (`no_quote`); a named line may have none but
+ *    still needs its cite. couldAchieve is always `guess: true`.
+ * Drop reasons are codes only, never the line's text. Pure: nothing here logs or writes.
+ */
+import { verifyExcerpt } from '../brain/verify-span';
+import { supabase } from '../db/supabase';
+import { Tables } from '../db/tables';
+import { chunks } from '../db/paged';
+import { hasVerdictWord } from './verdict-words';
+import { LINE_KEYS, factText, type GoalRead, type LineKey } from './read';
+
+export type DropCode = 'no_cite' | 'quote_failed' | 'verdict' | 'no_quote';
+export interface CheckedLine { text: string; cites: string[]; guess: boolean }
+export interface Checked { v: 1; lines: Partial<Record<LineKey, CheckedLine>>; dropped: Partial<Record<LineKey, DropCode>> }
+export interface CheckResult { checked: Checked; kept: number; droppedCount: number }
+export type PackItem = { kind: string; text: string };
+
+const OPEN = /["\u201c\u201d\u201e\u00ab\u2018]/;
+/** Which marks may close a span, by the mark that opened it. Any other quote mark inside a span is a nested quotation. */
+const CLOSERS: Record<string, string> = { '"': '"\u201d', '\u201c': '"\u201d', '\u201d': '"\u201d', '\u201e': '"\u201c\u201d' };
+/**
+ * Spans in double quotes (straight or curly, mixed allowed). `balanced` is false when any quote mark is left over
+ * (an unclosed or stray one) or when a quotation opens inside another one: such a line cannot be verified and is
+ * dropped. German low-high pairs (\u201ex\u201c) and mixed straight/curly pairs that do not nest still extract.
+ */
+export function quotedSpans(text: string): { spans: string[]; balanced: boolean } {
+  const spans: string[] = [];
+  let outside = '', inner = '', opener = '', balanced = true;
+  const chars = [...text];
+  for (const [i, ch] of chars.entries()) {
+    if (!opener) {
+      if (CLOSERS[ch]) { opener = ch; inner = ''; } else outside += ch;
+    } else if (CLOSERS[opener]!.includes(ch)) {
+      // a straight mark closing a curly-opened span while a curly closer still follows is a nested quotation
+      if (ch === '"' && opener !== '"' && chars.slice(i + 1).includes('\u201d')) balanced = false;
+      spans.push(inner.trim()); opener = ''; outside += ' ';
+    } else if (CLOSERS[ch]) {
+      balanced = false; inner += ch; // a quotation opens while another is still open
+    } else inner += ch;
+  }
+  if (opener) balanced = false;
+  return { spans, balanced: balanced && !OPEN.test(outside.replace(/(?<=\p{L})\u2019|(?<=\p{L})'/gu, '')) };
+}
+
+export function checkRead(read: GoalRead, items: Map<string, PackItem>): CheckResult {
+  const lines: Checked['lines'] = {};
+  const dropped: Checked['dropped'] = {};
+  const named = new Set<string>(Array.isArray(read?.guesses) ? read.guesses : []);
+  for (const key of LINE_KEYS) {
+    const raw = read?.lines?.[key];
+    if (!raw) continue;
+    const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+    const cites = [...new Set((Array.isArray(raw.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && items.has(c)))];
+    if (!text || cites.length < (key === 'couldAchieve' ? 2 : 1)) { dropped[key] = 'no_cite'; continue; }
+    if (hasVerdictWord(text)) { dropped[key] = 'verdict'; continue; }
+    const { spans, balanced } = quotedSpans(text);
+    if (!balanced || !spans.every((s) => cites.some((c) => verifyExcerpt(s, items.get(c)!.text).ok))) { dropped[key] = 'quote_failed'; continue; }
+    const guess = key === 'couldAchieve' || named.has(key);
+    if (!guess && !spans.length) { dropped[key] = 'no_quote'; continue; }
+    lines[key] = { text, cites, guess };
+  }
+  const kept = Object.keys(lines).length;
+  return { checked: { v: 1, lines, dropped }, kept, droppedCount: Object.keys(dropped).length };
+}
+
+/**
+ * Run the check again on a stored row (BR.goal-eval): reloads the items named in `evidence_ids` from their tables,
+ * the same text the read was made from. Writes nothing.
+ */
+export async function recheck(db: typeof supabase, rowId: string): Promise<CheckResult> {
+  const one = await db.from(Tables.GOAL_READS).select('user_id,read,evidence_ids').eq('id', rowId).limit(1);
+  if (one.error || !one.data?.length) throw new Error(`recheck_row_${one.error?.code ?? 'missing'}`);
+  const row = one.data[0] as { user_id: string; read: GoalRead; evidence_ids: string[] };
+  const ids = Array.isArray(row.evidence_ids) ? row.evidence_ids : [];
+  const byPrefix = (p: string) => ids.filter((i) => i.startsWith(`${p}:`)).map((i) => i.slice(p.length + 1));
+  const items = new Map<string, PackItem>();
+  const load = async (prefix: string, table: string, idCol: string, cols: string, fn: (r: Record<string, unknown>) => PackItem) => {
+    for (const part of chunks(byPrefix(prefix))) {
+      const r = await db.from(table).select(cols).eq('user_id', row.user_id).in(idCol, part);
+      if (r.error) throw new Error(`recheck_${prefix}_${r.error.code ?? 'error'}`);
+      for (const x of (r.data ?? []) as unknown as Record<string, unknown>[]) items.set(`${prefix}:${x[idCol] as string}`, fn(x));
+    }
+  };
+  await load('fact', Tables.ASSERTIONS, 'id', 'id,predicate,object_value', (x) => ({ kind: x.predicate as string, text: factText(x.object_value) }));
+  await load('ex', Tables.ASSERTION_EVIDENCE, 'id', 'id,excerpt', (x) => ({ kind: 'excerpt', text: (x.excerpt as string | null) ?? '' }));
+  await load('ans', Tables.CURRENT_ANSWERS, 'answer_id', 'answer_id,domain_id,answer', (x) => ({ kind: `answer_${x.domain_id as string}`, text: x.answer as string }));
+  await load('hyp', Tables.HYPOTHESES, 'id', 'id,question,status', (x) => ({ kind: 'hypothesis', text: `${x.question as string} (they said ${x.status === 'confirmed' ? 'yes' : 'no'})` }));
+  await load('goal', Tables.GOALS, 'id', 'id,title,description', (x) => ({ kind: 'goal_title', text: x.description ? `${x.title as string} — ${x.description as string}` : (x.title as string) }));
+  return checkRead(row.read, items);
+}
