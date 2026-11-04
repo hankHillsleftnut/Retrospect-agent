@@ -18,6 +18,7 @@ import { refreshRecordBehaviour } from '../brain/record-patterns';
 import { placeUnrecognisedEvents } from '../brain/place-events';
 import { applyGoalLifecycle } from '../goals/lifecycle';
 import { readGoals } from '../goals/read';
+import { askGoalQuestion } from '../goals/question';
 import { bridgeGoals } from '../goals/bridge';
 
 /**
@@ -67,6 +68,9 @@ export async function runDailyIngestion(): Promise<void> {
       await readGoals(userId)
         .then((r) => { if (r.skipped !== 'off' && r.skipped !== 'not_allowed') console.log(`[goal-read] user=${userId} goals=${r.goals} read=${r.read} skipped=${r.skipped ?? 'none'}`); })
         .catch((err) => console.warn(`[goal-read] user=${userId} failed ${(err as { code?: string }).code ?? (err as Error).name}`));
+      await askGoalQuestion(userId)
+        .then((r) => console.log(`[goal-question] asked=${Number(r.asked)} skipped=${r.skipped ?? 'none'}`))
+        .catch(() => console.warn('[goal-question] asked=0 code=failed'));
       // Anything still without a meaning vector becomes searchable (S1.3).
       await embedMissing(userId);
       // Lint on a schedule (goal 5): finds rot and records it; never repairs. A failure here never stops ingestion.
