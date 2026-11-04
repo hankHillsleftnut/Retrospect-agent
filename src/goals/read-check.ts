@@ -34,10 +34,13 @@ const CLOSERS: Record<string, string> = { '"': '"\u201d', '\u201c': '"\u201d', '
 export function quotedSpans(text: string): { spans: string[]; balanced: boolean } {
   const spans: string[] = [];
   let outside = '', inner = '', opener = '', balanced = true;
-  for (const ch of text) {
+  const chars = [...text];
+  for (const [i, ch] of chars.entries()) {
     if (!opener) {
       if (CLOSERS[ch]) { opener = ch; inner = ''; } else outside += ch;
     } else if (CLOSERS[opener]!.includes(ch)) {
+      // a straight mark closing a curly-opened span while a curly closer still follows is a nested quotation
+      if (ch === '"' && opener !== '"' && chars.slice(i + 1).includes('\u201d')) balanced = false;
       spans.push(inner.trim()); opener = ''; outside += ' ';
     } else if (CLOSERS[ch]) {
       balanced = false; inner += ch; // a quotation opens while another is still open

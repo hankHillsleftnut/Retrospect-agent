@@ -177,6 +177,10 @@ test('(nested) a quotation opening inside another is quote_failed; non-nested mi
   const nested = checkRead(read({ wants: { text: 'You said "I think “you hate your father” is fine".', cites: ['r'] } }), it);
   assert.equal(nested.kept, 0);
   assert.equal(nested.checked.dropped.wants, 'quote_failed');
+  // outer curly with an inner straight pair must not split into two verified spans around unverified text
+  const outerCurly = checkRead(read({ wants: { text: 'You said \u201cI think "you hate your father" is fine\u201d.', cites: ['r'] } }), it);
+  assert.equal(outerCurly.kept, 0);
+  assert.equal(outerCurly.checked.dropped.wants, 'quote_failed');
   for (const t of ['You said „I think running“ fine.', 'You said “I think running” fine.', 'You said "I think running” fine.', 'You said “I think running" fine.']) {
     assert.equal(checkRead(read({ wants: { text: t, cites: ['r'] } }), it).kept, 1, t);
   }
