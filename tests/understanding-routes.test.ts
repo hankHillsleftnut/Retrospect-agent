@@ -111,3 +111,43 @@ test('logs are counts only: no words, ids or excerpts', async () => {
   assert.ok(!joined.includes(WORDS), 'no personal words in any log line');
   assert.ok(!/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/.test(joined), 'no id in any log line');
 });
+
+test('a claim hidden from /understanding (open lint finding, silent domain) is hidden from /claims', async () => {
+  const a = await person('lint words');
+  await db.query(`INSERT INTO lint_findings (user_id, check_id, subject_kind, subject_ids, severity, resolution, fingerprint, prevents, suggested_remediation) VALUES ($1, 'x', 'question_answer', $2, 'bug', 'open', $3, 'p', 'r')`, [a.user, [a.answer], `f-${a.answer}`]);
+  assert.equal((await get(`/claims/${a.user}/answer/${a.answer}`)).status, 404);
+  assert.ok(!(await get(`/understanding/${a.user}`)).body.answers.some((x: any) => x.id === a.answer));
+  const s = await person('silent words');
+  await db.query(`UPDATE question_domains SET always_active = false, speak_coverage = 1`);
+  try {
+    assert.equal((await get(`/claims/${s.user}/answer/${s.answer}`)).status, 404);
+  } finally { await db.query(`UPDATE question_domains SET always_active = true`); }
+  const f = await person('fact lint words');
+  await db.query(`INSERT INTO lint_findings (user_id, check_id, subject_kind, subject_ids, severity, resolution, fingerprint, prevents, suggested_remediation) VALUES ($1, 'x', 'assertion', $2, 'bug', 'open', $3, 'p', 'r')`, [f.user, [f.fact], `f-${f.fact}`]);
+  assert.equal((await get(`/claims/${f.user}/fact/${f.fact}`)).status, 404);
+});
+
+test('more than 200 sources are all looked up and counted', async () => {
+  const a = await person('many words');
+  const ids: string[] = [];
+  for (let i = 0; i < 230; i++) ids.push(await one(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', $2, NOW() - INTERVAL '1 day') RETURNING id`, [a.user, `m${i}`]));
+  for (const id of ids) await db.query(`INSERT INTO answer_evidence (user_id, answer_id, stance, raw_content_id, kind_id, source_key, observed_at) SELECT $1, $2, 'supports', $3::uuid, kind_id, 'k-' || $3::uuid::text, NOW() FROM answer_evidence WHERE answer_id = $2 LIMIT 1`, [a.user, a.answer, id]);
+  const r = await get(`/claims/${a.user}/answer/${a.answer}`);
+  assert.equal(r.body.total, 231, 'every source counted, none lost past 200');
+  assert.equal(r.body.evidence.length, 20);
+});
+
+test('a connected source older than 20 newer entries still shows in the evidence list', async () => {
+  const a = await person('connected words');
+  const conn = await one(`INSERT INTO integration_connections (user_id, provider_id, collection_mode) VALUES ($1, 'testprov', 'oauth_api') RETURNING id`, [a.user]);
+  const item = await one(`INSERT INTO source_items (user_id, connection_id, provider_object_type, provider_object_id, canonical_type, normalizer_version, occurred_at) VALUES ($1, $2, 't', 'o1', 'calendar_event', 'v1', NOW() - INTERVAL '400 days') RETURNING id`, [a.user, conn]);
+  await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, source_item_id, evidence_role) VALUES ($1, $2, $3, 'supports')`, [a.user, a.fact, item]);
+  for (let i = 0; i < 25; i++) {
+    const raw = await one(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', $2, NOW()) RETURNING id`, [a.user, `c${i}`]);
+    await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role) VALUES ($1, $2, $3, 'supports')`, [a.user, a.fact, raw]);
+  }
+  const r = await get(`/claims/${a.user}/fact/${a.fact}`);
+  assert.equal(r.body.total, 27);
+  assert.ok(r.body.evidence.some((e: any) => e.kind === 'source_item' && e.id === item && e.contentType === 'calendar_event'), 'the connected source is kept');
+  assert.equal(r.body.evidence.length, 20);
+});
