@@ -2,6 +2,7 @@ import { readAppetite } from '../appetite/appetite';
 import { readLearning } from '../learning/reception';
 import { proposeHypotheses, storeHypotheses } from '../hypotheses/propose';
 import { chooseOffer, loadOfferable, markOffered, readHypothesisDial, type Offer } from '../hypotheses/offer';
+import { readThreads, threadEvidence } from '../insight/threads';
 /**
  * The weekly episode from the new brain (W6.4): read contract (W4) -> plan
  * (W5) -> script (W6.2, writer style from W6.3) -> sentence-by-sentence fact
@@ -69,8 +70,13 @@ export const defaultPodcastV2Deps: PodcastV2Deps = {
         const proposed = await proposeHypotheses(contract);
         trace.addCost({ anthropic_tokens_input: proposed.usage.inputTokens, anthropic_tokens_output: proposed.usage.outputTokens }, config.anthropic.writerModel);
         await storeHypotheses(userId, proposed.valid);
+        // BR.insight, off unless ENABLE_INSIGHT_THREADS=true and the person is on the allowlist. Its spend goes to the ledger, not this trace.
+        await readThreads(userId, { now }).catch((err: Error) => console.warn(`[podcast-v2] threads skipped: ${err.message}`));
       }
-      if (dial.speak) return chooseOffer(await loadOfferable(userId), contract, appetite ?? (await readAppetite(userId)).level, dial, now);
+      if (dial.speak) {
+        const rows = await loadOfferable(userId);
+        return chooseOffer(rows, contract, appetite ?? (await readAppetite(userId)).level, dial, now, await threadEvidence(userId, rows));
+      }
     } catch (err) {
       console.warn(`[podcast-v2] hypotheses skipped: ${(err as Error).message}`);
     }

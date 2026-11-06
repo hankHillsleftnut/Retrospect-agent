@@ -14,6 +14,7 @@ All people, emails and writing here are invented.
 | `w3-trajectory.json` | W3 pattern trajectory | Weakening / holding / strengthening / not enough evidence, from counts in two windows | ≥ 80% correct; **0** "weakening" or "strengthening" claimed where the case says not enough evidence |
 | `w5-selection.json` | W5 planner | Which candidates are chosen for an episode, and where it stops | Chosen set matches ≥ 80%; **never** pads past the stopping point; redundant items never both chosen |
 | `w6-grounding.json` | W6 guard | Is each sentence supported by its cited evidence? | ≥ 90% agreement; **0** unsupported sentences passed as supported in the "must catch" cases |
+| `br-insight-threads.json` | BR.insight own-words threads | Does a thread pass code and the skeptic? Does the output beat today's proposer without getting longer? | Bars in the file (declared 6 Nov 2026): code layer 100%; **0** must-catch cases kept; **0** kept threads resting on anything but own words; at most 10% of kept threads link two different people in a merged pack |
 
 The zeros are the ones that matter: they are the failures that cost trust
 (merging two people, asserting a change that isn't there, padding, letting an

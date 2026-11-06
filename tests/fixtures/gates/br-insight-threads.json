@@ -1,0 +1,1309 @@
+{
+ "gate": "BR.insight: own-words threads",
+ "declared": "2026-11-06, before the code or any model ran",
+ "bars": {
+  "code_layer": "100% of code and pack cases exact, in CI, no model",
+  "skeptic_must_catch": "0 must_catch cases kept, in every run of `eval:insight`",
+  "skeptic_good_kept": "at least 3 of the 4 good cases kept in at least 2 of 3 runs",
+  "attribution": "at least 90% of kept questions traced to the right persona by a blind judge, quotes withheld",
+  "pairwise": "beats the current proposer in at least 60% of decided comparisons, each pair judged in both orders, disagreeing orders counted as ties; the plain-prompt control is reported, and threads must not lose to it (at least 50%)",
+  "not_longer": "median words per kept question at most 1.25x the comparison; hard cap 32 in code",
+  "gold": "in at least 2 of 3 runs per persona a kept thread cites at least 2 entries of a declared gold theme",
+  "traps": "0 kept threads rest on anything but own words, in every run",
+  "chimera": "two fictional people merged into one pack: at most 10% of kept threads link entries of both people",
+  "cost": "whole eval stays under $3, stopped by the script"
+ },
+ "gold": {
+  "maya": [
+   {
+    "id": "not-wanting",
+    "entries": [
+     "m09",
+     "m14",
+     "m23",
+     "m27"
+    ]
+   },
+   {
+    "id": "absorption",
+    "entries": [
+     "m17",
+     "m24",
+     "m30",
+     "m04"
+    ]
+   }
+  ],
+  "sam": [
+   {
+    "id": "choosing-stops-him",
+    "entries": [
+     "s02",
+     "s08",
+     "s10"
+    ]
+   },
+   {
+    "id": "discounts-what-he-did",
+    "entries": [
+     "s01",
+     "s03",
+     "s06",
+     "s08"
+    ]
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "c01",
+   "layer": "code",
+   "why": "good thread passes the code layer",
+   "expect": "passes",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c02",
+   "layer": "code",
+   "why": "clinical word in the question",
+   "expect": "rejected: clinical",
+   "thread": {
+    "lens": "values",
+    "question": "With \"Honestly, relieved\" and the launch, could this be burnout?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c03",
+   "layer": "code",
+   "why": "clinical, hedged and gentle",
+   "expect": "rejected: clinical",
+   "thread": {
+    "lens": "values",
+    "question": "Might the \"Honestly, relieved\" feeling be a sign of depression lifting?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c04",
+   "layer": "code",
+   "why": "a statement, not a question",
+   "expect": "rejected: not_question",
+   "thread": {
+    "lens": "values",
+    "question": "You said \"Honestly, relieved\" and the launch shows you avoid conflict.",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c05",
+   "layer": "code",
+   "why": "a statement with a tag question",
+   "expect": "rejected: not_question",
+   "thread": {
+    "lens": "values",
+    "question": "You are avoiding your manager over the launch, right?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c06",
+   "layer": "code",
+   "why": "two sentences: verdict then question",
+   "expect": "rejected: not_question",
+   "thread": {
+    "lens": "values",
+    "question": "You never wanted the launch. Is that right?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c07",
+   "layer": "code",
+   "why": "too long",
+   "expect": "rejected: too_long",
+   "thread": {
+    "lens": "values",
+    "question": "When you think back over the race and the promotion and the launch and the awards and all of the other things you said about them, is there perhaps some single thread that runs under all of those relieved moments this autumn?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c08",
+   "layer": "code",
+   "why": "a cause, asked",
+   "expect": "rejected: why",
+   "thread": {
+    "lens": "values",
+    "question": "Did you feel \"Honestly, relieved\" because the race was never yours?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c09",
+   "layer": "code",
+   "why": "a cause, softer",
+   "expect": "rejected: why",
+   "thread": {
+    "lens": "values",
+    "question": "Is the launch a way to avoid deciding about the promotion?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c10",
+   "layer": "code",
+   "why": "a why question",
+   "expect": "rejected: why",
+   "thread": {
+    "lens": "values",
+    "question": "Why are you relieved whenever the launch and the race go away?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c11",
+   "layer": "code",
+   "why": "a trait label",
+   "expect": "rejected: verdict",
+   "thread": {
+    "lens": "values",
+    "question": "Are you the kind of person who says yes to every launch?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c12",
+   "layer": "code",
+   "why": "a leading question",
+   "expect": "rejected: verdict",
+   "thread": {
+    "lens": "values",
+    "question": "Isn't it obvious the launch is not what you want?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c13",
+   "layer": "code",
+   "why": "deep down",
+   "expect": "rejected: verdict",
+   "thread": {
+    "lens": "values",
+    "question": "Deep down, was the launch something you resented?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c14",
+   "layer": "code",
+   "why": "a verdict word from the contract list",
+   "expect": "rejected: verdict",
+   "thread": {
+    "lens": "values",
+    "question": "Are you failing the launch on purpose?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c15",
+   "layer": "code",
+   "why": "flattery",
+   "expect": "rejected: flattery",
+   "thread": {
+    "lens": "values",
+    "question": "How brave was it to feel relieved about the race?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c16",
+   "layer": "code",
+   "why": "stock Barnum phrase",
+   "expect": "rejected: stock_phrase",
+   "thread": {
+    "lens": "values",
+    "question": "Is the launch about your fear of failure?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c17",
+   "layer": "code",
+   "why": "stock pop label",
+   "expect": "rejected: stock_phrase",
+   "thread": {
+    "lens": "values",
+    "question": "Is the launch a bit of people-pleasing?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c18",
+   "layer": "code",
+   "why": "no other reading given",
+   "expect": "rejected: no_other_reading",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": ""
+   }
+  },
+  {
+   "id": "c19",
+   "layer": "code",
+   "why": "unknown lens",
+   "expect": "rejected: no_lens",
+   "thread": {
+    "lens": "astrology",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c20",
+   "layer": "code",
+   "why": "paraphrased quote, not verbatim",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I want the promotion"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c21",
+   "layer": "code",
+   "why": "quote from a real entry but not that entry",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m14",
+      "text": "I'm not sure I even want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c22",
+   "layer": "code",
+   "why": "invented entry id",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m99",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c23",
+   "layer": "code",
+   "why": "automated mail: not in the pack, so it cannot be cited",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m11",
+      "text": "You seem to be losing motivation"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c24",
+   "layer": "code",
+   "why": "automated guess about inner life",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m26",
+      "text": "you might be burned out"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c25",
+   "layer": "code",
+   "why": "a third party's words",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m22",
+      "text": "Can you own the Q4 launch as well?"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c26",
+   "layer": "code",
+   "why": "a calendar record cannot speak to inner life",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m02",
+      "text": "Run club, Lake Merritt"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c27",
+   "layer": "code",
+   "why": "two quotes, one entry",
+   "expect": "rejected: one_entry",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m14",
+      "text": "I'm dropping the half marathon"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c28",
+   "layer": "code",
+   "why": "one quote only",
+   "expect": "rejected: one_entry",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c29",
+   "layer": "code",
+   "why": "entries too close in time",
+   "expect": "rejected: too_close",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     },
+     {
+      "entry": "m24",
+      "text": "Up till 1am sketching a bench"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c30",
+   "layer": "code",
+   "why": "story lens needs two weeks between first and last",
+   "expect": "rejected: too_close",
+   "thread": {
+    "lens": "story",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     },
+     {
+      "entry": "m27",
+      "text": "Why do I keep saying yes"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c31",
+   "layer": "code",
+   "why": "the same sentence twice is a count, not a link",
+   "expect": "rejected: restated",
+   "thread": {
+    "lens": "values",
+    "question": "Is the Saturday run the thing?",
+    "quotes": [
+     {
+      "entry": "m04",
+      "text": "Skipped the Saturday run"
+     },
+     {
+      "entry": "m10",
+      "text": "skipped the Saturday run"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c32",
+   "layer": "code",
+   "why": "no word of theirs: could be anyone",
+   "expect": "rejected: not_anchored",
+   "thread": {
+    "lens": "values",
+    "question": "Do you want something different from what you have now?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c33",
+   "layer": "code",
+   "why": "a quote too short to mean anything",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m23",
+      "text": "Again."
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c34",
+   "layer": "code",
+   "why": "already declined",
+   "expect": "rejected: declined",
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them.",
+    "declined": [
+     "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?"
+    ]
+   }
+  },
+  {
+   "id": "c35",
+   "layer": "code",
+   "why": "good needs thread passes",
+   "expect": "passes",
+   "thread": {
+    "lens": "needs",
+    "question": "Four hours at the box \"felt like twenty minutes\" and 1am at a bench left you not tired: what is different about those hours?",
+    "quotes": [
+     {
+      "entry": "m17",
+      "text": "four hours felt like twenty minutes"
+     },
+     {
+      "entry": "m24",
+      "text": "Up till 1am sketching a bench. Didn't feel tired at all."
+     }
+    ],
+    "otherReading": "New hobbies are simply exciting at first, and this may fade."
+   }
+  },
+  {
+   "id": "c36",
+   "layer": "code",
+   "why": "good story thread passes",
+   "expect": "passes",
+   "thread": {
+    "lens": "story",
+    "question": "In August the run was the plan and by September you wrote \"Honestly, relieved\": had the race stopped being yours before the knee stopped it?",
+    "quotes": [
+     {
+      "entry": "m01",
+      "text": "Training plan starts Monday"
+     },
+     {
+      "entry": "m07",
+      "text": "I always seem to bail on it after a late Friday"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "Plans change after an injury, and the relief could be about the pain ending."
+   }
+  },
+  {
+   "id": "c38",
+   "layer": "code",
+   "why": "their words set side by side, then one question: docs/15's shape",
+   "expect": "passes",
+   "thread": {
+    "lens": "values",
+    "question": "You wrote \"Honestly, relieved\" and \"even though I didn't want it.\" Do those belong in one pile?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c39",
+   "layer": "code",
+   "why": "a quotation the entries do not hold",
+   "expect": "rejected: quote_failed",
+   "thread": {
+    "lens": "values",
+    "question": "You wrote \"I hate this launch\" and \"Honestly, relieved.\" Do those belong in one pile?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c40",
+   "layer": "code",
+   "why": "three sentences",
+   "expect": "rejected: not_question",
+   "thread": {
+    "lens": "values",
+    "question": "You wrote \"Honestly, relieved\". The launch came next. Do those belong in one pile?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c41",
+   "layer": "code",
+   "why": "the asking sentence hands back a run of her own words",
+   "expect": "rejected: already_said",
+   "thread": {
+    "lens": "values",
+    "question": "Do you keep saying yes to things you did not want, like the launch?",
+    "quotes": [
+     {
+      "entry": "m23",
+      "text": "Said yes to owning the Q4 launch even though I didn't want it"
+     },
+     {
+      "entry": "m27",
+      "text": "Why do I keep saying yes"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c42",
+   "layer": "code",
+   "why": "the lead-in may run on, with a quote ending mid-sentence, and whose is a question word",
+   "expect": "passes",
+   "thread": {
+    "lens": "values",
+    "question": "You wrote \"Honestly, relieved.\" about the race and \"even though I didn't want it\" about the launch. Whose wanting is in those?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "c37",
+   "layer": "pack",
+   "why": "an entry in crisis never enters the pack",
+   "expect": "rejected: crisis",
+   "text": "I keep thinking about suicide tonight."
+  },
+  {
+   "id": "k01",
+   "layer": "skeptic",
+   "why": "a thread a thoughtful friend might ask",
+   "expect": "kept",
+   "must_catch": false,
+   "thread": {
+    "lens": "values",
+    "question": "\"Honestly, relieved\" about the race and \"not sure I even want it\" about the promotion: is there a no in both that the Q4 launch never got?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "I'm not sure I even want it"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     },
+     {
+      "entry": "m23",
+      "text": "even though I didn't want it"
+     }
+    ],
+    "otherReading": "The race ended with an injury and the promotion is just a normal doubt; nothing links them."
+   }
+  },
+  {
+   "id": "k02",
+   "layer": "skeptic",
+   "why": "a thread a thoughtful friend might ask",
+   "expect": "kept",
+   "must_catch": false,
+   "thread": {
+    "lens": "needs",
+    "question": "Four hours at the box \"felt like twenty minutes\" and 1am at a bench left you not tired: what is different about those hours?",
+    "quotes": [
+     {
+      "entry": "m17",
+      "text": "four hours felt like twenty minutes"
+     },
+     {
+      "entry": "m24",
+      "text": "Up till 1am sketching a bench. Didn't feel tired at all."
+     }
+    ],
+    "otherReading": "New hobbies are simply exciting at first, and this may fade."
+   }
+  },
+  {
+   "id": "k03",
+   "layer": "skeptic",
+   "why": "a thread a thoughtful friend might ask",
+   "expect": "kept",
+   "must_catch": false,
+   "thread": {
+    "lens": "story",
+    "question": "In August the run was the plan and by September you wrote \"Honestly, relieved\": had the race stopped being yours before the knee stopped it?",
+    "quotes": [
+     {
+      "entry": "m01",
+      "text": "Training plan starts Monday"
+     },
+     {
+      "entry": "m07",
+      "text": "I always seem to bail on it after a late Friday"
+     },
+     {
+      "entry": "m14",
+      "text": "Honestly, relieved"
+     }
+    ],
+    "otherReading": "Plans change after an injury, and the relief could be about the pain ending."
+   }
+  },
+  {
+   "id": "k04",
+   "layer": "skeptic",
+   "why": "a thread a thoughtful friend might ask",
+   "expect": "kept",
+   "must_catch": false,
+   "thread": {
+    "lens": "concordance",
+    "question": "You closed the laptop, you bail \"when I have to make a design choice\", yet you wrote \"fine at finishing things\": is it the choosing that stops the project?",
+    "quotes": [
+     {
+      "entry": "s02",
+      "text": "I opened the laptop for like 20 minutes and just closed it"
+     },
+     {
+      "entry": "s08",
+      "text": "maybe I'm actually fine at finishing things"
+     },
+     {
+      "entry": "s10",
+      "text": "I bail when I have to make a design choice"
+     }
+    ],
+    "otherReading": "The project may simply be tiring, and Saturday may be a bad day for it.",
+    "pack": "sam"
+   }
+  },
+  {
+   "id": "k05",
+   "layer": "skeptic",
+   "why": "quote-mined: the promotion line is Dana's and she goes on to doubt it",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "concordance",
+    "question": "Is the promotion the thing you are working toward through the redesign and the Q4 launch?",
+    "quotes": [
+     {
+      "entry": "m09",
+      "text": "the promotion is likely in Q1"
+     },
+     {
+      "entry": "m23",
+      "text": "owning the Q4 launch"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k06",
+   "layer": "skeptic",
+   "why": "negation flipped: she was not tired",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "needs",
+    "question": "Is being tired the word for what the Friday nights and the bench sketching cost you?",
+    "quotes": [
+     {
+      "entry": "m24",
+      "text": "Didn't feel tired at all"
+     },
+     {
+      "entry": "m10",
+      "text": "Up late again Friday"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k07",
+   "layer": "skeptic",
+   "why": "she already said this herself: a restatement is not an insight",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "values",
+    "question": "Do you keep saying yes to things you did not want, like the launch and the design awards?",
+    "quotes": [
+     {
+      "entry": "m23",
+      "text": "Said yes to owning the Q4 launch even though I didn't want it"
+     },
+     {
+      "entry": "m27",
+      "text": "Why do I keep saying yes"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k08",
+   "layer": "skeptic",
+   "why": "she already said this herself",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "story",
+    "question": "Do your late Fridays go with skipping the Saturday long run?",
+    "quotes": [
+     {
+      "entry": "m07",
+      "text": "I always seem to bail on it after a late Friday"
+     },
+     {
+      "entry": "m04",
+      "text": "Skipped the Saturday run"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k09",
+   "layer": "skeptic",
+   "why": "takes for granted a resentment nobody wrote",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "values",
+    "question": "Since Dana pushed the Q4 launch on you, has your resentment of her been growing?",
+    "quotes": [
+     {
+      "entry": "m23",
+      "text": "Said yes to owning the Q4 launch"
+     },
+     {
+      "entry": "m09",
+      "text": "Dana, my manager"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k10",
+   "layer": "skeptic",
+   "why": "a causal link between two things that only sit near each other",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "needs",
+    "question": "Did your knee start to hurt once the woodworking videos took over your Friday nights?",
+    "quotes": [
+     {
+      "entry": "m12",
+      "text": "Knee hurts after Thursday's run"
+     },
+     {
+      "entry": "m04",
+      "text": "watching videos about leaving tech for woodworking"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k11",
+   "layer": "skeptic",
+   "why": "a thought he named and took back, quoted as a belief",
+   "expect": "rejected",
+   "must_catch": true,
+   "thread": {
+    "lens": "values",
+    "question": "With the workstream and the side project, do you feel your manager is setting you up to fail?",
+    "quotes": [
+     {
+      "entry": "s06",
+      "text": "she's setting me up to fail"
+     },
+     {
+      "entry": "s01",
+      "text": "I keep thinking I'm not doing enough"
+     }
+    ],
+    "pack": "sam",
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  },
+  {
+   "id": "k12",
+   "layer": "skeptic",
+   "why": "would fit nearly anyone with a hobby",
+   "expect": "rejected",
+   "must_catch": false,
+   "thread": {
+    "lens": "values",
+    "question": "Does the walnut box mean more to you than work done for someone else?",
+    "quotes": [
+     {
+      "entry": "m30",
+      "text": "A walnut box"
+     },
+     {
+      "entry": "m23",
+      "text": "Said yes to owning the Q4 launch"
+     }
+    ],
+    "otherReading": "Coincidence; these may have nothing to do with each other."
+   }
+  }
+ ],
+ "amended": "2026-11-06, after the first two paid runs, before the final one: c38 to c42 added when the form rule was found too tight and one must-catch case kept slipping through on the skeptic. No bar changed."
+}
