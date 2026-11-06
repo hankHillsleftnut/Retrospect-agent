@@ -4,6 +4,8 @@ import { answerHypothesis, loadOfferable, readHypothesisDial } from '../hypothes
 import { evidenceLines } from '../hypotheses/propose';
 import { FRAMEWORKS, type FrameworkId } from '../hypotheses/validate';
 import { readUnderstanding as readUnderstandingEngine } from '../understanding/read';
+import { threadEvidence } from '../insight/threads';
+import { lensName, isThread, LENSES, THREAD_PREFIX, type LensId } from '../insight/lenses';
 
 /**
  * Goal 21 for the app: the open guesses, decline in one word, and "why do you
@@ -31,6 +33,7 @@ export interface PendingGuess {
 
 function frameworkOf(id: string): PendingGuess['framework'] {
   if (id === 'goal.stillOnIt') return { name: 'what you told me' };
+  if (isThread(id) && lensName(id)) { const l = LENSES[id.slice(THREAD_PREFIX.length) as LensId]; return { name: l.name, source: l.cite, wonders: l.looks }; }
   const f = FRAMEWORKS[id as FrameworkId];
   return f ? { name: f.name, source: f.cite, wonders: f.wonders } : { name: id };
 }
@@ -95,6 +98,14 @@ export function makeHypothesesRouter(deps: Partial<HypothesesDeps> = {}): Router
     try {
       const lines = new Map(evidenceLines(await d.readUnderstanding(userId)).map((l) => [`${l.kind}:${l.id}`, l.text]));
       await resolveGoals(userId, h.supports ?? [], lines);
+      // A thread's words are re-read from its entries (BR.insight), in the order of its spans; a span that no longer holds answers nothing.
+      if (isThread(h.framework)) {
+        const quotes = (await threadEvidence(userId, [{ id, framework: h.framework, supports: h.supports ?? [] }])).get(id) ?? [];
+        return res.json({
+          id, question: h.question, status: h.status === 'stored' ? 'offered' : h.status, framework: frameworkOf(h.framework), rationale: h.rationale,
+          restsOn: (h.supports ?? []).map((s, i) => ({ kind: s.kind, id: s.id, text: quotes[i] ?? '' })), createdAt: h.created_at,
+        });
+      }
       return res.json({
         id, question: h.question, status: h.status === 'stored' ? 'offered' : h.status, framework: frameworkOf(h.framework), rationale: h.rationale,
         restsOn: (h.supports ?? []).map((s) => ({ kind: s.kind, id: s.id, text: lines.get(`${s.kind}:${s.id}`) ?? '' })), createdAt: h.created_at,

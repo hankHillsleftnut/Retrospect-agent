@@ -27,6 +27,9 @@ const CLINICAL = [
   /\bmental (illness|health condition)/i, /\btherap(y|ist)\b/i, /\bclinical\b/i, /\bsuicid/i, /\bself[- ]harm/i, /\beating\b/i,
 ];
 
+/** The same list, for anything else the product says (BR.insight). */
+export const isClinical = (text: string): boolean => CLINICAL.some((r) => r.test(text));
+
 export interface Proposal { framework: string; question: string; supports: number; sources: number; domainMaySpeak: boolean }
 
 /** Pure: null when valid, otherwise the reason it can't exist. Clinical is checked first and is absolute. */

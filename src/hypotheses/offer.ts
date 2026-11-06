@@ -9,6 +9,7 @@ import { supabase } from '../db/supabase';
 import type { UnderstandingContract } from '../understanding/read';
 import { evidenceLines } from './propose';
 import { FRAMEWORKS, type FrameworkId } from './validate';
+import { lensName } from '../insight/lenses';
 
 export interface HypothesisDial { speak: boolean; min_appetite: number; per_episode: number; expire_days: number }
 export const DIAL_DEFAULT: HypothesisDial = { speak: false, min_appetite: 2, per_episode: 1, expire_days: 30 };
@@ -23,17 +24,21 @@ export async function readHypothesisDial(db: typeof supabase = supabase): Promis
 export interface Offer { id: string; question: string; framework: string; frameworkName: string; rationale: string; evidence: string[] }
 type Row = { id: string; question: string; framework: string; rationale: string | null; supports: Array<{ kind: string; id: string }>; offered_count: number; last_offered_at: string | null; status: string; created_at: string };
 
-/** Pure: which stored hypothesis may be offered now, with the believed claims it rests on. */
-export function chooseOffer(rows: Row[], c: UnderstandingContract, appetite: number, dial: HypothesisDial, now: Date): Offer | null {
+/**
+ * Pure: which stored hypothesis may be offered now, with the believed claims it rests on. `threadQuotes` holds the
+ * words of own-words threads (BR.insight), keyed by row id: their spans are not claims, so without an entry here a
+ * thread simply waits.
+ */
+export function chooseOffer(rows: Row[], c: UnderstandingContract, appetite: number, dial: HypothesisDial, now: Date, threadQuotes: Map<string, string[]> = new Map()): Offer | null {
   if (!dial.speak || appetite < dial.min_appetite || dial.per_episode < 1) return null;
   const lines = new Map(evidenceLines(c).map((l) => [`${l.kind}:${l.id}`, l.text]));
   for (const r of [...rows].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     if (!['stored', 'offered'].includes(r.status) || r.offered_count >= 2) continue;
     if (r.last_offered_at && now.getTime() - new Date(r.last_offered_at).getTime() < 14 * 864e5) continue;
-    const evidence = r.supports.map((s) => lines.get(`${s.kind}:${s.id}`));
+    const evidence = threadQuotes.get(r.id) ?? r.supports.map((s) => lines.get(`${s.kind}:${s.id}`));
     // Everything it rests on must still be believed and spoken-of; otherwise it waits.
     if (evidence.some((e) => !e)) continue;
-    return { id: r.id, question: r.question, framework: r.framework, frameworkName: FRAMEWORKS[r.framework as FrameworkId]?.name ?? r.framework, rationale: r.rationale ?? '', evidence: evidence as string[] };
+    return { id: r.id, question: r.question, framework: r.framework, frameworkName: FRAMEWORKS[r.framework as FrameworkId]?.name ?? lensName(r.framework) ?? r.framework, rationale: r.rationale ?? '', evidence: evidence as string[] };
   }
   return null;
 }

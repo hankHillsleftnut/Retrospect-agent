@@ -41,6 +41,7 @@
     "e2e:onboarding": "tsx scripts/e2e-onboarding.ts",
     "eval:brain": "tsx scripts/eval-brain.ts",
     "eval:goals": "tsx scripts/goal-eval.ts",
+    "eval:insight": "tsx scripts/eval-insight.ts",
     "events:report": "tsx scripts/events-report.ts",
     "summaries:rebuild": "tsx scripts/rebuild-summaries.ts",
     "eval:guard": "tsx scripts/eval-guard.ts",

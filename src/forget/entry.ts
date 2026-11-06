@@ -31,6 +31,7 @@ import type { ClaimKind } from '../brain/lineage';
 import { planRetraction, type Edge, type Node } from '../corrections/retract';
 import { currentEdges, inactiveClaims } from '../corrections/apply';
 import { ownsRowPath, MEDIA_BUCKET, type SweepBucket } from '../users/delete-everything';
+import { threadsRestingOn } from '../insight/threads';
 
 /**
  * Tables that reference raw_content but are kept on forget, each with its
@@ -196,6 +197,19 @@ export async function forgetEntry(rawUserId: string, rawRawId: string, deps: For
       return { forgotten: false, alreadyGone: false, deleted: zeros(), weakened: 0, failedSteps: ['files'] };
     }
     files += (data ?? []).length;
+  }
+
+  // 1b. Own-words threads resting on the entry (BR.insight). `hypotheses` has no claim edge to the entry, so the plan
+  //     below cannot see them, and a thread's question can carry the entry's words. A failure deletes no row: a retry finishes.
+  try {
+    const threads = await threadsRestingOn(userId, rawId, deps.db as typeof supabase);
+    if (threads.length) {
+      const { error: threadError } = await deps.db.from('hypotheses').delete().eq('user_id', userId).in('id', threads);
+      if (threadError) throw new Error(threadError.code ?? 'failed');
+    }
+  } catch {
+    deps.log(`[forget-entry] user=${userId} threads failed`);
+    return { forgotten: false, alreadyGone: false, deleted: zeros(), weakened: 0, failedSteps: ['threads'] };
   }
 
   // 2. Plan over the person's lineage, apply in one transaction. The plan is read outside that
