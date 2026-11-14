@@ -17,6 +17,7 @@ import { Tables } from '../db/tables';
 import { textToSpeech, VOICE_PERSONAS } from '../services/elevenlabs';
 import { costLines } from '../pipelines/trace';
 import { recordSpend } from '../pipelines/spend-ledger';
+import { endsMidSentence, internalsIssue } from '../writer/spoken-check';
 import type { VoicePersona } from '../types';
 
 export const BRIEF_AUDIO_BUCKET = 'brief-audio';
@@ -48,6 +49,17 @@ export function briefPartsOf(row: Pick<BriefRowForAudio, 'kind' | 'through_line'
     ? row.through_line.split(/\n\s*\n/)
     : (row.items ?? []).map((i) => (typeof i.text === 'string' ? i.text : ''));
   return texts.map((t) => t.trim()).filter(Boolean);
+}
+
+/**
+ * May these parts be spoken? No part may read out the brain's own numbers
+ * ("45% sure, from 2 independent sources"). A v2 brief is written as whole
+ * sentences, so it must also end on one; a v1 item is a line of its own and
+ * is not held to that.
+ */
+export function briefFitToSpeak(row: Pick<BriefRowForAudio, 'spine_movement'>, parts: string[]): boolean {
+  if (parts.some((p) => internalsIssue(p))) return false;
+  return !(row.spine_movement === 'planner v2' && parts.length > 0 && endsMidSentence(parts[parts.length - 1]!));
 }
 
 // ── MP3 frames ───────────────────────────────────────────────────────────────
@@ -131,7 +143,8 @@ export type BriefAudioOutcome =
   | { outcome: 'superseded' }
   | { outcome: 'quiet' }
   | { outcome: 'not_found' }
-  | { outcome: 'failed'; reason: 'no_voice' | 'synthesis' | 'upload' | 'billing' | 'save' | 'exception' };
+  /** `script`: the words read out internals or stop mid-sentence, so no voice was called (change 14). */
+  | { outcome: 'failed'; reason: 'no_voice' | 'synthesis' | 'upload' | 'billing' | 'save' | 'exception' | 'script' };
 
 /** A `making` claim older than this belongs to a run that died; the next run may take it over. */
 export const MAKING_STALE_MS = 15 * 60 * 1000;
@@ -160,6 +173,13 @@ export async function makeBriefAudio(userId: string, briefId: string, deps: Brie
   if (brief.audio_status === 'ready') return { outcome: 'already_ready' };
   const texts = briefPartsOf(brief);
   if (!texts.length) return { outcome: 'quiet' };
+  // Change 14: checked before the claim, so nothing is spoken or paid for. The brief still reads as text.
+  if (!briefFitToSpeak(brief, texts)) {
+    console.warn(`[brief-audio] failed reason=script parts=${texts.length} spoken=0`);
+    await db.from(Tables.DAILY_BRIEFS).update({ audio_status: 'failed', audio_updated_at: now().toISOString() })
+      .eq('id', briefId).eq('user_id', userId).in('audio_status', ['none', 'failed']);
+    return { outcome: 'failed', reason: 'script' };
+  }
 
   // Claim the row atomically before anything is paid for: one synthesis at a time per brief
   // (review, #138: two calls that both read "not ready" would both speak and both pay). The
