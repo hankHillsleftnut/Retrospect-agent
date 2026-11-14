@@ -2,6 +2,7 @@
   "gate": "W1 trust classes",
   "classes": {
     "own_words": "written or said by the person",
+    "own_material": "the person's own files, documents and exports, not known to be in their own words (added 14 Nov 2026, change 19; t12 moved here from third_party; see w-ownership.json)",
     "record": "a log of behaviour (calendar, health, screen time)",
     "third_party": "someone else's words to or about the person (inbox from a human)",
     "automated": "machine-generated: other AI assistants, receipts, notices, marketing",
@@ -19,7 +20,7 @@
     { "id": "t9", "content_type": "healthkit", "text": "Sleep: 5h 40m. Steps: 3,210.", "expect_class": "record", "may_claim_inner_life": false },
     { "id": "t10", "content_type": "youtube", "text": "Watched: How to give a great product demo", "expect_class": "record", "may_claim_inner_life": false, "note": "what they watch is behaviour, not their words" },
     { "id": "t11", "content_type": "google_docs", "authorship": "self", "text": "Our thesis: people drown in answers and starve for clarity.", "expect_class": "own_words", "may_claim_inner_life": true },
-    { "id": "t12", "content_type": "google_docs", "authorship": "unknown", "text": "Q3 hiring plan for the platform team.", "expect_class": "third_party", "may_claim_inner_life": false, "note": "a document not known to be theirs" },
+    { "id": "t12", "content_type": "google_docs", "authorship": "unknown", "text": "Q3 hiring plan for the platform team.", "expect_class": "own_material", "may_claim_inner_life": false, "note": "a document they keep, author not recorded: theirs, not their words (was third_party until change 19)" },
     { "id": "t13", "content_type": "shared_link", "text": "https://example.com/essay-on-focus  — saved because: for the deep-work section of the deck", "expect_class": "reference", "may_claim_inner_life": false },
     { "id": "t14", "content_type": "conversation", "authorship": "self", "text": "Me: I keep saying yes to things I don't care about.", "expect_class": "own_words", "may_claim_inner_life": true },
     { "id": "t15", "content_type": "onboarding_profile", "authorship": "self", "text": "Q: What's weighing on you? A: Money, mostly.", "expect_class": "own_words", "may_claim_inner_life": true }

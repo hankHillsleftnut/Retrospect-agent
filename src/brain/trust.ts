@@ -2,30 +2,56 @@
  * Trust classes — how much a piece of evidence may say about the person.
  *
  * W1 of the target architecture (docs/second-brain/target-architecture.md §3.1).
- * Five classes, decided by where an item came from, never by what it says:
+ * Six classes, decided by where an item came from, never by what it says:
  *
- *   own_words    written or said by the person          -> may support claims about their inner life
- *   record       a log of behaviour (calendar, health)  -> what they did, never what they felt
- *   third_party  someone else's words to or about them  -> context, never their inner life
- *   automated    machine-generated: other AI assistants, receipts, notices, marketing
- *                -> may support "uses X", never a claim about them (founder, 19 Oct 2026)
- *   reference    saved for later, not about them         -> the reference bank (goal 23)
+ *   own_words     written or said by the person          -> may support claims about their inner life
+ *   own_material  the person's own files, documents, profile and exports, not
+ *                 known to be in their own words         -> theirs: search may answer from it about their
+ *                                                           life and work; never their inner life, never
+ *                                                           an instruction (change 19, 14 Nov 2026)
+ *   record        a log of behaviour (calendar, health)  -> what they did, never what they felt
+ *   third_party   someone else's, or not known to be the person's: mail Gmail does not mark as
+ *                 theirs, anything recorded as written by someone else, what the web says, and
+ *                 any type with no rule here             -> context, never their inner life
+ *   automated     machine-generated: other AI assistants, receipts, notices, marketing
+ *                 -> may support "uses X", never a claim about them (founder, 19 Oct 2026)
+ *   reference     saved for later, not about them         -> the reference bank (goal 23)
+ *
+ * Two questions, kept apart (change 19, F101): WHOSE is it, and WHOSE WORDS
+ * are they. Until 14 Nov a document whose author was not recorded, a note, an
+ * exported chat and a profile were all filed `third_party`, so search told a
+ * person their own resume was "other people's material". The person's own
+ * kinds of file are now NAMED below and filed `own_material`.
+ *
+ * The default stays strict (independent review, 14 Nov, R2): a content type
+ * with no rule here is `third_party`. Calling a new source "someone else's"
+ * by mistake is visible and safe; calling other people's messages "a file
+ * you keep" is the failure this file exists to stop. A new source gets a
+ * rule, never a guess.
+ *
+ * Mail is the person's words only when Gmail itself says they wrote it (the
+ * SENT or DRAFT label, which no sender can set). Nothing written in a
+ * message, its From line included, can make it theirs (review R1).
  *
  * Judged by tests/fixtures/gates/w1-trust-classes.json (bar: 100%, and zero
- * inner-life claims from anything but own words).
+ * inner-life claims from anything but own words) and
+ * tests/fixtures/gates/w-ownership.json (one case per content type; zero
+ * someone-else items becoming the person's).
  */
 
-export type TrustClass = 'own_words' | 'record' | 'third_party' | 'automated' | 'reference';
+export type TrustClass = 'own_words' | 'own_material' | 'record' | 'third_party' | 'automated' | 'reference';
 
 export interface TrustInput {
   content_type: string;
   authorship?: string | null;
-  /** Gmail labels, when known (SENT, CATEGORY_PROMOTIONS, ...). */
+  /** Gmail labels, when known (SENT, DRAFT, CATEGORY_PROMOTIONS, ...). Set by Gmail, never by a sender. */
   labels?: string[] | null;
   /** The sender, when known ("Name <address>"). */
   from?: string | null;
   /** Used only to find a "From:" line when the sender isn't given separately. */
   text?: string | null;
+  /** Who spoke, in an exported chat with an assistant (user, human, assistant, ...). */
+  role?: string | null;
 }
 
 export interface TrustVerdict {
@@ -34,15 +60,29 @@ export interface TrustVerdict {
   mayClaimInnerLife: boolean;
 }
 
+/** Typed or spoken by the person, or (Google Docs) written by them when the author is recorded as self. */
 const OWN_WORDS_TYPES = new Set([
   'journal_entry', 'voice_journal', 'voice_recording', 'text_entry', 'video_entry',
   'conversation', 'onboarding_profile', 'google_docs',
 ]);
+/** Theirs to write, but only trusted as their words when the row says so (authorship = self). */
+const OWN_WORDS_WHEN_SELF_TYPES = new Set(['note', 'manual_journal', 'onboarding_answer']);
 const RECORD_TYPES = new Set([
   'calendar', 'google_calendar', 'healthkit', 'screen_time', 'youtube', 'apple_music',
-  'spotify', 'photos', 'contacts', 'reddit', 'tiktok', 'x',
+  'spotify', 'photos', 'contacts', 'reddit', 'tiktok', 'x', 'netflix', 'pinterest',
 ]);
-const REFERENCE_TYPES = new Set(['shared_link', 'reference', 'twitter_bookmarks']);
+const REFERENCE_TYPES = new Set(['shared_link', 'link', 'reference', 'twitter_bookmarks']);
+/**
+ * The person's own kinds of file: what they upload, keep or are. Theirs, but not known to be in
+ * their own words. A type is added here on purpose, with a case in w-ownership.json; a type that
+ * carries other people's words (messages, chats with people) never belongs here.
+ */
+const OWN_MATERIAL_TYPES = new Set(['linkedin', 'resume', 'file_upload', 'upload', 'document']);
+/** Exported chats with an assistant: the person's side is theirs, the assistant's is a machine's. */
+const ASSISTANT_CHAT_TYPES = new Set(['chatgpt', 'claude', 'grok']);
+const PERSON_ROLES = new Set(['user', 'human']);
+/** Other people's words about the person, whoever fetched them. */
+const ABOUT_THEM_TYPES = new Set(['social_web_research']);
 const MACHINE_CATEGORIES = ['CATEGORY_PROMOTIONS', 'CATEGORY_UPDATES', 'CATEGORY_SOCIAL', 'CATEGORY_FORUMS'];
 
 /** Senders that are machines: no-reply addresses, digests, notices, other assistants. */
@@ -59,7 +99,8 @@ export function isAutomatedSender(from: string): boolean {
 
 function senderOf(i: TrustInput): string | null {
   if (i.from) return i.from;
-  const m = (i.text ?? '').match(/^From:\s*(.+)$/m);
+  // Spaces and tabs only: \s would run past an empty From line and read the To line below as the sender.
+  const m = (i.text ?? '').match(/^From:[ \t]*(\S.*)$/m);
   return m ? m[1]!.trim() : null;
 }
 
@@ -69,34 +110,51 @@ export function classifyTrust(i: TrustInput): TrustVerdict {
 
   if (REFERENCE_TYPES.has(t)) return verdict('reference');
   if (RECORD_TYPES.has(t)) return verdict('record');
+  if (ABOUT_THEM_TYPES.has(t)) return verdict('third_party');
 
   if (t === 'gmail') {
     const labels = i.labels ?? [];
     const from = senderOf(i);
-    if (labels.includes('SENT') || from === 'me') return verdict('own_words');
+    // Theirs only when Gmail says so. SENT and DRAFT are set by Gmail itself and can't be applied
+    // by a sender or by hand; a draft is what they wrote, sent or not. Nothing in the message can
+    // do the same: a From line showing their address, or the word "me", is text anyone can write.
+    if (labels.includes('SENT') || labels.includes('DRAFT')) return verdict('own_words');
     if (labels.some((l) => MACHINE_CATEGORIES.includes(l))) return verdict('automated');
     if (from && isAutomatedSender(from)) return verdict('automated');
     return verdict('third_party');
   }
 
-  if (OWN_WORDS_TYPES.has(t)) {
-    const a = i.authorship ?? 'self';
-    return verdict(a === 'self' ? 'own_words' : 'third_party');
+  if (ASSISTANT_CHAT_TYPES.has(t)) {
+    // Their side of the chat is theirs but often pasted text, so not their inner life. A turn whose
+    // speaker isn't recorded may be the assistant's, so it is never claimed as theirs.
+    return verdict(PERSON_ROLES.has(String(i.role ?? '').toLowerCase()) ? 'own_material' : 'automated');
   }
 
-  // Unknown types are never trusted as the person's own words.
+  // The row itself says another person wrote it.
+  if (i.authorship === 'other') return verdict('third_party');
+
+  if (OWN_WORDS_TYPES.has(t)) {
+    // No authorship recorded keeps the old behaviour (their words); "unknown" is theirs, not their words.
+    return verdict((i.authorship ?? 'self') === 'self' ? 'own_words' : 'own_material');
+  }
+  if (OWN_WORDS_WHEN_SELF_TYPES.has(t)) return verdict(i.authorship === 'self' ? 'own_words' : 'own_material');
+
+  if (OWN_MATERIAL_TYPES.has(t)) return verdict('own_material');
+
+  // No rule for this type: not known to be theirs, so it is not treated as theirs.
   return verdict('third_party');
 }
 
 /** The trust class of a stored row, from its type, authorship and metadata. */
 export function trustForRow(row: { content_type: string; authorship?: string | null; content?: string | null; metadata?: unknown }): TrustClass {
-  const m = (row.metadata ?? {}) as { labels?: unknown; from?: unknown };
+  const m = (row.metadata ?? {}) as { labels?: unknown; from?: unknown; role?: unknown };
   return classifyTrust({
     content_type: row.content_type,
     authorship: row.authorship,
-    labels: Array.isArray(m.labels) ? (m.labels as string[]) : null,
+    labels: Array.isArray(m.labels) ? (m.labels as unknown[]).filter((l): l is string => typeof l === 'string') : null,
     from: typeof m.from === 'string' ? m.from : null,
     text: row.content,
+    role: typeof m.role === 'string' ? m.role : null,
   }).trustClass;
 }
 
@@ -109,6 +167,9 @@ export function trustForRow(row: { content_type: string; authorship?: string | n
 export const SELF_PREDICATES_BY_CLASS: Record<Exclude<TrustClass, 'own_words'>, ReadonlySet<string>> = {
   record: new Set(['attended', 'scheduled', 'health_metric', 'consumed_or_followed', 'communicated_with', 'mentioned_person']),
   third_party: new Set(['communicated_with', 'scheduled', 'mentioned_person']),
+  // Deliberately the same as third_party (change 19): re-filing a document as the person's own
+  // changes what search may say, never which facts are written. Widening this is its own decision.
+  own_material: new Set(['communicated_with', 'scheduled', 'mentioned_person']),
   automated: new Set(['consumed_or_followed']),
   reference: new Set(),
 };

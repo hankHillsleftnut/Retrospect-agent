@@ -9,7 +9,8 @@ All people, emails and writing here are invented.
 
 | File | Step | What it judges | Pass bar (declared 19 Oct 2026) |
 |---|---|---|---|
-| `w1-trust-classes.json` | W1 trust classes | Which class each item gets, and whether it may yield a claim about the person's inner life | 100% of classes correct; **0** inner-life claims from automated or third-party items |
+| `w1-trust-classes.json` | W1 trust classes (t12 moved to `own_material` on 14 Nov, change 19) | Which class each item gets, and whether it may yield a claim about the person's inner life | 100% of classes correct; **0** inner-life claims from automated or third-party items |
+| `w-ownership.json` | Change 19 ownership (14 Nov, protected; hostile cases added after independent review) | Whose material each content type is: the person's own words, a file they keep, someone else's, a machine's, a record, a saved link | **100%** of 76 classes correct; **0** inner-life claims from anything but own words; **0** of the 24 someone-else cases become the person's (spoofed sender, address in the display name, empty From, slack, imessage, whatsapp); a type with no rule is someone else's; a kept file writes no new fact |
 | `w2-people.json` | W2 people | Link / hold / separate for pairs of mentions | **0** wrong links (two people merged); ≥ 80% of true same-person pairs linked; every ambiguous case held, never guessed |
 | `w3-trajectory.json` | W3 pattern trajectory | Weakening / holding / strengthening / not enough evidence, from counts in two windows | ≥ 80% correct; **0** "weakening" or "strengthening" claimed where the case says not enough evidence |
 | `w5-selection.json` | W5 planner | Which candidates are chosen for an episode, and where it stops | Chosen set matches ≥ 80%; **never** pads past the stopping point; redundant items never both chosen |

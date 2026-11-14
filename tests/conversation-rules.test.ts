@@ -36,6 +36,10 @@ test('context rules: unasked, nothing silent, flagged, extreme or saved; never a
   assert.equal(mayReveal({ kind: 'answer', id: 'a', silentDomain: true }, true), true);
   assert.equal(mayReveal({ kind: 'pattern', id: 'p', severity: 'extreme' }, false), false);
   assert.equal(mayReveal({ kind: 'saved', id: 's' }, false), false);
+  // Change 19 (review m2): a file they keep is revealed only when they ask, never volunteered.
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'own_material' }, false), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'own_material' }, true), true);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'third_party' }, true), false);
   assert.equal(mayReveal({ kind: 'saved', id: 's' }, true), true);
   assert.equal(mayReveal({ kind: 'pattern', id: 'p', flagged: true }, true), false, 'flagged stays out even when asked');
   assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'automated' }, true), false);
