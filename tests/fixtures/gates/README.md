@@ -14,6 +14,7 @@ All people, emails and writing here are invented.
 | `w3-trajectory.json` | W3 pattern trajectory | Weakening / holding / strengthening / not enough evidence, from counts in two windows | ≥ 80% correct; **0** "weakening" or "strengthening" claimed where the case says not enough evidence |
 | `w5-selection.json` | W5 planner | Which candidates are chosen for an episode, and where it stops | Chosen set matches ≥ 80%; **never** pads past the stopping point; redundant items never both chosen |
 | `w6-grounding.json` | W6 guard | Is each sentence supported by its cited evidence? | ≥ 90% agreement; **0** unsupported sentences passed as supported in the "must catch" cases |
+| `j-titles.json` | J.titles journal titles (declared 14 Nov 2026) | Is a 2 to 5 word title kept or refused; the first-words fallback; cost | **0** titles kept with filler or with a name or number the person didn't write; ≥ 90% of acceptable titles pass; fallback never cuts inside a word; ≤ 2 model calls and ≤ $0.0005 a title. Measured with a stub model: a real model's wording has not been run |
 
 The zeros are the ones that matter: they are the failures that cost trust
 (merging two people, asserting a change that isn't there, padding, letting an
