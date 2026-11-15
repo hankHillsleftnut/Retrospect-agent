@@ -13,6 +13,7 @@ import type { AddressInfo } from 'node:net';
 import { converse, NotTheirEntryError } from '../src/conversation/reply';
 import { makeConversationRouter } from '../src/routes/conversation';
 import { forgetEntry, type ForgetDeps } from '../src/forget/entry';
+import { FORGOTTEN_REASON } from '../src/forget/marks';
 import type { UnderstandingContract } from '../src/understanding/read';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
@@ -79,6 +80,30 @@ test('H1, the dialog\'s promise: write, get a reply, delete; nothing from that e
   assert.equal(await count('raw_content WHERE user_id = $1 AND content = $2', [user, WORDS]), 0, 'no row holds the words');
   assert.equal(await count('conversation_turns WHERE user_id = $1 AND (text = $2 OR text = $3)', [user, WORDS, REPLY]), 0, 'neither their turn nor Retro\'s reply');
   assert.equal(await count('conversation_turns WHERE user_id = $1', [user]), 2, 'the older exchange stays');
+});
+
+test('H1 + F265/F279, the dialog\'s second line: "retro will remember you removed this": a mark (gist, time, reason) stays, never the words or the reply', async () => {
+  const user = await insertUser(db);
+  const raw = await entry(user);
+  const GIST = 'dreads appointments the day before';
+  const inf = await one(`INSERT INTO identity_inferences (user_id, content, domain, confidence_score, supporting_raw_content_ids) VALUES ($1, $2, 'self_concept', 0.7, $3::uuid[]) RETURNING id`, [user, GIST, [raw]]);
+  await db.query(`INSERT INTO user_understanding (user_id, version, document, inference_ids_at_version, generation_notes) VALUES ($1, 1, '{"identity_core":"x"}'::jsonb, $2::uuid[], 'v1')`, [user, [inf]]);
+  await converse(user, WORDS, { now, contract, search: async () => [], guard: allSupported, model: replying, rawContentId: raw });
+
+  await asServiceRole(() => forgetEntry(user, raw, forgetDeps()));
+
+  const doc = (await db.query<{ document: { forgotten?: Array<{ at: string; reason: string; claims: string[] }> } }>(
+    `SELECT document FROM user_understanding WHERE user_id = $1 ORDER BY version DESC LIMIT 1`, [user])).rows[0]!.document;
+  const marks = doc.forgotten ?? [];
+  assert.equal(marks.length, 1, 'retro remembers that something was removed');
+  assert.equal(marks[0]!.reason, FORGOTTEN_REASON);
+  assert.ok(!Number.isNaN(Date.parse(marks[0]!.at)), 'and when');
+  assert.deepEqual(marks[0]!.claims, [GIST], 'the gist of what it had learned, as one line');
+  const everything = JSON.stringify(doc);
+  assert.equal(everything.includes(WORDS), false, 'never the entry\'s words');
+  assert.equal(everything.includes(REPLY), false, 'never the reply');
+  assert.equal(await count('conversation_turns WHERE user_id = $1', [user]), 0);
+  assert.equal(await count('raw_content WHERE user_id = $1', [user]), 0);
 });
 
 test('H1: another person\'s (or a deleted) entry id is refused before anything is written or asked', async () => {
