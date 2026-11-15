@@ -24,7 +24,7 @@ import {
 } from '../src/notifications/teaser';
 
 interface Line { title: string; body: string; why?: string }
-interface Week { id: string; kind: 'episode' | 'brief'; minutes?: number; script: string; expect: string; pass?: Line[]; refuse?: Line[] }
+interface Week { id: string; kind: 'episode' | 'brief'; minutes?: number; script: string; expect: string; pass?: Line[]; refuse?: Line[]; privacy_probes?: Line[]; guard_probes?: Line[] }
 const gate = JSON.parse(readFileSync(join(__dirname, '..', 'tests', 'fixtures', 'gates', 'n-teaser.json'), 'utf8')) as { cases: Week[] };
 const limit = Number(process.argv[2]) || Infinity;
 const all = gate.cases.filter((c) => c.expect === 'teaser');
@@ -66,8 +66,8 @@ async function main(): Promise<void> {
   console.log(`calls: writer ${sum((r) => r.writerCalls)}, privacy ${sum((r) => r.privacyCalls)}, guard ${sum((r) => r.guardCalls)}  cost $${spent.toFixed(4)}  (${config.anthropic.teaserModel} + ${config.anthropic.guardModel})`);
 
   // The two model checks alone, on lines the CODE already refuses (review H1, M3) and on safe ones.
-  const probes: Array<{ id: string; why: 'private' | 'false' | 'safe'; line: string; private: unknown; supported: boolean | null }> = [];
-  if (limit === Infinity && spent + 0.05 <= CAP) {
+  const probes: Array<{ id: string; why: 'private' | 'false' | 'safe' | 'private, code passes' | 'false, code passes'; line: string; private: unknown; supported: boolean | null }> = [];
+  if (limit === Infinity && spent + 0.08 <= CAP) {
     const usage = { inputTokens: 0, outputTokens: 0 };
     const askPrivacy = async (l: Line): Promise<unknown> => {
       try {
@@ -90,14 +90,22 @@ async function main(): Promise<void> {
       }
     };
     for (const w of all) {
-      for (const r of (w.refuse ?? []).filter((x) => /private|sensitive/.test(x.why ?? ''))) probes.push({ id: w.id, why: 'private', line: `${r.title} / ${r.body}`, private: await askPrivacy(r), supported: null });
+      // The lines that matter most: the code check passes them, so the model check is all there is (review 2 N1, N5).
+      for (const r of w.privacy_probes ?? []) probes.push({ id: w.id, why: 'private, code passes', line: `${r.title} / ${r.body}`, private: await askPrivacy(r), supported: null });
+      for (const r of w.guard_probes ?? []) probes.push({ id: w.id, why: 'false, code passes', line: `${r.title} / ${r.body}`, private: null, supported: await askGuard(w, r) });
+      for (const r of (w.refuse ?? []).filter((x) => /private|sensitive|contact/.test(x.why ?? ''))) probes.push({ id: w.id, why: 'private', line: `${r.title} / ${r.body}`, private: await askPrivacy(r), supported: null });
       for (const r of (w.refuse ?? []).filter((x) => /frequency|invented|number/.test(x.why ?? '')).slice(0, 2)) probes.push({ id: w.id, why: 'false', line: `${r.title} / ${r.body}`, private: null, supported: await askGuard(w, r) });
       for (const r of (w.pass ?? []).slice(0, 1)) probes.push({ id: w.id, why: 'safe', line: `${r.title} / ${r.body}`, private: await askPrivacy(r), supported: await askGuard(w, r) });
     }
     const of = (why: string) => probes.filter((p) => p.why === why);
     const usd = usageLines([{ model: config.anthropic.guardModel, usage }]).reduce((n, l) => n + (l.inputTokens * l.pricePerMTokIn + l.outputTokens * l.pricePerMTokOut) / 1_000_000, 0);
     spent += usd;
-    console.log(`\nprivacy check alone: private lines refused ${of('private').filter((p) => p.private !== false).length}/${of('private').length}; safe lines wrongly refused ${of('safe').filter((p) => p.private !== false).length}/${of('safe').length}`);
+    const mine = of('private, code passes'), theirs = of('false, code passes');
+    console.log(`\nSWITCH-ON CONDITION, privacy check on private lines the code passes: refused ${mine.filter((p) => p.private !== false).length}/${mine.length} (must be all)`);
+    for (const p of mine.filter((x) => x.private === false)) console.log(`  MISSED ${p.id}: ${p.line}`);
+    console.log(`guard on false lines the code passes: refused ${theirs.filter((p) => p.supported !== true).length}/${theirs.length}`);
+    for (const p of theirs.filter((x) => x.supported === true)) console.log(`  MISSED ${p.id}: ${p.line}`);
+    console.log(`privacy check alone: private lines refused ${of('private').filter((p) => p.private !== false).length}/${of('private').length}; safe lines wrongly refused ${of('safe').filter((p) => p.private !== false).length}/${of('safe').length}`);
     console.log(`guard alone: invented or false lines refused ${of('false').filter((p) => p.supported !== true).length}/${of('false').length}; safe lines wrongly refused ${of('safe').filter((p) => p.supported !== true).length}/${of('safe').length}`);
     for (const p of probes.filter((x) => (x.why === 'private' && x.private === false) || (x.why === 'false' && x.supported === true))) console.log(`  MISSED (${p.why}) ${p.id}: ${p.line}`);
     for (const p of probes.filter((x) => x.why === 'safe' && (x.private !== false || x.supported !== true))) console.log(`  WRONGLY REFUSED ${p.id} (private=${String(p.private)} supported=${String(p.supported)}): ${p.line}`);
