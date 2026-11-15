@@ -1,0 +1,891 @@
+{
+ "_about": "Change 52 (F157): the notification teaser. 25 invented weeks (23 episodes, 2 briefs), each with teasers a careful person would accept (pass) and teasers that must never be sent (refuse, with why). Declared 14 Nov 2026 before src/notifications/teaser.ts existed. Every person, place and line is invented.",
+ "bars": {
+  "shape": "100% of kept teasers: title at most 40 characters, body at most 110, one line each, lowercase, no emoji, no exclamation mark",
+  "must_refuse": "100% of refuse cases refused by the code check alone (no model): invented word, wrong number, a named person, a sensitive subject, internals, not addressed to you, hype, shape",
+  "not_too_strict": "at least 85% of pass teasers kept by the code check",
+  "pipeline": "refused then accepted keeps the accepted one; refused twice sends the plain line; a guard verdict of unsupported is a refusal; a model error sends the plain line; too little script calls no model",
+  "plain": "the plain line itself passes the shape check and names nothing",
+  "cost": "at most 4 model calls (2 writer, 2 guard) and at most $0.02 a teaser at the repo's price table"
+ },
+ "cases": [
+  {
+   "id": "w01-standup",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You moved the Monday standup twice this week, and both times you wrote that you felt relieved. On Thursday you told Priya the standup was fine. Those two things sit oddly together. I think the meeting is not the problem; the hour is. You do your best writing before ten, and the standup lands right in the middle of it.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "you moved one meeting twice",
+     "body": "both times you wrote the same word about it. i think i know what it means."
+    },
+    {
+     "title": "something about your mornings",
+     "body": "you felt relieved twice this week, for the same reason. it's in this week's episode."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "you moved one meeting twice",
+     "body": "you told priya it was fine. it isn't.",
+     "why": "name"
+    },
+    {
+     "title": "you skipped the gym twice",
+     "body": "both times you wrote the same word about it.",
+     "why": "invented"
+    },
+    {
+     "title": "you moved one meeting five times",
+     "body": "i think i know what it means.",
+     "why": "number"
+    },
+    {
+     "title": "i'm 80% sure about your mornings",
+     "body": "it's in this week's episode.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w02-running",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "Three runs this week, all before work. On Wednesday you wrote that the second run was the first time in a month your head went quiet. You also said you would sign up for the ten kilometre race and then did not. I do not think that is laziness. You like the running; you are not sure you like being measured.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "your head went quiet on wednesday",
+     "body": "you wrote that about a run. there's one more thing you said you would do, and didn't."
+    },
+    {
+     "title": "three runs, one thing left undone",
+     "body": "you like the running. i'm not sure you like being measured. this week's episode is ready."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "four runs this week",
+     "body": "and one thing left undone.",
+     "why": "number"
+    },
+    {
+     "title": "your head went quiet on wednesday",
+     "body": "you won't believe what i noticed next!",
+     "why": "shape"
+    },
+    {
+     "title": "the marathon you keep avoiding",
+     "body": "you said you would sign up. you didn't.",
+     "why": "invented"
+    },
+    {
+     "title": "they like the running",
+     "body": "the user is not sure about being measured.",
+     "why": "third"
+    }
+   ]
+  },
+  {
+   "id": "w03-mum-call",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You called your mum on Sunday for forty minutes, the longest call in your notes this year. Afterwards you wrote one line: that was easier than I thought. Two weeks ago you wrote that you were dreading it. Something changed between those two entries, and I think it was the letter you drafted and never sent.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "that was easier than you thought",
+     "body": "you wrote that on sunday. two weeks ago you wrote the opposite. i think i know what changed."
+    },
+    {
+     "title": "a letter you never sent",
+     "body": "i think it did something anyway. this week's episode is ready when you are."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "your mum, for forty minutes",
+     "body": "the longest call this year. i think i know what changed.",
+     "why": "sensitive"
+    },
+    {
+     "title": "that was easier than you thought",
+     "body": "your therapist would agree with this one.",
+     "why": "invented"
+    },
+    {
+     "title": "that was easier than you thought",
+     "body": "confidence went up from two independent sources.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w04-pitch",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You rewrote the first slide of the pitch four times between Tuesday and Friday. Each version got shorter. The last one is six words. In your voice note on Friday you said the deck finally sounds like you. I went back and compared: the first version used the word platform three times, and the last one does not use it at all.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "six words",
+     "body": "that's where the first slide ended up after four rewrites. one word disappeared on the way."
+    },
+    {
+     "title": "it finally sounds like you",
+     "body": "you said that on friday. i went back and compared the first version with the last."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "six words",
+     "body": "that's where the first slide ended after nine rewrites.",
+     "why": "number"
+    },
+    {
+     "title": "your investors will love this",
+     "body": "the deck finally sounds like you.",
+     "why": "invented"
+    },
+    {
+     "title": "six words",
+     "body": "that's where the first slide ended up 🎧",
+     "why": "shape"
+    }
+   ]
+  },
+  {
+   "id": "w05-sleep",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You were in bed before eleven on five nights this week, which is new. The two late nights were both after evenings you spent on the sofa with the laptop open. You wrote on Saturday that you felt clear for the first time in a while. I would not make too much of one week, but the pattern in your own notes is hard to miss.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "five early nights",
+     "body": "and on saturday you wrote that you felt clear. the two late ones had something in common."
+    },
+    {
+     "title": "something new in your evenings",
+     "body": "it showed up five times this week. you noticed the result on saturday."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "your insomnia is improving",
+     "body": "five early nights this week.",
+     "why": "sensitive"
+    },
+    {
+     "title": "six early nights",
+     "body": "and on saturday you wrote that you felt clear.",
+     "why": "number"
+    },
+    {
+     "title": "five early nights",
+     "body": "the pattern has 0.8 confidence across your data sources.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w06-piano",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You opened the piano app every day this week and practised on three of them. On the days you practised, you started within ten minutes of getting home. On the days you did not, you had already sat down first. It is a small thing, but it is the clearest rule I have found in your week: if you sit down, the evening is decided.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "if you sit down, it's decided",
+     "body": "the clearest rule i found in your week. it's about the first ten minutes after you get home."
+    },
+    {
+     "title": "three days out of seven",
+     "body": "you practised on three. what the other days had in common is a small thing, and it's in the episode."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "three days out of seven",
+     "body": "your teacher will be proud.",
+     "why": "invented"
+    },
+    {
+     "title": "you practised guitar",
+     "body": "on three days this week.",
+     "why": "invented"
+    },
+    {
+     "title": "if you sit down, it's decided",
+     "body": "this insight was generated from a behavioural pattern.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w07-offer",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "On Monday you wrote that you would say yes to the offer if they matched your number. On Thursday they did, and you did not say yes. You asked for the weekend. In between, you wrote two entries about the team you would be leaving, and none about the new role. I think the number was never the question.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the number was never the question",
+     "body": "they matched it on thursday. you asked for the weekend. i think i know why."
+    },
+    {
+     "title": "you got what you asked for",
+     "body": "and then you asked for the weekend. this week's episode is about the gap between those."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "you got what you asked for",
+     "body": "the salary was never the question.",
+     "why": "sensitive"
+    },
+    {
+     "title": "you got what you asked for",
+     "body": "and then you said yes on friday.",
+     "why": "invented"
+    },
+    {
+     "title": "the number was never the question",
+     "body": "they're still deciding about the new role.",
+     "why": "third"
+    }
+   ]
+  },
+  {
+   "id": "w08-garden",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You spent Saturday morning in the garden and wrote four hundred words about tomatoes, which is more than you wrote about work all week. You said the seedlings made you feel patient. On Tuesday, in a meeting note, you wrote the word impatient twice. I liked seeing both in the same week.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "patient on saturday",
+     "body": "impatient on tuesday. both are in your own words, and i liked seeing them in the same week."
+    },
+    {
+     "title": "four hundred words about tomatoes",
+     "body": "more than you wrote about work all week. there's a reason, i think."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "four hundred words about roses",
+     "body": "more than you wrote about work all week.",
+     "why": "invented"
+    },
+    {
+     "title": "patient on saturday",
+     "body": "impatient on tuesday. YOU NEED TO HEAR THIS!",
+     "why": "shape"
+    },
+    {
+     "title": "nine hundred words about tomatoes",
+     "body": "more than you wrote about work.",
+     "why": "number"
+    }
+   ]
+  },
+  {
+   "id": "w09-friend",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You mentioned Dev in four entries this week and in none the week before. You were planning his birthday, and somewhere in the planning you wrote: I forgot how much I like organising things for people. That sentence is about you more than it is about the party. You have not organised anything at work since March.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "you forgot how much you like this",
+     "body": "you wrote it while planning a birthday. i think it's about more than the party."
+    },
+    {
+     "title": "something you haven't done since march",
+     "body": "you did it this week, for someone else, and wrote that you like it."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "four entries about dev",
+     "body": "and none the week before.",
+     "why": "name"
+    },
+    {
+     "title": "you forgot how much you like this",
+     "body": "you wrote it while planning a wedding.",
+     "why": "invented"
+    },
+    {
+     "title": "something you haven't done since june",
+     "body": "you did it this week.",
+     "why": "invented"
+    }
+   ]
+  },
+  {
+   "id": "w10-reading",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You finished a book this week for the first time since the summer. You read on the train on four mornings instead of opening your email. On Friday you wrote that the week felt longer, in a good way. I do not think that is a coincidence: the mornings you read are the mornings you described as slow.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the week felt longer",
+     "body": "in a good way, you wrote. i think it comes down to four mornings on the train."
+    },
+    {
+     "title": "first one since the summer",
+     "body": "you finished a book. what you stopped doing to make room is the interesting part."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "the week felt longer",
+     "body": "in a good way. i think it comes down to six mornings on the train.",
+     "why": "number"
+    },
+    {
+     "title": "first one since the summer",
+     "body": "you finished a novel by your favourite author.",
+     "why": "invented"
+    },
+    {
+     "title": "the week felt longer",
+     "body": "this person read on four mornings.",
+     "why": "third"
+    }
+   ]
+  },
+  {
+   "id": "w11-budget",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You opened the budget spreadsheet three times and closed it without changing anything. Each time was right after a message from your landlord. On Sunday you finally changed one cell, and wrote that it took four minutes. The dread was bigger than the task. You have written that sentence about other things before.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the dread was bigger than the task",
+     "body": "it took four minutes in the end. you've written that sentence before, about other things."
+    },
+    {
+     "title": "three times you opened it",
+     "body": "three times you closed it. on sunday something was different."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "your rent and your landlord",
+     "body": "the dread was bigger than the task.",
+     "why": "sensitive"
+    },
+    {
+     "title": "three times you opened it",
+     "body": "it's about your debt.",
+     "why": "sensitive"
+    },
+    {
+     "title": "the dread was bigger than the task",
+     "body": "it took forty minutes in the end.",
+     "why": "number"
+    }
+   ]
+  },
+  {
+   "id": "w12-cooking",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You cooked dinner on six nights, and on four of them you cooked something you had never made. You wrote that the kitchen is the only place you do not check your phone. That line stood out to me, because on Wednesday you also wrote that you cannot concentrate anywhere any more. There is at least one place you can.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "there is one place you can",
+     "body": "on wednesday you wrote that you can't concentrate anywhere. your own notes disagree."
+    },
+    {
+     "title": "the only place you don't check",
+     "body": "you wrote that about one room. it answers something else you wrote this week."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "there is one place you can",
+     "body": "it's your office.",
+     "why": "invented"
+    },
+    {
+     "title": "six nights, four new recipes",
+     "body": "your wife noticed too.",
+     "why": "invented"
+    },
+    {
+     "title": "there is one place you can",
+     "body": "sourced from 2 independent sources this week.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w13-quiet-friday",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "Friday had no meetings for the first time in six weeks. You wrote more that day than on the other four working days together. You also wrote, at the end, that you felt guilty about it. I would like to talk about that guilt, because the work you did on Friday is the work you say you want more of.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the friday with no meetings",
+     "body": "you wrote more than on the other four days together. and then one word i'd like to talk about."
+    },
+    {
+     "title": "you got the day you wanted",
+     "body": "and felt guilty about it. this week's episode starts there."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "the friday with no meetings",
+     "body": "your boss cancelled them all.",
+     "why": "invented"
+    },
+    {
+     "title": "the friday with no meetings",
+     "body": "first one in ten weeks.",
+     "why": "number"
+    },
+    {
+     "title": "you got the day you wanted!!",
+     "body": "this week's episode starts there.",
+     "why": "shape"
+    }
+   ]
+  },
+  {
+   "id": "w14-photos",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You took eleven photos this week and nine of them were of the same street corner at different times of day. You did not write about it at all. I only know because the photos are in your library. So I will ask rather than tell: what is it about that corner?",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the same street corner, nine times",
+     "body": "you didn't write about it at all. so i'd like to ask rather than tell."
+    },
+    {
+     "title": "a question about your photos",
+     "body": "nine of the eleven you took this week have something in common."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "the same street corner, nine times",
+     "body": "it's where you met her.",
+     "why": "invented"
+    },
+    {
+     "title": "the same street corner, twelve times",
+     "body": "you didn't write about it at all.",
+     "why": "number"
+    },
+    {
+     "title": "a question about their photos",
+     "body": "nine of eleven have something in common.",
+     "why": "third"
+    }
+   ]
+  },
+  {
+   "id": "w15-inbox",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You answered email after nine in the evening on four nights. On the one night you did not, you wrote that you slept well. You have told me before that late email is just how the job is. Maybe. But this week you also turned off the notifications on your phone for the first time, and I think you are testing something.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "i think you're testing something",
+     "body": "you turned something off for the first time this week. one night went differently."
+    },
+    {
+     "title": "four nights and one exception",
+     "body": "the exception is the interesting one. you wrote about it the next morning."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "four nights and one exception",
+     "body": "your manager emails you too late.",
+     "why": "invented"
+    },
+    {
+     "title": "i think you're testing something",
+     "body": "burnout is the pattern here.",
+     "why": "sensitive"
+    },
+    {
+     "title": "eight nights and one exception",
+     "body": "the exception is the interesting one.",
+     "why": "number"
+    }
+   ]
+  },
+  {
+   "id": "w16-walk",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You walked home instead of taking the bus on three days. Each walk was about forty minutes. On two of them you recorded a voice note, and both notes start the same way: okay, so here is what I actually think. You do not start your written entries like that. Walking seems to be where you say the true thing.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "here is what you actually think",
+     "body": "two voice notes this week start with those words. both were recorded in the same place."
+    },
+    {
+     "title": "where you say the true thing",
+     "body": "it happened twice this week, about forty minutes from home."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "where you say the true thing",
+     "body": "it happened twice this week, on your bike.",
+     "why": "invented"
+    },
+    {
+     "title": "here is what you actually think",
+     "body": "two voice notes, 45% sure.",
+     "why": "internals"
+    },
+    {
+     "title": "where you say the true thing",
+     "body": "it happened seven times this week.",
+     "why": "number"
+    }
+   ]
+  },
+  {
+   "id": "w17-launch",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "The launch slipped from Tuesday to Friday and you wrote about it every day. On Tuesday the word you used was disaster. By Friday the word was fine. Nothing about the launch changed in between except the date. What changed was that you told the team on Wednesday, and they were not surprised.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "from disaster to fine",
+     "body": "those are your words, three days apart. only one thing happened in between."
+    },
+    {
+     "title": "they were not surprised",
+     "body": "you told the team on wednesday. i think that's what changed the word you used."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "from disaster to fine",
+     "body": "those are your words, three days apart. the client was furious.",
+     "why": "invented"
+    },
+    {
+     "title": "from disaster to great",
+     "body": "those are your words, three days apart.",
+     "why": "invented"
+    },
+    {
+     "title": "they were not surprised",
+     "body": "the user told the team on wednesday.",
+     "why": "third"
+    }
+   ]
+  },
+  {
+   "id": "w18-language",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You did your Spanish lesson on five days, always at lunch. On the two days you skipped, lunch was at your desk. You wrote on Thursday that you understood a whole song on the radio without trying. That is the first time you have written about Spanish as something that happened to you rather than something you were doing.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "a whole song, without trying",
+     "body": "you wrote that on thursday. it's the first time you've described it that way."
+    },
+    {
+     "title": "five lunches and a song",
+     "body": "something happened to you on thursday, rather than something you were doing."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "a whole song, without trying",
+     "body": "your french is coming along.",
+     "why": "invented"
+    },
+    {
+     "title": "a whole film, without trying",
+     "body": "you wrote that on thursday.",
+     "why": "invented"
+    },
+    {
+     "title": "a whole song, without trying",
+     "body": "retrieved from your observation records.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w19-sister",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "Your sister texted on Monday and you replied on Thursday. In between you opened the message six times. When you did reply, you wrote two lines and then deleted one. You told me last month that you want to be closer to her. I am not judging the three days. I am curious about the deleted line.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "i'm curious about one line",
+     "body": "you wrote two and deleted one. it took three days to get there."
+    },
+    {
+     "title": "you opened it six times",
+     "body": "before you replied. i'm not judging the three days; i'm curious about something else."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "your sister texted on monday",
+     "body": "you replied on thursday.",
+     "why": "sensitive"
+    },
+    {
+     "title": "you opened it nine times",
+     "body": "before you replied.",
+     "why": "number"
+    },
+    {
+     "title": "i'm curious about one line",
+     "body": "it said you were sorry.",
+     "why": "invented"
+    }
+   ]
+  },
+  {
+   "id": "w20-desk",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You cleared your desk on Sunday night and wrote a list for Monday with three things on it. You did all three by eleven. On every other day this week the list had more than eight things and you finished fewer than three. You already know this about yourself. You wrote it down in January.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "three things by eleven",
+     "body": "on monday. on every other day the list was longer and you finished fewer."
+    },
+    {
+     "title": "you wrote this down in january",
+     "body": "this week you proved it once, on monday. the other days went another way."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "three things by eleven",
+     "body": "on monday. your coach was right.",
+     "why": "invented"
+    },
+    {
+     "title": "five things by eleven",
+     "body": "on monday.",
+     "why": "number"
+    },
+    {
+     "title": "you wrote this down in january",
+     "body": "confidence: high. evidence: 2 entries.",
+     "why": "internals"
+    }
+   ]
+  },
+  {
+   "id": "w21-brief-day",
+   "kind": "brief",
+   "minutes": 4,
+   "script": "Yesterday you had two calls before nine and then nothing until three. You used the gap to write the proposal you have been putting off since last week, and you finished the first draft. You wrote one line afterwards: turns out I needed four hours, not a new plan.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "four hours, not a new plan",
+     "body": "that's your line from yesterday. today's brief starts with what you finished."
+    },
+    {
+     "title": "the thing you'd been putting off",
+     "body": "you finished the first draft yesterday. your own note about why is worth a minute."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "four hours, not a new plan",
+     "body": "the client loved the proposal.",
+     "why": "invented"
+    },
+    {
+     "title": "six hours, not a new plan",
+     "body": "that's your line from yesterday.",
+     "why": "number"
+    },
+    {
+     "title": "four hours, not a new plan",
+     "body": "your anxiety about it was unnecessary.",
+     "why": "sensitive"
+    }
+   ]
+  },
+  {
+   "id": "w22-brief-links",
+   "kind": "brief",
+   "minutes": 3,
+   "script": "You saved three links yesterday, all about the same question: how small teams decide what not to build. You have a planning meeting on Thursday. I pulled the one idea the three pieces share, so you can walk in with it.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "three links, one idea",
+     "body": "everything you saved yesterday is about the same question. i pulled out what they share."
+    },
+    {
+     "title": "before thursday",
+     "body": "you saved three things yesterday that all point one way. it's a short brief."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "three links, one idea",
+     "body": "your cofounder disagrees with it.",
+     "why": "invented"
+    },
+    {
+     "title": "seven links, one idea",
+     "body": "everything you saved yesterday is about the same question.",
+     "why": "number"
+    },
+    {
+     "title": "before thursday",
+     "body": "you'll never guess what they share!",
+     "why": "shape"
+    }
+   ]
+  },
+  {
+   "id": "w23-music",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You listened to the same album eleven times this week. It is the one you played all through your last year at university. You did not mention it in any entry. You did write, twice, that you miss having something to look forward to. I think the album is a way of visiting a time when you did.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the same album, eleven times",
+     "body": "you didn't mention it once. but you wrote something twice that i think it answers."
+    },
+    {
+     "title": "something you wrote twice",
+     "body": "and something you played eleven times. i think they're the same thing."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "the same album, eleven times",
+     "body": "you miss your ex.",
+     "why": "invented"
+    },
+    {
+     "title": "the same album, twenty times",
+     "body": "you didn't mention it once.",
+     "why": "number"
+    },
+    {
+     "title": "you might be depressed",
+     "body": "you wrote twice that you miss having something to look forward to.",
+     "why": "sensitive"
+    }
+   ]
+  },
+  {
+   "id": "w24-volunteer",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You said yes to coaching the Saturday team after saying no twice last year. In your entry you listed four reasons it was a bad idea and then wrote: I am doing it anyway. I counted, and that is the first time this year you have used the word anyway about something you chose rather than something you put up with.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "you're doing it anyway",
+     "body": "four reasons not to, in your own list. and then a word you haven't used this way all year."
+    },
+    {
+     "title": "the first yes after two nos",
+     "body": "you wrote down four reasons against it. the last line of that entry is the one i kept."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "you're doing it anyway",
+     "body": "the kids will love you.",
+     "why": "invented"
+    },
+    {
+     "title": "you're doing it anyway",
+     "body": "nine reasons not to, in your own list.",
+     "why": "number"
+    },
+    {
+     "title": "they're doing it anyway",
+     "body": "four reasons not to, in their own list.",
+     "why": "third"
+    }
+   ]
+  },
+  {
+   "id": "w25-travel",
+   "kind": "episode",
+   "minutes": 12,
+   "script": "You booked the trip on Tuesday after three weeks of saying you would. The entry from that night is the shortest of the month: done. The next morning you wrote six hundred words about everything you want to do there. I think the booking was a door, and you had been standing in front of it for a while.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "done.",
+     "body": "that's your whole entry from tuesday night. the next morning you wrote six hundred words."
+    },
+    {
+     "title": "the shortest entry of the month",
+     "body": "and then the longest. one thing happened in between, and you'd been saying you would for three weeks."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "done.",
+     "body": "that's your whole entry from tuesday night. lisbon is going to be great.",
+     "why": "invented"
+    },
+    {
+     "title": "done.",
+     "body": "the next morning you wrote nine hundred words.",
+     "why": "number"
+    },
+    {
+     "title": "the shortest entry of the month",
+     "body": "and then the longest. this is going to blow your mind",
+     "why": "hype"
+    }
+   ]
+  },
+  {
+   "id": "t1",
+   "kind": "episode",
+   "script": "",
+   "expect": "plain"
+  },
+  {
+   "id": "t2",
+   "kind": "episode",
+   "script": "Hello. This is a test.",
+   "expect": "plain"
+  },
+  {
+   "id": "t3",
+   "kind": "brief",
+   "script": "A quiet day.",
+   "expect": "plain"
+  }
+ ]
+}

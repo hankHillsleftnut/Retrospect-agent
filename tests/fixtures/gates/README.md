@@ -14,6 +14,7 @@ All people, emails and writing here are invented.
 | `w3-trajectory.json` | W3 pattern trajectory | Weakening / holding / strengthening / not enough evidence, from counts in two windows | ≥ 80% correct; **0** "weakening" or "strengthening" claimed where the case says not enough evidence |
 | `w5-selection.json` | W5 planner | Which candidates are chosen for an episode, and where it stops | Chosen set matches ≥ 80%; **never** pads past the stopping point; redundant items never both chosen |
 | `w6-grounding.json` | W6 guard | Is each sentence supported by its cited evidence? | ≥ 90% agreement; **0** unsupported sentences passed as supported in the "must catch" cases |
+| `n-teaser.json` | Change 52 notification teaser (declared 14 Nov 2026) | Which teaser lines the code check lets onto a lock screen, and how the pipeline falls back | **0** must-refuse teasers kept (invented word, wrong number, a named person, a private subject, internals, hype); ≥ 85% of acceptable teasers kept; any failure sends the plain line; ≤ 4 model calls and ≤ $0.02 a teaser |
 
 The zeros are the ones that matter: they are the failures that cost trust
 (merging two people, asserting a change that isn't there, padding, letting an

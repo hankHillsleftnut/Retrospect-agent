@@ -49,6 +49,9 @@ export const config = {
     // The claim guard (W6.1): judgement about whether evidence supports a
     // sentence about a person. Chosen by the gate run (eval:guard), not assumed.
     guardModel: optional('ANTHROPIC_GUARD_MODEL', 'claude-haiku-5-5'),
+    // Writes the "it's ready" notification's one teaser line (change 52): short, but it is the
+    // first thing the person reads, and it is written once per episode or brief, so a strong model.
+    teaserModel: optional('ANTHROPIC_TEASER_MODEL', 'claude-sonnet-5-5'),
     // Writes the episode script from the plan (W6.2): craft matters, so a strong model.
     writerModel: optional('ANTHROPIC_WRITER_MODEL', 'claude-sonnet-5-5'),
   },

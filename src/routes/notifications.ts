@@ -6,6 +6,8 @@ import { config } from '../config';
 import { NOTIFICATION_SYSTEM_PROMPT } from '../prompts/notification';
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend, usageLines } from '../pipelines/spend-ledger';
+import { writeTeaser as writeTeaserEngine, plainTeaser, teaserLogLine, type TeaserKind } from '../notifications/teaser';
+import { briefPartsOf } from '../briefs/brief-audio';
 
 interface NotificationVariant { title: string; body: string; }
 interface NotificationResult {
@@ -19,13 +21,38 @@ export interface NotificationsDeps {
   model: NotificationModel;
   checkSpend: typeof checkDailySpend;
   recordSpend: typeof recordSpend;
+  /** The teaser engine (change 52); tests pass a stub. */
+  writeTeaser: typeof writeTeaserEngine;
+  /** The finished item's words and length, or null when it is not this person's or not ready. */
+  loadReady: typeof loadReadyItem;
+  log: (line: string) => void;
+}
+
+/** What the teaser is written from: the script as spoken, and how long it runs. */
+export interface ReadyItem { script: string; minutes: number | null }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const minutesOf = (seconds: unknown): number | null => (typeof seconds === 'number' && seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : null);
+
+/** Reads one ready episode or brief of this person. Both filters are on the query: someone else's id finds nothing. */
+export async function loadReadyItem(userId: string, kind: TeaserKind, id: string, db: typeof supabase = supabase): Promise<ReadyItem | null> {
+  if (kind === 'episode') {
+    const { data, error } = await db.from(Tables.PODCAST_EPISODES).select('script,duration_seconds').eq('id', id).eq('user_id', userId).eq('status', 'ready').maybeSingle();
+    if (error) throw new Error(`episode read failed (${error.code ?? 'unknown'})`);
+    const row = data as { script: string | null; duration_seconds: number | null } | null;
+    return row ? { script: row.script ?? '', minutes: minutesOf(row.duration_seconds) } : null;
+  }
+  const { data, error } = await db.from(Tables.DAILY_BRIEFS).select('kind,through_line,spine_movement,items,audio_duration_seconds').eq('id', id).eq('user_id', userId).maybeSingle();
+  if (error) throw new Error(`brief read failed (${error.code ?? 'unknown'})`);
+  const row = data as (Parameters<typeof briefPartsOf>[0] & { audio_duration_seconds: number | null }) | null;
+  return row ? { script: briefPartsOf(row).join('\n\n'), minutes: minutesOf(row.audio_duration_seconds) } : null;
 }
 
 const defaultModel: NotificationModel = (system, user) =>
   claudeJsonCompletion<NotificationResult>(system, user, { maxTokens: 500, model: config.anthropic.cookBModel });
 
 export function makeNotificationsRouter(deps: Partial<NotificationsDeps> = {}): Router {
-  const d: NotificationsDeps = { model: defaultModel, checkSpend: checkDailySpend, recordSpend, ...deps };
+  const d: NotificationsDeps = { model: defaultModel, checkSpend: checkDailySpend, recordSpend, writeTeaser: writeTeaserEngine, loadReady: loadReadyItem, log: (line) => console.log(line), ...deps };
   const notificationsRouter = Router();
 
   /**
@@ -107,6 +134,36 @@ export function makeNotificationsRouter(deps: Partial<NotificationsDeps> = {}): 
         hadData: observations.length > 0 || insights.length > 0 || !!episode,
       });
     } catch (err) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  /**
+   * POST /notifications/teaser { userId, kind: 'episode' | 'brief', id } (change 52, F157)
+   * 200 { title, body, source: 'model' | 'plain' }: the words for the "it's ready" push.
+   * Always answers words for a ready item: over the spend cap, or when nothing the model
+   * wrote passed the checks, they are the plain line (no model is called over the cap).
+   * 404 when the item is not this person's or not ready. Stores nothing; logs counts only.
+   */
+  notificationsRouter.post('/teaser', async (req, res) => {
+    const { userId, kind, id } = req.body ?? {};
+    if (typeof userId !== 'string' || !UUID.test(userId) || (kind !== 'episode' && kind !== 'brief') || typeof id !== 'string' || !UUID.test(id)) {
+      return res.status(400).json({ error: 'userId, kind (episode | brief) and id required' });
+    }
+    try {
+      const item = await d.loadReady(userId, kind, id);
+      if (!item) return res.status(404).json({ error: 'not found' });
+      const spend = await d.checkSpend(userId);
+      if (!spend.allowed) {
+        d.log(`[teaser] kind=${kind} source=plain writer_calls=0 guard_calls=0 usd=0.000000 reason=spend cap`);
+        return res.json({ ...plainTeaser(kind, item.minutes), source: 'plain' });
+      }
+      const r = await d.writeTeaser({ kind, script: item.script, minutes: item.minutes, asOf: new Date().toISOString().slice(0, 10) });
+      await d.recordSpend(userId, 'notification', r.cost);
+      d.log(teaserLogLine(kind, r));
+      return res.json({ title: r.title, body: r.body, source: r.source });
+    } catch (err) {
+      // The message can carry a database code, never content; the caller falls back to its own plain line.
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
