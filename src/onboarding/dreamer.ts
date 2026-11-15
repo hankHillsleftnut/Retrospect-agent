@@ -7,10 +7,10 @@
  * the last round is old enough, the person is under the round cap, and the
  * spend cap allows; one round per person at a time. The page sees the round's
  * lines on its next poll. The lines live in memory for an hour after the last
- * poll. The round cap does not (review M1): each round is marked first in the
- * spend ledger ($0, model 'dreaming_round', no content), and the count of marks
- * is read before every round, so a restart, a second instance or an hour's gap
- * never gives a person more than `DREAM_LIMITS.rounds` rounds. A mark that
+ * poll. The round cap does not (review M1): each round is claimed first in the
+ * spend ledger ($0, model 'dreaming_round', no content) by insert-then-count
+ * (`claimRoundIn`), so a restart, parallel instances or an hour's gap never give
+ * a person more than `DREAM_LIMITS.rounds` rounds. A mark that
  * can't be read or written stops the round (fail closed). Line ids are stable
  * per person and fact, so a line made again after a restart is the same line
  * to the app, never a second one.
@@ -23,6 +23,7 @@ import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
+import { chunks } from '../db/paged';
 
 /** The ledger mark each round leaves before it runs (review M1): $0, no content, counted for the per-person cap. */
 export const ROUND_MARK = 'dreaming_round';
@@ -60,38 +61,18 @@ export interface DreamerDeps {
   recordSpend: (userId: string, cost: RoundResult['cost']) => Promise<unknown>;
   /** Rounds this person has ever been given (ledger marks). Throws when it can't be read. */
   roundsUsed: (userId: string) => Promise<number>;
-  /** Marks one round, before it runs. Throws when it can't be written. */
-  markRound: (userId: string) => Promise<void>;
+  /**
+   * Claims one round, atomically against other instances (review f299): true only if this round is within the cap.
+   * Throws when the ledger can't be written or read.
+   */
+  claimRound: (userId: string) => Promise<boolean>;
   models?: RoundModels;
   now?: () => number;
   log?: (line: string) => void;
 }
 
 export const defaultDreamerDeps: DreamerDeps = {
-  loadRows: async (userId) => {
-    const { data, error } = await supabase
-      .from(Tables.RAW_CONTENT)
-      .select('id,content_type,content,metadata,created_at,source_item_id')
-      .eq('user_id', userId)
-      .in('content_type', ['calendar', 'gmail'])
-      .order('created_at', { ascending: false })
-      .limit(DREAM_LIMITS.rows);
-    if (error) throw new Error(`could not read the rows code=${error.code ?? 'unknown'}`);
-    const rows = (data ?? []) as Array<ReadRow & { source_item_id: string | null }>;
-    const itemIds = [...new Set(rows.map((r) => r.source_item_id).filter((x): x is string => Boolean(x)))];
-    if (itemIds.length === 0) return [];
-    const [items, connections] = await Promise.all([
-      supabase.from(Tables.SOURCE_ITEMS).select('id,connection_id,normalized_data').in('id', itemIds),
-      supabase.from(Tables.INTEGRATION_CONNECTIONS).select('id,status').eq('user_id', userId),
-    ]);
-    if (items.error) throw new Error(`could not read the items code=${items.error.code ?? 'unknown'}`);
-    if (connections.error) throw new Error(`could not read the connections code=${connections.error.code ?? 'unknown'}`);
-    return connectedRows(
-      rows,
-      (items.data ?? []) as Array<{ id: string; connection_id: string; normalized_data: Record<string, unknown> | null }>,
-      (connections.data ?? []) as Array<{ id: string; status: string }>,
-    );
-  },
+  loadRows: (userId) => loadConnectedRows(supabase, userId),
   readingNow: async (userId) => {
     const { count, error } = await supabase.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running']);
     if (error) return false;
@@ -105,11 +86,63 @@ export const defaultDreamerDeps: DreamerDeps = {
     if (error) throw new Error(`could not count the rounds code=${error.code ?? 'unknown'}`);
     return count ?? 0;
   },
-  markRound: async (userId) => {
-    const { error } = await supabase.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at: new Date().toISOString(), kind: 'onboarding_dreaming', usd: 0, model: ROUND_MARK });
-    if (error) throw new Error(`could not mark the round code=${error.code ?? 'unknown'}`);
-  },
+  claimRound: (userId) => claimRoundIn(supabase, userId),
 };
+
+type Db = typeof supabase;
+
+/**
+ * The rows the read has stored, from connected sources only, with attendee counts. The source items are looked up
+ * in chunks of 100 ids (db/paged.ts): a full read is 600 rows, and 300 or more ids in one request is refused (414)
+ * by the API in front of the database, which would leave a full inbox with no line at all (review f299).
+ */
+export async function loadConnectedRows(db: Db, userId: string): Promise<ReadRow[]> {
+  const { data, error } = await db
+    .from(Tables.RAW_CONTENT)
+    .select('id,content_type,content,metadata,created_at,source_item_id')
+    .eq('user_id', userId)
+    .in('content_type', ['calendar', 'gmail'])
+    .order('created_at', { ascending: false })
+    .limit(DREAM_LIMITS.rows);
+  if (error) throw new Error(`could not read the rows code=${error.code ?? 'unknown'}`);
+  const rows = (data ?? []) as Array<ReadRow & { source_item_id: string | null }>;
+  const itemIds = [...new Set(rows.map((r) => r.source_item_id).filter((x): x is string => Boolean(x)))];
+  if (itemIds.length === 0) return [];
+  type Item = { id: string; connection_id: string; normalized_data: Record<string, unknown> | null };
+  const [itemParts, connections] = await Promise.all([
+    Promise.all(chunks(itemIds).map(async (ids) => {
+      const r = await db.from(Tables.SOURCE_ITEMS).select('id,connection_id,normalized_data').in('id', ids);
+      if (r.error) throw new Error(`could not read the items code=${r.error.code ?? 'unknown'}`);
+      return (r.data ?? []) as Item[];
+    })),
+    db.from(Tables.INTEGRATION_CONNECTIONS).select('id,status').eq('user_id', userId),
+  ]);
+  if (connections.error) throw new Error(`could not read the connections code=${connections.error.code ?? 'unknown'}`);
+  return connectedRows(rows, itemParts.flat(), (connections.data ?? []) as Array<{ id: string; status: string }>);
+}
+
+/**
+ * Claims a round for the person (review M1, f299): insert this round's mark first, then count every mark. The claim
+ * holds only if the count, this mark included, is within the cap; otherwise the mark is taken back and no round runs.
+ * Under read committed this is a sound cap without a lock or a new SQL function: each claim counts after its own
+ * insert is committed, so every claim that holds is seen by every later count, and no more than `rounds` claims can
+ * ever hold, however many instances race. (Racers may both refuse; that only means fewer lines. A database function
+ * or an advisory lock would need a migration, which this bite does not add.)
+ */
+export async function claimRoundIn(db: Db, userId: string): Promise<boolean> {
+  const mark = await db.from(Tables.SPEND_LEDGER)
+    .insert({ user_id: userId, kind: 'onboarding_dreaming', usd: 0, model: ROUND_MARK })
+    .select('id')
+    .single();
+  if (mark.error || !mark.data) throw new Error(`could not mark the round code=${mark.error?.code ?? 'unknown'}`);
+  const { count, error } = await db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true })
+    .eq('user_id', userId).eq('kind', 'onboarding_dreaming').eq('model', ROUND_MARK);
+  if (error || count === null) throw new Error(`could not count the rounds code=${error?.code ?? 'unknown'}`);
+  if (count <= DREAM_LIMITS.rounds) return true;
+  // over the cap: take this mark back (best effort; a mark left behind only makes the cap stricter)
+  await db.from(Tables.SPEND_LEDGER).delete().eq('id', (mark.data as { id: string }).id);
+  return false;
+}
 
 /**
  * Pure: the rows whose source item belongs to a connection that is still connected (review L3), each calendar row
@@ -215,14 +248,11 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
       state.lastRoundAt = t;
       state.rowsCounted = rows.length;
       settled = (async () => {
-        // read the ledger again and mark first: another instance may have run a round meanwhile
-        const used = await deps.roundsUsed(userId);
-        if (used >= DREAM_LIMITS.rounds) {
+        // claim the round in the ledger first: another instance may be running one too
+        if (!(await deps.claimRound(userId))) {
           state.rounds = DREAM_LIMITS.rounds;
           return;
         }
-        state.rounds = used + 1;
-        await deps.markRound(userId);
         await round(userId, state, rows);
       })()
         .catch(() => log('[dreaming] round failed'))

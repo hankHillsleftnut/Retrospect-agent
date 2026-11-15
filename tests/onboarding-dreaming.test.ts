@@ -8,7 +8,7 @@ import {
   parseWhen, peopleWords, personOffset, readEvent, readMail,
   type Candidate, type ReadEvent, type ReadMail, type ReadRow, type RoundModels,
 } from '../src/onboarding/dreaming';
-import { ROUND_MARK, connectedRows, makeDreamer, roundDue, type DreamerDeps } from '../src/onboarding/dreamer';
+import { ROUND_MARK, claimRoundIn, connectedRows, loadConnectedRows, makeDreamer, roundDue, type DreamerDeps } from '../src/onboarding/dreamer';
 import * as dreamingModule from '../src/onboarding/dreaming';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
@@ -290,9 +290,78 @@ function ledger() {
   let marks = 0;
   return {
     get marks() { return marks; },
-    deps: { roundsUsed: async () => marks, markRound: async () => { marks += 1; } } satisfies Pick<DreamerDeps, 'roundsUsed' | 'markRound'>,
+    deps: {
+      roundsUsed: async () => marks,
+      claimRound: async () => { marks += 1; if (marks <= DREAM_LIMITS.rounds) return true; marks -= 1; return false; },
+    } satisfies Pick<DreamerDeps, 'roundsUsed' | 'claimRound'>,
   };
 }
+
+/**
+ * A tiny stand-in for the database client, enough for the dreamer's queries: tables of rows, eq / in / order /
+ * limit filters, insert with select().single(), delete, and an exact head count. `in()` with 300 or more ids fails as
+ * the API in front of the database does (a 414), and every awaited query yields first, so racers interleave.
+ */
+function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, seen: { inSizes: number[] } = { inSizes: [] }) {
+  let ids = 0;
+  const from = (table: string) => {
+    const rows = (tables[table] ??= []);
+    let filters: Array<(r: Record<string, unknown>) => boolean> = [];
+    let op: 'select' | 'insert' | 'delete' = 'select';
+    let inserted: Record<string, unknown> | null = null;
+    let head = false; let single = false; let limit = Infinity; let tooLong = false;
+    const q: Record<string, unknown> = {
+      select: (_c?: string, o?: { head?: boolean }) => { head = Boolean(o?.head); return q; },
+      eq: (k: string, v: unknown) => { filters.push((r) => r[k] === v); return q; },
+      in: (k: string, vs: unknown[]) => { seen.inSizes.push(vs.length); if (vs.length >= 300) tooLong = true; const set = new Set(vs); filters.push((r) => set.has(r[k])); return q; },
+      order: () => q,
+      limit: (n: number) => { limit = n; return q; },
+      single: () => { single = true; return q; },
+      insert: (row: Record<string, unknown>) => { op = 'insert'; inserted = { id: `l${++ids}`, at: new Date().toISOString(), ...row }; return q; },
+      delete: () => { op = 'delete'; return q; },
+      then: (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) => Promise.resolve().then(() => {
+        if (tooLong) return { data: null, error: { code: '414' } };
+        if (op === 'insert') { rows.push(inserted!); return { data: single ? { id: inserted!.id } : [inserted], error: null }; }
+        const hit = rows.filter((r) => filters.every((f) => f(r)));
+        if (op === 'delete') { filters = []; for (const r of hit) rows.splice(rows.indexOf(r), 1); return { data: null, error: null }; }
+        if (head) return { data: null, count: hit.length, error: null };
+        return { data: hit.slice(0, limit), error: null };
+      }).then(ok, bad),
+    };
+    return q;
+  };
+  return { from } as unknown as Parameters<typeof loadConnectedRows>[0];
+}
+
+test('review f299: a full read (600 rows) is looked up in chunks of at most 100 ids, so a full inbox still gets its lines', async () => {
+  const raw: Array<Record<string, unknown>> = [];
+  const items: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < 600; i++) {
+    const row = i % 2 ? mail(['CATEGORY_UPDATES']) : cal('2026-11-19', '09:00', 'x', { attendees: 1 });
+    raw.push({ ...row, user_id: 'u1', source_item_id: `i${i}` });
+    items.push({ id: `i${i}`, connection_id: 'c1', normalized_data: { attendee_count: 1 } });
+  }
+  const seen = { inSizes: [] as number[] };
+  const db = fakeDb({ raw_content: raw, source_items: items, integration_connections: [{ id: 'c1', user_id: 'u1', status: 'connected' }] }, seen);
+  const rows = await loadConnectedRows(db, 'u1');
+  assert.equal(rows.length, 600);
+  assert.ok(seen.inSizes.every((n) => n <= 100), JSON.stringify(seen.inSizes));
+  assert.ok(seen.inSizes.filter((n) => n === 100).length >= 6);
+});
+
+test('review f299: claims racing from many instances never pass the round cap', async () => {
+  const db = fakeDb({ spend_ledger: [] });
+  const results = await Promise.all(Array.from({ length: 12 }, () => claimRoundIn(db, 'u7')));
+  const raced = results.filter(Boolean).length;
+  assert.ok(raced <= DREAM_LIMITS.rounds, `${raced} claims held`);
+  // refused racers take their marks back, so claims one at a time fill the cap exactly, and no further
+  let held = raced;
+  for (let i = 0; i < 12; i++) if (await claimRoundIn(db, 'u7')) held++;
+  assert.equal(held, DREAM_LIMITS.rounds);
+  assert.equal(await claimRoundIn(db, 'u7'), false);
+  const left = await (db.from('spend_ledger') as unknown as { select: (c: string, o: { head: boolean }) => PromiseLike<{ count: number }> }).select('id', { head: true });
+  assert.equal(left.count, DREAM_LIMITS.rounds);
+});
 
 test('the poll answers from memory and shows a round\'s lines on the next poll; earlier lines keep their place', async () => {
   let t = NOW.getTime();
@@ -354,9 +423,9 @@ test('review M1: rounds that can\'t be counted or marked don\'t run (fail closed
     loadRows: async () => busyWeek(), readingNow: async () => true, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
     models: { ...alwaysSafe, privacy: async () => { calls++; return { data: { private: false }, usage }; } }, log: () => {},
   };
-  const unreadable = makeDreamer({ ...base, roundsUsed: async () => { throw new Error('db'); }, markRound: async () => {} });
+  const unreadable = makeDreamer({ ...base, roundsUsed: async () => { throw new Error('db'); }, claimRound: async () => true });
   await (await unreadable.poll('u3')).settled;
-  const unmarkable = makeDreamer({ ...base, roundsUsed: async () => 0, markRound: async () => { throw new Error('db'); } });
+  const unmarkable = makeDreamer({ ...base, roundsUsed: async () => 0, claimRound: async () => { throw new Error('db'); } });
   await (await unmarkable.poll('u4')).settled;
   assert.equal(calls, 0);
   assert.equal(ROUND_MARK, 'dreaming_round');
