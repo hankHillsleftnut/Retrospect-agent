@@ -80,8 +80,9 @@ export async function runResearch(userId: string, deps: ResearchDeps = {}): Prom
       const res = await model(RESEARCH_SYSTEM, buildResearchPrompt(state, pool));
       cost = priced(modelName, res.usage);
       action = vetResearch(state, pool, res.data);
-    } catch (err) {
-      action = { kind: 'failed', detail: (err as Error).message.slice(0, 300) };
+    } catch {
+      // This detail is stored and may be logged; provider errors can carry the person's words.
+      action = { kind: 'failed', detail: 'the model did not answer' };
     }
     costUsd += cost;
 
@@ -100,7 +101,7 @@ export async function runResearch(userId: string, deps: ResearchDeps = {}): Prom
       detail: detail ?? null,
       cost_usd: cost,
     });
-    if (error) console.warn(`[research] could not log Q${state.question.id} for ${userId}: ${error.message}`);
+    if (error) console.warn('[research] could not record research log');
   }
 
   return { researched, costUsd };

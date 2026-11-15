@@ -27,8 +27,17 @@ export async function stampTrustClasses(
       const chunk = ids.slice(i, i + STAMP_CHUNK);
       const { error } = await db.from(Tables.RAW_CONTENT).update({ trust_class: trustClass }).in('id', chunk);
       if (error) {
-        console.warn(`[trust] could not record trust classes (${error.message}); continuing`);
-        return counts;
+        console.warn(`[trust] could not record trust class ${trustClass} (${error.message}); continuing`);
+        // A database that doesn't know own_material yet (deployed before migration 162) refuses it.
+        // The row must not be left with no class at all, which readers take for the person's own
+        // words: it is filed someone else's, the safe side, and the re-tag moves it once 162 is in
+        // (review R5). One refused class never stops the others.
+        if (trustClass === 'own_material') {
+          const safe = await db.from(Tables.RAW_CONTENT).update({ trust_class: 'third_party' }).in('id', chunk);
+          if (!safe.error) counts.third_party = (counts.third_party ?? 0) + chunk.length;
+          continue;
+        }
+        break;
       }
       counts[trustClass] = (counts[trustClass] ?? 0) + chunk.length;
     }

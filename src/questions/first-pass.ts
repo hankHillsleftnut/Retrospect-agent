@@ -22,6 +22,7 @@
  */
 
 import { verifyExcerpt } from '../brain/verify-span';
+import { toSecondPerson } from '../text/second-person';
 
 // ── What the model is shown ─────────────────────────────────────────────────
 
@@ -83,7 +84,7 @@ Rules:
 3. If an item points against your guess, cite it with "stance": "contradicts". Do not hide disagreement.
 4. Questions marked OWN WORDS ONLY can only be answered from items marked THEIR WORDS. A health or calendar record cannot tell you how someone feels or what they want.
 5. A zero or missing reading in a health or screen-time record means "not recorded", never "none".
-6. Write the answer in one or two plain sentences, specific to this person, in the third person. No hedging words; uncertainty is tracked separately. Never diagnose, never use clinical language. Refer to the person as "they" unless their own words state their pronouns. Never mention item handles (E1, E2, ...) in the answer text; they belong only in "evidence".
+6. Write the answer in one or two plain sentences, specific to this person, said to them in the second person ("You work as a product designer."): they are the one who will read it. Never call the person "they", "he", "she", "the user" or by name; "they" is only for other people in their life. No hedging words; uncertainty is tracked separately. Never diagnose, never use clinical language. Never mention item handles (E1, E2, ...) in the answer text; they belong only in "evidence".
 7. Never present an inference as something they told you.
 
 Return STRICT JSON only:
@@ -154,7 +155,8 @@ export function vetFirstPass(questions: Question[], pool: PoolItem[], reply: { a
     return {
       questionId: q.id,
       status: 'guessed',
-      guess: { questionId: q.id, answer: text.slice(0, MAX_ANSWER_CHARS), evidence: kept },
+      // Preserve the model's pronouns; changing them can change a cited fact.
+      guess: { questionId: q.id, answer: toSecondPerson(text).slice(0, MAX_ANSWER_CHARS), evidence: kept },
       dropped,
     };
   });

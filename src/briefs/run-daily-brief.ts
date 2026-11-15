@@ -63,8 +63,9 @@ export async function saveBrief(db: typeof supabase, userId: string, briefDate: 
   // An unknown "before" must not read as "new": that would throw away audio the words still deserve.
   if (lookup) throw new Error(`Could not read today's brief: ${lookup.message}`);
   const changed = briefWordsChanged(before as SavedBriefRow | null, row);
+  // New words get a new audio stamp: the revision a running audio check binds its write to (#170).
   const { data, error } = await db.from(Tables.DAILY_BRIEFS)
-    .upsert({ user_id: userId, brief_date: briefDate, ...row, ...(changed ? AUDIO_RESET : {}) }, { onConflict: 'user_id,brief_date' })
+    .upsert({ user_id: userId, brief_date: briefDate, ...row, ...(changed ? { ...AUDIO_RESET, audio_updated_at: new Date().toISOString() } : {}) }, { onConflict: 'user_id,brief_date' })
     .select('id').single();
   if (error) throw new Error(`Could not save the brief: ${error.message}`);
   return (data as { id: string }).id;

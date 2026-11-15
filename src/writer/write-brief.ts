@@ -13,6 +13,7 @@ import { config } from '../config';
 import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { guardSentences, type GuardModel } from './claim-guard';
 import { styleIssue } from './style';
+import { spokenIssue } from './spoken-check';
 import { factLines } from './write-episode';
 import type { DailyPlan } from '../planner/daily';
 
@@ -40,9 +41,12 @@ Voice: second person, warm, quick, a little wry; it should be something they loo
 Sections:
 - INBOX: things they sent you to come back to. For each, say what it is in a sentence and why it might matter to them TODAY, using only their stated goals or what's known about them (given in FACTS). If nothing connects, say it's here for them without inventing a reason.
 - SAVED: something they saved earlier that bears on what's live now; remind them in a sentence or two why it's back, in their own reason's terms.
-- TODAY: their calendar for the day, briefly.
+- TODAY: what's on for them today, briefly, said as their day ("you've got the pitch at ten"), not as what their calendar says.
 - ITEM: something that changed; say it plainly with its numbers.
 Rules: say nothing about the person that isn't in that section's FACTS. Connecting lines that claim nothing about them get section "craft". If there are no sections, write one or two sentences saying it's a quiet day.
+When a fact says how sure to sound ("a guess", "fairly sure", "it has come up a few times"), say it in plain words like those, never as a percentage, a score or a count of sources, and say nothing about how you work (sections, facts, evidence, checks).
+Speak about their life, not about data: never say something was recorded, logged or detected, or is "in the record" or "in your data", never make a source the speaker ("your calendar says", "your inbox shows"), and call something a pattern only when a fact says it keeps happening.
+Every entry is one whole sentence that makes sense by itself and ends with its full stop or question mark; never split a sentence across two entries.
 Reply with JSON only: {"title":"<few words>","sentences":[{"section":"<section id or craft>","text":"..."}]}`;
 
 export interface WrittenBrief { title: string; text: string; kept: number; cut: Array<{ sentence: string; reason: string }>; usage: { writer: ClaudeUsage; guard: ClaudeUsage } }
@@ -61,13 +65,15 @@ export async function writeBrief(sections: BriefSection[], options: { asOf: stri
     ? await guardSentences(lines.map((l) => ({ text: l.text, evidence: l.facts })), options.guard, options.asOf)
     : { results: [], usage: { inputTokens: 0, outputTokens: 0 } };
   // Goal 9: stock comfort and performed empathy are cut like unsupported claims.
-  const ok = (i: number) => results[i]!.verdict === 'supported' && !styleIssue(lines[i]!.text);
+  // Change 14: so is a line that reads out the brain's own numbers, or stops mid-sentence.
+  const said = (i: number) => styleIssue(lines[i]!.text) ?? spokenIssue(lines[i]!.text);
+  const ok = (i: number) => results[i]!.verdict === 'supported' && !said(i);
   const kept = lines.filter((_, i) => ok(i)).map((l) => l.text);
   return {
     title: typeof data.title === 'string' ? data.title : 'Today',
     text: kept.join(' '),
     kept: kept.length,
-    cut: lines.flatMap((l, i) => (ok(i) ? [] : [{ sentence: l.text, reason: styleIssue(l.text) ?? results[i]!.reason }])),
+    cut: lines.flatMap((l, i) => (ok(i) ? [] : [{ sentence: l.text, reason: said(i) ?? results[i]!.reason }])),
     usage: { writer: writerUsage, guard: guardUsage },
   };
 }

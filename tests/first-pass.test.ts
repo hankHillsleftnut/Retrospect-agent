@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 import { vetFirstPass, buildFirstPassPrompt, type PoolItem, type Question } from '../src/questions/first-pass';
 import { runFirstPass } from '../src/questions/run-first-pass';
+import { parseJsonReply } from '../src/services/anthropic';
 
 const JOURNAL = 'Honestly I want to build something of my own. I keep thinking about leaving Sentra.';
 
@@ -159,11 +161,50 @@ test('a person with nothing on record gets no guesses and costs nothing', async 
   assert.equal(report.byStatus.not_returned, 1);
 });
 
+test('first-pass warnings never contain malformed replies or model error text', async (t) => {
+  const sentinel = 'PRIVATE_FIRST_PASS_SENTINEL_M4';
+  const reply = `${'x'.repeat(250)}${sentinel}`;
+  const usage = { inputTokens: 7, outputTokens: 3 };
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failures = [
+    () => parseJsonReply(reply, usage),
+    () => { throw new Error(`Model failed: ${sentinel}`); },
+  ];
+  for (const fail of failures) {
+    const { db, rpc } = fakeDb({
+      canonical_questions: [
+        { id: 6, domain_id: 'want', text: 'q', requires_own_words: true, hypothesis_only: false },
+        { id: 27, domain_id: 'how', text: 'q', requires_own_words: true, hypothesis_only: false },
+      ],
+      question_domains: [{ id: 'want', label: 'What they want' }, { id: 'how', label: 'How they are' }],
+      raw_content: [{ id: 'raw-1', content_type: 'journal_entry', content: JOURNAL, created_at: '2026-06-09' }],
+    });
+    let calls = 0;
+    const report = await runFirstPass('u1', {
+      db,
+      model: async () => {
+        calls += 1;
+        if (calls === 1) fail();
+        return { data: { answers: [{ question: 27, no_basis: true }] }, usage };
+      },
+    });
+    assert.equal(calls, 2, 'the next domain still runs');
+    assert.equal(report.byStatus.not_returned, 1);
+    assert.equal(report.byStatus.no_basis, 1);
+    assert.equal(rpc.length, 0);
+  }
+  assert.equal(warn.mock.callCount(), failures.length);
+  const logged = inspect(warn.mock.calls.map((call) => call.arguments), { depth: null });
+  assert.doesNotMatch(logged, /PRIVATE_FIRST_PASS_SENTINEL_M4/);
+  assert.ok(!logged.includes(reply));
+});
+
 test('the model is told not to assume pronouns or leak item handles into answers', async () => {
   const { FIRST_PASS_SYSTEM } = await import('../src/questions/first-pass.js');
   const { RESEARCH_SYSTEM } = await import('../src/questions/research.js');
   for (const prompt of [FIRST_PASS_SYSTEM, RESEARCH_SYSTEM]) {
-    assert.match(prompt, /as "they" unless their own words state their pronouns/);
+    // Change 20: written to the person as "you", which assumes no pronoun at all.
+    assert.match(prompt, /Never call the person "they", "he", "she", "the user" or by name/);
     assert.match(prompt, /Never mention item handles/);
   }
 });

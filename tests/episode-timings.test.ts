@@ -209,3 +209,16 @@ test('legacy writer: a refused timestamp call falls back to plain TTS, stores no
   assert.equal(rows[0]!.status, 'ready');
   assert.equal('timings' in rows[0]!.metadata, false);
 });
+
+test("legacy writer: the trace's final script is the repaired one that was spoken and saved (#170)", async () => {
+  const userId = await insertUser(db);
+  const raw = "You skip the run after a late Friday. I'm 58% sure of that from 8 independent sources.";
+  const d = legacyDeps(async () => ({ audio: SHORT, words: [] }));
+  // The real writer records its raw output on the trace; the pipeline must replace it with what is spoken.
+  d.script = async (input) => { input.trace.setFinalScript(raw); return raw; };
+  const r = await runPodcast({ userId, outlineV1: outline, outlineV2: outline }, d);
+  assert.equal(r.outcome, 'made');
+  assert.equal(r.script, 'You skip the run after a late Friday.');
+  const { rows } = await db.query<{ final_script: string | null }>(`SELECT final_script FROM pipeline_run_traces WHERE id = $1`, [r.traceId]);
+  assert.equal(rows[0]!.final_script, r.script);
+});

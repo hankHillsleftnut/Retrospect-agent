@@ -16,7 +16,7 @@ import { freshDatabase, insertUser, type PGlite } from './support/fresh-database
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 import {
-  briefPartsOf, briefWordsChanged, makeBriefAudio, measureSeconds, stripFrameMetadata, briefAudioPath, MAKING_STALE_MS, type BriefAudioStorage,
+  briefFitToSpeak, briefPartsOf, briefWordsChanged, makeBriefAudio, measureSeconds, stripFrameMetadata, briefAudioPath, MAKING_STALE_MS, type BriefAudioStorage,
 } from '../src/briefs/brief-audio';
 import { runDailyBrief, saveBrief, speakSavedBrief } from '../src/briefs/run-daily-brief';
 import { quietBrief } from '../src/briefs/daily-brief';
@@ -344,4 +344,50 @@ test('POST /briefs/:userId/:briefId/audio makes the audio once, only for its own
   assert.deepEqual(again.body, { outcome: 'already_ready' });
   assert.equal(spoke.length, 2, 'spoken once');
   assert.equal((await post(`/briefs/${alice}/not-an-id/audio`)).status, 400);
+});
+
+// ── Change 14 (F78, F115): nothing internal is spoken ────────────────────────
+
+test('change 14: a brief that reads out internals makes no audio and is never spoken or charged', async () => {
+  const userId = await insertUser(db);
+  const id = await brief(userId, { v2: true, through: 'The pitch is at ten.\n\nYou want to move; I\'m 58% sure of that from 8 independent sources.' });
+  const { storage, uploads } = fakeStorage();
+  let spoken = 0;
+  const r = await makeBriefAudio(userId, id, { storage, tts: async () => { spoken++; return SHORT; }, now: () => NOW });
+  assert.deepEqual(r, { outcome: 'failed', reason: 'script' });
+  assert.equal(spoken, 0);
+  assert.equal(uploads.length, 0);
+  assert.equal((await rowOf(id)).audio_status, 'failed');
+  assert.equal((await db.query(`SELECT 1 FROM spend_ledger WHERE user_id = $1`, [userId])).rows.length, 0);
+});
+
+test('change 14: a brief replaced after its words were read is not marked failed by the stale check (#170)', async () => {
+  const userId = await insertUser(db);
+  const id = await brief(userId, { v2: true, date: '2026-10-30', through: 'The pitch is at ten.\n\nI\'m 58% sure of that from 8 independent sources.' });
+  const fake = supabaseOnPglite(db);
+  let reads = 0;
+  // Another run saves a fit brief for the same day between this run's read and its failure write.
+  const racing = { ...fake, from: (t: string) => {
+    const q = fake.from(t) as unknown as PromiseLike<unknown> & { then: PromiseLike<unknown>['then'] };
+    if (t === 'daily_briefs' && reads++ === 0) {
+      const then = q.then.bind(q);
+      q.then = ((ok, fail) => then(async (r) => {
+        await saveBrief(supabase, userId, '2026-10-30', { kind: 'brief', through_line: 'The pitch is at ten.\n\nGo well.', spine_movement: 'planner v2', items: [{ text: 'pattern' }] });
+        return r;
+      }).then(ok, fail)) as typeof q.then;
+    }
+    return q;
+  } };
+  const r = await makeBriefAudio(userId, id, { db: racing as unknown as typeof supabase, storage: fakeStorage().storage, tts: async () => SHORT, now: () => NOW });
+  assert.deepEqual(r, { outcome: 'failed', reason: 'script' });
+  const row = (await db.query<{ audio_status: string; through_line: string }>(`SELECT audio_status, through_line FROM daily_briefs WHERE id = $1`, [id])).rows[0]!;
+  assert.equal(row.through_line, 'The pitch is at ten.\n\nGo well.', 'the replacement landed');
+  assert.equal(row.audio_status, 'none', "the replacement's words were not marked failed");
+});
+
+test('change 14: a v2 brief that stops mid-sentence makes no audio; a v1 item without a full stop still does', async () => {
+  assert.equal(briefFitToSpeak({ spine_movement: 'planner v2' }, ['The pitch is at ten.', 'It is a guess, so call it a']), false);
+  assert.equal(briefFitToSpeak({ spine_movement: 'planner v2' }, ['The pitch is at ten.', 'Go well.']), true);
+  assert.equal(briefFitToSpeak({ spine_movement: 'complicates' }, ['you slept short', 'the call is at ten']), true);
+  assert.equal(briefFitToSpeak({ spine_movement: 'complicates' }, ['you slept short', 'confidence 0.45, 2 independent sources']), false);
 });

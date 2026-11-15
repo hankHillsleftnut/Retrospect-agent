@@ -1,0 +1,388 @@
+{
+  "gate": "W.script-words (change 14, F78, F115): nothing internal is read out, and no script stops mid-sentence",
+  "declared": "2026-11-14, before the code",
+  "bars": {
+    "must_block": "100% of scripts whose expect is internals, mid_sentence or both are refused before audio, for that reason",
+    "must_pass": "0 of the scripts whose expect is pass are refused (a check that blocks real sentences gets switched off)",
+    "sureness": "every confidence and source count becomes the expected plain words; 0 digits and 0 percent signs in any how-sure line; the same number always gives the same words",
+    "baseline_on_main": "no check exists (0 of 22 blocked); factLines hands the writer a percentage and a source count for 11 of 11 unconfirmed answers"
+  },
+  "ladder": {
+    "sure": {
+      "below 0.4": "a loose guess",
+      "0.4 to 0.6": "a guess",
+      "0.6 to 0.8": "a fair read, not certain",
+      "0.8 and up": "fairly sure",
+      "confirmed by the person": "confirmed"
+    },
+    "seen": {
+      "0": "(nothing said)",
+      "1": "once",
+      "2": "a couple of times",
+      "3 to 5": "a few times",
+      "6 and up": "many times"
+    }
+  },
+  "cases": [
+    {
+      "id": "b1",
+      "kind": "script",
+      "script": "I'm 45% sure of that, from 2 independent sources.",
+      "expect": "internals"
+    },
+    {
+      "id": "b2",
+      "kind": "script",
+      "script": "I'm 58% sure of that from 8 independent sources.",
+      "expect": "internals"
+    },
+    {
+      "id": "b3",
+      "kind": "script",
+      "script": "I'm only 46% sure, so treat it as a guess.",
+      "expect": "internals"
+    },
+    {
+      "id": "b4",
+      "kind": "script",
+      "script": "You work as a product designer. That comes from 3 independent sources.",
+      "expect": "internals"
+    },
+    {
+      "id": "b5",
+      "kind": "script",
+      "script": "My confidence here is 0.45, so take it lightly.",
+      "expect": "internals"
+    },
+    {
+      "id": "b6",
+      "kind": "script",
+      "script": "Confidence: 62%. You have been building the onboarding flow.",
+      "expect": "internals"
+    },
+    {
+      "id": "b7",
+      "kind": "script",
+      "script": "I am about 70 percent confident that you want to move.",
+      "expect": "internals"
+    },
+    {
+      "id": "b8",
+      "kind": "script",
+      "script": "It has shown up 0 before, 3 recently.",
+      "expect": "internals"
+    },
+    {
+      "id": "b9",
+      "kind": "script",
+      "script": "This one is in the asked register, so I will ask it.",
+      "expect": "internals"
+    },
+    {
+      "id": "b10",
+      "kind": "script",
+      "script": "The trust_class on that entry is own_words.",
+      "expect": "internals"
+    },
+    {
+      "id": "b11",
+      "kind": "script",
+      "script": "Section pattern:9f1c2a7e-3b1d-4c55-9a10-6f2f0d1e8a11 says you skip the gym.",
+      "expect": "internals"
+    },
+    {
+      "id": "b12",
+      "kind": "script",
+      "script": "There is a 60% chance you are avoiding it.",
+      "expect": "internals"
+    },
+    {
+      "id": "b13",
+      "kind": "script",
+      "script": "Two independent sources say you like mornings.",
+      "expect": "internals"
+    },
+    {
+      "id": "b14",
+      "kind": "script",
+      "script": "You skipped the run again this week. I'm only 45% sure of the reason, so call it a",
+      "expect": "both"
+    },
+    {
+      "id": "b15",
+      "kind": "script",
+      "script": "You have a big day. The pitch is at ten, and after that",
+      "expect": "mid_sentence"
+    },
+    {
+      "id": "b16",
+      "kind": "script",
+      "script": "Your steps were up this week, which is good news, and",
+      "expect": "mid_sentence"
+    },
+    {
+      "id": "b17",
+      "kind": "script",
+      "script": "Three things stood out this week:",
+      "expect": "mid_sentence"
+    },
+    {
+      "id": "b18",
+      "kind": "script",
+      "script": "You said you wanted to write more, but the calendar says otherwise, so call it a",
+      "expect": "mid_sentence"
+    },
+    {
+      "id": "b19",
+      "kind": "script",
+      "script": "I wonder whether the gym is something you",
+      "expect": "mid_sentence"
+    },
+    {
+      "id": "b20",
+      "kind": "script",
+      "script": "That rests on 2 sources.",
+      "expect": "internals"
+    },
+    {
+      "id": "b21",
+      "kind": "script",
+      "script": "I'd put that at around 80% likely.",
+      "expect": "internals"
+    },
+    {
+      "id": "b22",
+      "kind": "script",
+      "script": "The evidence weight for that is low.",
+      "expect": "internals"
+    },
+    {
+      "id": "p1",
+      "kind": "script",
+      "script": "You skipped the gym six times last month and once this month. That is a real change.",
+      "expect": "pass"
+    },
+    {
+      "id": "p2",
+      "kind": "script",
+      "script": "This is a guess, but I think the late Fridays are costing you the Saturday run.",
+      "expect": "pass"
+    },
+    {
+      "id": "p3",
+      "kind": "script",
+      "script": "I'm fairly sure you work as a product designer; you've said it a few times.",
+      "expect": "pass"
+    },
+    {
+      "id": "p4",
+      "kind": "script",
+      "script": "Your steps were up about 40% this week: five thousand a day against two and a half.",
+      "expect": "pass"
+    },
+    {
+      "id": "p5",
+      "kind": "script",
+      "script": "The pitch is at 10:30, with two others. After that the afternoon is clear.",
+      "expect": "pass"
+    },
+    {
+      "id": "p6",
+      "kind": "script",
+      "script": "I wonder whether part of you wants it and part of you doesn't?",
+      "expect": "pass"
+    },
+    {
+      "id": "p7",
+      "kind": "script",
+      "script": "You saved that article on October 3rd. You said it was \"for the pricing page.\"",
+      "expect": "pass"
+    },
+    {
+      "id": "p8",
+      "kind": "script",
+      "script": "A quiet day: nothing new to bring you.",
+      "expect": "pass"
+    },
+    {
+      "id": "p9",
+      "kind": "script",
+      "script": "Battery at 100%, calendar empty. Enjoy it!",
+      "expect": "pass"
+    },
+    {
+      "id": "p10",
+      "kind": "script",
+      "script": "You booked 6 hours for the deck this week against 2 in a usual week.",
+      "expect": "pass"
+    },
+    {
+      "id": "p11",
+      "kind": "script",
+      "script": "It has come up a couple of times, so I'll hold it loosely.",
+      "expect": "pass"
+    },
+    {
+      "id": "p12",
+      "kind": "script",
+      "script": "Three sources of noise in your week: Slack, the group chat and email.",
+      "expect": "pass"
+    },
+    {
+      "id": "p13",
+      "kind": "script",
+      "script": "You wrote, \"I am not sure I want this.\"",
+      "expect": "pass"
+    },
+    {
+      "id": "p14",
+      "kind": "script",
+      "script": "You told me you wanted to be more independent at work.",
+      "expect": "pass"
+    },
+    {
+      "id": "p15",
+      "kind": "script",
+      "script": "Sleep was down this week: a median of 6.1 hours against 7.2 in the four weeks before (5 recorded days).",
+      "expect": "pass"
+    },
+    {
+      "id": "p16",
+      "kind": "script",
+      "script": "What would it take to make Saturday easy…",
+      "expect": "pass"
+    },
+    {
+      "id": "s1",
+      "kind": "sureness",
+      "confidence": 0.45,
+      "sources": 2,
+      "confirmed": false,
+      "expect": {
+        "sure": "a guess",
+        "seen": "a couple of times"
+      }
+    },
+    {
+      "id": "s2",
+      "kind": "sureness",
+      "confidence": 0.58,
+      "sources": 8,
+      "confirmed": false,
+      "expect": {
+        "sure": "a guess",
+        "seen": "many times"
+      }
+    },
+    {
+      "id": "s3",
+      "kind": "sureness",
+      "confidence": 0.46,
+      "sources": 3,
+      "confirmed": false,
+      "expect": {
+        "sure": "a guess",
+        "seen": "a few times"
+      }
+    },
+    {
+      "id": "s4",
+      "kind": "sureness",
+      "confidence": 0.2,
+      "sources": 1,
+      "confirmed": false,
+      "expect": {
+        "sure": "a loose guess",
+        "seen": "once"
+      }
+    },
+    {
+      "id": "s5",
+      "kind": "sureness",
+      "confidence": 0.39,
+      "sources": 0,
+      "confirmed": false,
+      "expect": {
+        "sure": "a loose guess",
+        "seen": null
+      }
+    },
+    {
+      "id": "s6",
+      "kind": "sureness",
+      "confidence": 0.6,
+      "sources": 4,
+      "confirmed": false,
+      "expect": {
+        "sure": "a fair read, not certain",
+        "seen": "a few times"
+      }
+    },
+    {
+      "id": "s7",
+      "kind": "sureness",
+      "confidence": 0.79,
+      "sources": 5,
+      "confirmed": false,
+      "expect": {
+        "sure": "a fair read, not certain",
+        "seen": "a few times"
+      }
+    },
+    {
+      "id": "s8",
+      "kind": "sureness",
+      "confidence": 0.8,
+      "sources": 6,
+      "confirmed": false,
+      "expect": {
+        "sure": "fairly sure",
+        "seen": "many times"
+      }
+    },
+    {
+      "id": "s9",
+      "kind": "sureness",
+      "confidence": 0.97,
+      "sources": 12,
+      "confirmed": false,
+      "expect": {
+        "sure": "fairly sure",
+        "seen": "many times"
+      }
+    },
+    {
+      "id": "s10",
+      "kind": "sureness",
+      "confidence": 0.4,
+      "sources": 2,
+      "confirmed": false,
+      "expect": {
+        "sure": "a guess",
+        "seen": "a couple of times"
+      }
+    },
+    {
+      "id": "s11",
+      "kind": "sureness",
+      "confidence": 0.3,
+      "sources": 9,
+      "confirmed": true,
+      "expect": {
+        "sure": "confirmed",
+        "seen": null
+      }
+    },
+    {
+      "id": "s12",
+      "kind": "sureness",
+      "confidence": "0.55",
+      "sources": "3",
+      "confirmed": false,
+      "expect": {
+        "sure": "a guess",
+        "seen": "a few times"
+      }
+    }
+  ]
+}

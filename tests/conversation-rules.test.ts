@@ -36,9 +36,22 @@ test('context rules: unasked, nothing silent, flagged, extreme or saved; never a
   assert.equal(mayReveal({ kind: 'answer', id: 'a', silentDomain: true }, true), true);
   assert.equal(mayReveal({ kind: 'pattern', id: 'p', severity: 'extreme' }, false), false);
   assert.equal(mayReveal({ kind: 'saved', id: 's' }, false), false);
+  // Change 19 (review m2): a file they keep is revealed only when they ask, never volunteered.
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'own_material' }, false), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'own_material' }, true), true);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'third_party' }, true), false);
   assert.equal(mayReveal({ kind: 'saved', id: 's' }, true), true);
   assert.equal(mayReveal({ kind: 'pattern', id: 'p', flagged: true }, true), false, 'flagged stays out even when asked');
   assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'automated' }, true), false);
   assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'third_party' }, true), false);
   assert.equal(mayReveal({ kind: 'pattern', id: 'p' }, false), true);
+});
+
+test('#170: an item whose trust is unknown fails closed, asked or not', () => {
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: null }, false), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: null }, true), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i' }, true), false, 'no trust at all is unknown too');
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'something_new' }, true), false, 'a class no rule knows');
+  assert.equal(mayReveal({ kind: 'fact', id: 'f', trust: 'something_new' }, true), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'own_words' }, false), true);
 });

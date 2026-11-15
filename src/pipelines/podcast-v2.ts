@@ -21,6 +21,7 @@ import { Tables } from '../db/tables';
 import { config } from '../config';
 import { chatCompletion } from '../services/openai';
 import { generateEmbedding } from '../services/embeddings';
+import { assertFitToSpeak } from '../writer/spoken-check';
 import { textToSpeechOrPlain, spokenEpisode, estimateDuration, VOICE_PERSONAS, type EpisodeTts, type EpisodeTimings } from '../services/elevenlabs';
 import { episodeAudioPath, legacyPublicAudioUrl, storeEpisodeAudio } from '../services/audio-storage';
 import { EPISODE_SUMMARY_SYSTEM_PROMPT } from '../prompts/episode-summary';
@@ -133,6 +134,9 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
       // The writer returned nothing to check: that is a failed run, never a quiet one.
       throw new Error('The writer returned no sentences for a plan with items.');
     }
+    // Change 14: the last check before a voice is paid for. Each sentence was already checked as it was
+    // written; a script that still reads out internals or stops mid-sentence fails the run, never ships.
+    assertFitToSpeak(script);
     trace.setFinalScript(script);
 
     const summaryRes = await deps.summarise(episode.title, script);

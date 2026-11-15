@@ -98,10 +98,11 @@ export async function runFirstPass(userId: string, deps: FirstPassDeps = {}): Pr
         inputTokens += res.usage.inputTokens;
         outputTokens += res.usage.outputTokens;
         calls += 1;
-      } catch (err) {
+      } catch {
         // One domain failing must not cost the others. Its questions report as
         // not_returned and the next run tries again.
-        console.warn(`[first-pass] ${domain.id} failed for ${userId}: ${(err as Error).message}`);
+        // Provider errors can contain the person's words.
+        console.warn('[first-pass] model call failed');
       }
     }
 

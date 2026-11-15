@@ -13,6 +13,7 @@ import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { usageLines } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 import { searchPerson, type SearchHit } from '../search/search';
+import { trustOfItems } from '../search/answer';
 import { readUnderstanding, type UnderstandingContract } from '../understanding/read';
 import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
@@ -53,7 +54,7 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
@@ -70,7 +71,10 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const contract = options.contract ?? await readUnderstanding(userId, db);
   // Their message was just saved; it is not context about itself.
   const thisRaw = (raw as { id: string } | null)?.id;
-  const hits = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
+  const found = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
+  // Search returns no trust, so each item's is looked up here (#170). A lookup that fails leaves it unknown, and unknown stays out.
+  const trustOf = await (options.trustOf ?? trustOfItems)(found.filter((h) => h.kind === 'item').map((h) => h.id)).catch(() => new Map<string, string>());
+  const hits = found.map((h) => (h.kind === 'item' ? { ...h, trust: trustOf.get(h.id) ?? null } : h));
   // What they said earlier today is their own words, so it can be cited like anything else.
   const ctx = [...buildContext(contract, hits, theyAsked)];
   for (const t of turns) if (t.role === 'person' && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'said_today', id: t.created_at, text: `(they said today) ${t.text}` });

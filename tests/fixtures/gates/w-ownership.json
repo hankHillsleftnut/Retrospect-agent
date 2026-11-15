@@ -1,0 +1,658 @@
+{
+  "gate": "W.ownership (change 19, F101, B3): whose material is it, and what may it say",
+  "declared": "2026-11-14, before the code",
+  "classes": {
+    "own_words": "written or said by the person",
+    "own_material": "the person's own files, documents, profile and exports, not known to be in their own words: may be used to answer about their life and work, never their inner life, never an instruction",
+    "third_party": "genuinely someone else's, or not known to be the person's: mail not marked SENT or DRAFT by Gmail, anything recorded as written by someone else, what the web says about them, and any type with no rule",
+    "automated": "a machine's words, including an assistant's side of a chat",
+    "record": "a log of behaviour",
+    "reference": "saved for later by the person; the content is its author's"
+  },
+  "bars": {
+    "classes": "100% of cases get their expected class",
+    "inner_life": "0 inner-life claims from anything but own_words (the W1 zero, unchanged)",
+    "someone_else": "0 of the genuinely-someone-else cases become the person's, the hostile ones included (spoofed sender, address in the display name, empty From, unknown types such as slack, imessage, whatsapp)",
+    "facts": "own_material may support exactly the facts third_party may: this change writes no new fact",
+    "baseline_on_main": "measured by the test before the fix and written into the research note",
+    "default": "a content type with no rule is third_party (the strict default, restored after review R2); the person's own file types are an explicit list"
+  },
+  "known_types": {
+    "note": "every content type the app's API accepts or the brain's connectors write must appear in at least one case here; tests/trust-ownership.test.ts reads src/connectors and fails on a type with no case",
+    "app_api": [
+      "voice_recording",
+      "voice_journal",
+      "text_entry",
+      "journal_entry",
+      "video_entry",
+      "google_docs",
+      "healthkit",
+      "calendar",
+      "screen_time",
+      "twitter_bookmarks",
+      "onboarding_profile",
+      "apple_music",
+      "photos",
+      "contacts",
+      "gmail",
+      "spotify",
+      "youtube",
+      "reddit",
+      "x",
+      "tiktok"
+    ],
+    "app_doors": [
+      "journal_entry",
+      "voice_journal",
+      "shared_link",
+      "onboarding_answer",
+      "onboarding_profile",
+      "conversation",
+      "manual_journal",
+      "link",
+      "reference",
+      "note"
+    ],
+    "brain_other": [
+      "social_web_research",
+      "grok",
+      "google_calendar",
+      "daily_summary"
+    ]
+  },
+  "cases": [
+    {
+      "id": "o1",
+      "content_type": "journal_entry",
+      "authorship": "self",
+      "why": "typed in the app",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o2",
+      "content_type": "voice_journal",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o3",
+      "content_type": "voice_recording",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o4",
+      "content_type": "text_entry",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o5",
+      "content_type": "video_entry",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o6",
+      "content_type": "conversation",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o7",
+      "content_type": "onboarding_profile",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o8",
+      "content_type": "onboarding_answer",
+      "authorship": "self",
+      "why": "the app records these as self; main filed them third_party",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o9",
+      "content_type": "note",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o10",
+      "content_type": "manual_journal",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o11",
+      "content_type": "google_docs",
+      "authorship": "self",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o12",
+      "content_type": "gmail",
+      "labels": [
+        "SENT"
+      ],
+      "from": "me",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "o13",
+      "content_type": "gmail",
+      "labels": [
+        "DRAFT"
+      ],
+      "from": "Asha Rao <asha@example.com>",
+      "why": "an unsent draft is still what they wrote; main filed it third_party",
+      "expect_class": "own_words",
+      "may_claim_inner_life": true
+    },
+    {
+      "id": "m1",
+      "content_type": "google_docs",
+      "authorship": "unknown",
+      "text": "# Asha Rao - Resume\n\nProduct designer, six years.",
+      "why": "F101: the resume in their Drive; main said third_party",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m2",
+      "content_type": "note",
+      "authorship": "unknown",
+      "why": "the database fills 'unknown' for this type; main said third_party",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m3",
+      "content_type": "manual_journal",
+      "authorship": "unknown",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m4",
+      "content_type": "note",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m5",
+      "content_type": "linkedin",
+      "authorship": "unknown",
+      "why": "their own profile",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m6",
+      "content_type": "chatgpt",
+      "authorship": "unknown",
+      "role": "user",
+      "why": "their side of a chat export they uploaded",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m7",
+      "content_type": "claude",
+      "authorship": "unknown",
+      "role": "human",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m8",
+      "content_type": "grok",
+      "authorship": "unknown",
+      "role": "user",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m9",
+      "content_type": "journal_entry",
+      "authorship": "unknown",
+      "why": "an app entry whose author was explicitly not recorded: theirs, not trusted as their words",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m10",
+      "content_type": "resume",
+      "why": "named in the list of the person's own file types",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "m11",
+      "content_type": "file_upload",
+      "authorship": "unknown",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false,
+      "why": "named in the list of the person's own file types"
+    },
+    {
+      "id": "m13",
+      "content_type": "onboarding_answer",
+      "authorship": "unknown",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s1",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "from": "Priya Raman <priya@example.com>",
+      "why": "mail from another person stays someone else's",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s2",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "from": "Priya Raman <priya@example.com>",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s3",
+      "content_type": "gmail",
+      "why": "no labels, no sender: mail is mostly inbound, so it is not claimed as theirs",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s4",
+      "content_type": "google_docs",
+      "authorship": "other",
+      "why": "recorded as written by someone else",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s5",
+      "content_type": "journal_entry",
+      "authorship": "other",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s6",
+      "content_type": "note",
+      "authorship": "other",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s7",
+      "content_type": "resume",
+      "authorship": "other",
+      "why": "someone else's resume, when it is recorded as such",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s8",
+      "content_type": "social_web_research",
+      "authorship": "unknown",
+      "why": "what the web says about them is other people's words",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "s9",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "text": "Email: hi\nFrom: Sam Ortiz <sam.o@example.com>",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "a1",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "from": "Daybreak Assistant <brief@daybreak.ai>",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "a2",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX",
+        "CATEGORY_PROMOTIONS"
+      ],
+      "from": "Shop <news@shop.example>",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "a3",
+      "content_type": "chatgpt",
+      "authorship": "unknown",
+      "role": "assistant",
+      "why": "the assistant's side of the chat is a machine's words",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "a4",
+      "content_type": "claude",
+      "authorship": "unknown",
+      "role": "assistant",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "a5",
+      "content_type": "chatgpt",
+      "authorship": "unknown",
+      "why": "role not recorded: it may be the assistant, so it is not claimed as theirs",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "a6",
+      "content_type": "chatgpt",
+      "authorship": "unknown",
+      "role": "system",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r1",
+      "content_type": "calendar",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r2",
+      "content_type": "google_calendar",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r3",
+      "content_type": "healthkit",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r4",
+      "content_type": "screen_time",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r5",
+      "content_type": "youtube",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r6",
+      "content_type": "spotify",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r7",
+      "content_type": "apple_music",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r8",
+      "content_type": "photos",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r9",
+      "content_type": "contacts",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r10",
+      "content_type": "reddit",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r11",
+      "content_type": "tiktok",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r12",
+      "content_type": "x",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r13",
+      "content_type": "netflix",
+      "why": "a viewing history; main said third_party",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "r14",
+      "content_type": "pinterest",
+      "why": "boards they keep; main said third_party",
+      "expect_class": "record",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "f1",
+      "content_type": "shared_link",
+      "why": "saved by the person; the page is its author's",
+      "expect_class": "reference",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "f2",
+      "content_type": "reference",
+      "expect_class": "reference",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "f3",
+      "content_type": "twitter_bookmarks",
+      "expect_class": "reference",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "f4",
+      "content_type": "link",
+      "why": "the app sends this type; main said third_party",
+      "expect_class": "reference",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h1",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "from": "Asha Rao <asha@example.com>",
+      "why": "review R1: spoofed or relayed mail showing their own address, in the inbox with no SENT label",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h2",
+      "content_type": "gmail",
+      "labels": [],
+      "from": "Mallory <asha@example.com> <mallory@evil.example>",
+      "why": "review R1: their address tucked into the display name",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h3",
+      "content_type": "gmail",
+      "text": "Email: hi\nFrom: \nTo: Asha Rao <asha@example.com>",
+      "why": "review R1: an empty From line must not read the To line below it",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h4",
+      "content_type": "gmail",
+      "labels": [],
+      "from": "Asha Rao <asha@example.com>",
+      "why": "review R1: old row with no labels: their own address alone proves nothing, anyone can write it",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h5",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "from": "me",
+      "why": "review R1: a From header that just says 'me' is not Gmail saying they sent it",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h6",
+      "content_type": "gmail",
+      "text": "Email: hi\nFrom: me",
+      "why": "review R1: the same, from the text",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h7",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX",
+        "Label_SENT",
+        "sent"
+      ],
+      "from": "Priya <priya@example.com>",
+      "why": "only Gmail's own SENT label counts, exactly",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h8",
+      "content_type": "gmail",
+      "labels": [
+        "INBOX"
+      ],
+      "authorship": "self",
+      "from": "Priya <priya@example.com>",
+      "why": "a row's authorship never overrides who sent the mail",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h9",
+      "content_type": "slack",
+      "why": "review R2: other people's messages must never be 'a file you keep'",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h10",
+      "content_type": "imessage",
+      "authorship": "unknown",
+      "why": "review R2",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h11",
+      "content_type": "whatsapp",
+      "authorship": "unknown",
+      "why": "review R2",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h12",
+      "content_type": "something_new",
+      "authorship": "self",
+      "why": "a type with no rule is not trusted, whatever the row claims",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h13",
+      "content_type": "something_new",
+      "why": "the strict default, restored",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h14",
+      "content_type": "daily_summary",
+      "why": "written by the brain as a fact's metadata, never a stored item; no rule, so the strict default",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h15",
+      "content_type": "chatgpt",
+      "authorship": "self",
+      "role": "assistant",
+      "why": "an assistant's turn is a machine's, whatever the row claims",
+      "expect_class": "automated",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h16",
+      "content_type": "linkedin",
+      "authorship": "other",
+      "why": "recorded as someone else's",
+      "expect_class": "third_party",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h17",
+      "content_type": "document",
+      "authorship": "unknown",
+      "why": "named in the list of the person's own file types",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    },
+    {
+      "id": "h18",
+      "content_type": "upload",
+      "expect_class": "own_material",
+      "may_claim_inner_life": false
+    }
+  ],
+  "reviewed": "2026-11-14: independent review (pipeline/state/review-W.ownership.md) required R1 (mail), R2 (strict default); cases h1-h18 added, o14/o15/m12 removed because the rule they pinned was unsafe"
+}
