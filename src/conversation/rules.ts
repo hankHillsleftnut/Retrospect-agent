@@ -37,8 +37,13 @@ export interface Revealable { kind: 'answer' | 'pattern' | 'saved' | 'item' | 'f
  * extreme-severity pattern, no saved link; and never someone else's or an
  * automated sender's words as a fact about them.
  */
+const KNOWN_TRUST = new Set(['own_words', 'own_material', 'record', 'reference', 'third_party', 'automated']);
+
 export function mayReveal(x: Revealable, theyAsked: boolean): boolean {
   if (x.flagged) return false;
+  // Fails closed (#170): an item whose trust is not known, or a trust value no rule knows, never reaches a reply.
+  if (x.kind === 'item' && x.trust == null) return false;
+  if (x.trust != null && !KNOWN_TRUST.has(x.trust)) return false;
   if (x.trust === 'automated' || x.trust === 'third_party') return false;
   // A file they keep is not known to be their words (change 19): only when they ask, never volunteered.
   if (x.trust === 'own_material' && !theyAsked) return false;

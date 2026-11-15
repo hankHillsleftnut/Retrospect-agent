@@ -106,3 +106,23 @@ test('the older episode writer: a clean script is untouched; a leaking one is re
   assert.equal(speakable('You ran twice this week. I\'m 58% sure of that from 8 independent sources. Then the week got away from you, and'), 'You ran twice this week.');
   assert.throws(() => speakable('I\'m 58% sure of that from 8 independent sources.'), /nothing fit to speak/);
 });
+
+test('#170: a confidence number is refused; a confident person with a count of things is not', () => {
+  for (const l of ['You felt confident after 3 practice runs.', 'You were confident going into 2 interviews.', 'Confident, you ran 5 miles.']) assert.equal(internalsIssue(l), null, l);
+  for (const l of ['My confidence here is 0.45, so take it lightly.', 'Confidence: 62%. You have been building the onboarding flow.', 'confidence 0.45, 2 independent sources', 'I\'d put my confidence at 0.7.', 'That is a 0.8 confidence read.']) assert.ok(internalsIssue(l), l);
+});
+
+for (const separator of [':', '=']) {
+  test(`#170: confident${separator} with optional whitespace is blocked before audio`, () => {
+    for (const whitespace of ['', ' ', '  ', '\t']) {
+      const line = `I'm confident${separator}${whitespace}80%.`;
+      assert.match(internalsIssue(line)!, /confidence number/, line);
+      assert.match(spokenIssue(line)!, /confidence number/, line);
+      assert.deepEqual(scriptIssues(line).map((i) => i.kind), ['internals'], line);
+      assert.throws(() => assertFitToSpeak(line), ScriptNotFitToSpeak, line);
+      const script = `You ran twice this week. ${line} Go well.`;
+      assert.deepEqual(fitToSpeak(script), { script: 'You ran twice this week. Go well.', removed: [line] }, line);
+      assert.equal(speakable(script), 'You ran twice this week. Go well.', line);
+    }
+  });
+}

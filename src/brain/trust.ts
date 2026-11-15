@@ -126,8 +126,10 @@ export function classifyTrust(i: TrustInput): TrustVerdict {
 
   if (ASSISTANT_CHAT_TYPES.has(t)) {
     // Their side of the chat is theirs but often pasted text, so not their inner life. A turn whose
-    // speaker isn't recorded may be the assistant's, so it is never claimed as theirs.
-    return verdict(PERSON_ROLES.has(String(i.role ?? '').toLowerCase()) ? 'own_material' : 'automated');
+    // speaker isn't recorded may be the assistant's, so it is never claimed as theirs. A human turn the
+    // row says another person wrote is someone else's (#170); the assistant's side stays automated.
+    if (!PERSON_ROLES.has(String(i.role ?? '').toLowerCase())) return verdict('automated');
+    return verdict(i.authorship === 'other' ? 'third_party' : 'own_material');
   }
 
   // The row itself says another person wrote it.
