@@ -18,6 +18,7 @@ import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget } from './rules';
+import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 
 export const WORKING_MEMORY_HOURS = 18;
 
@@ -34,7 +35,25 @@ type Turn = { role: 'person' | 'companion'; text: string; created_at: string };
 type Raw = { intent?: unknown; sentences?: unknown };
 type Model = (system: string, prompt: string) => Promise<{ data: Raw; usage: ClaudeUsage }>;
 export interface ContextLine { n: number; kind: string; id: string; text: string }
-export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[] }
+export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean }
+
+/** The entry the backend already stored is not this person's: nothing is written, nothing is asked. */
+export class NotTheirEntryError extends Error {
+  constructor() { super('rawContentId is not this person\'s entry'); this.name = 'NotTheirEntryError'; }
+}
+
+/** A journal thread (app migration 041): the reply reads that thread's turns instead of the last 18 hours across everything. */
+export interface ThreadRef { id: string; beforePosition: number; turns?: number }
+type ThreadContextReader = (userId: string, thread: ThreadRef) => Promise<ThreadTurn[] | null>;
+
+/** Reads `thread_context` (app migration 041). null when the function isn't there (041 not applied): the caller falls back to today's working memory. */
+export function rpcThreadContext(db: typeof supabase): ThreadContextReader {
+  return async (userId, thread) => {
+    const { data, error } = await db.rpc('thread_context', { p_user: userId, p_thread: thread.id, p_before_position: thread.beforePosition, p_limit: Math.min(Math.max(thread.turns ?? 40, 1), 200) });
+    if (error) return null;
+    return parseThreadTurns(data);
+  };
+}
 
 const asks = (t: string) => /\?\s*$/.test(t.trim()) || /^(what|when|where|why|how|who|which|did|do|does|is|are|was|were|can|could|should|have|has)\b/i.test(t.trim());
 const CITE = /\[(\d+)\]/g;
@@ -53,32 +72,58 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
   const zero = { inputTokens: 0, outputTokens: 0 };
 
-  // Their words are theirs: saved like anything they send, so the brain reads them.
-  const { data: raw } = await db.from(Tables.RAW_CONTENT).insert({ user_id: userId, content_type: 'conversation', content: text, authorship: 'self', trust_class: 'own_words' }).select('id').single();
-  await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: (raw as { id: string } | null)?.id ?? null, created_at: now.toISOString() });
+  // Their words are theirs: saved like anything they send, so the brain reads them. When the backend
+  // already stored them (a journal message, BR1), that entry is used and nothing is saved twice.
+  let raw: { id: string } | null;
+  if (options.rawContentId) {
+    const { data: own } = await db.from(Tables.RAW_CONTENT).select('id').eq('id', options.rawContentId).eq('user_id', userId).maybeSingle();
+    if (!own) throw new NotTheirEntryError();
+    raw = own as { id: string };
+  } else {
+    const { data: inserted } = await db.from(Tables.RAW_CONTENT).insert({ user_id: userId, content_type: 'conversation', content: text, authorship: 'self', trust_class: 'own_words' }).select('id').single();
+    raw = inserted as { id: string } | null;
+  }
+  await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: raw?.id ?? null, created_at: now.toISOString() });
 
-  const since = new Date(now.getTime() - WORKING_MEMORY_HOURS * 3600e3).toISOString();
-  const { data: turnRows } = await db.from('conversation_turns').select('role,text,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
-  const turns = (turnRows ?? []) as Turn[];
+  // A journal thread's own turns (app migration 041), each marked as theirs or Retro's.
+  // Without a thread, or before 041 is applied, today's working memory as before.
+  const threadTurns = options.thread ? await (options.threadContext ?? rpcThreadContext(db))(userId, options.thread).catch(() => null) : null;
+  const history = threadTurns ? threadHistory(threadTurns) : null;
+  let turns: Turn[];
+  if (history) {
+    turns = history.turns.map((t) => ({ role: t.role === 'person' ? 'person' : 'companion', text: t.text, created_at: t.at }));
+  } else {
+    const since = new Date(now.getTime() - WORKING_MEMORY_HOURS * 3600e3).toISOString();
+    const { data: turnRows } = await db.from('conversation_turns').select('role,text,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
+    turns = (turnRows ?? []) as Turn[];
+  }
   const theyAsked = asks(text);
   const contract = options.contract ?? await readUnderstanding(userId, db);
   // Their message was just saved; it is not context about itself.
   const thisRaw = (raw as { id: string } | null)?.id;
   const hits = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
-  // What they said earlier today is their own words, so it can be cited like anything else.
+  // What they said earlier is their own words, so it can be cited like anything else. Retro's own
+  // turns are never numbered here: its words are not evidence about them (migration 150).
   const ctx = [...buildContext(contract, hits, theyAsked)];
-  for (const t of turns) if (t.role === 'person' && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'said_today', id: t.created_at, text: `(they said today) ${t.text}` });
+  if (history) {
+    for (const t of history.turns) if (t.role === 'person') ctx.push({ n: ctx.length + 1, kind: 'turn', id: t.id, text: `(they said earlier in this thread) ${t.text}` });
+  } else {
+    for (const t of turns) if (t.role === 'person' && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'said_today', id: t.created_at, text: `(they said today) ${t.text}` });
+  }
   const budget = sentenceBudget(text);
 
   // The new message is named on its own: turn order in the history can tie, and replying to the wrong one is the worst kind of forgetting.
-  const earlier = turns.filter((t, i) => !(t.role === 'person' && t.text === text && i === turns.map((x) => x.text).lastIndexOf(text)));
-  const prompt = `BUDGET: ${budget} sentence(s)\n\nEARLIER TODAY\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${text}`;
+  // A thread's turns are all before the new message (thread_context reads before its position).
+  const earlier = history ? turns : turns.filter((t, i) => !(t.role === 'person' && t.text === text && i === turns.map((x) => x.text).lastIndexOf(text)));
+  const heading = history ? 'EARLIER IN THIS THREAD' : 'EARLIER TODAY';
+  const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
+  const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
   const out = await model(CONVERSE_SYSTEM, prompt).catch(() => model(CONVERSE_SYSTEM, prompt)).catch((err) => { console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
   if (!out) return save({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero);
   const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
@@ -97,7 +142,8 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const byN = new Map(ctx.map((l) => [l.n, l]));
   const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
   const { results, usage: gu } = await guardSentences(parsed.map((p) => ({ text: p.text, evidence: p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[] })), options.guard, now.toISOString().slice(0, 10));
-  const theirWords = turns.filter((t) => t.role === 'person').map((t) => t.text);
+  // Retro's own turns are not their words. In a thread the new message isn't in the turns yet, so it is added.
+  const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
   const kept: string[] = [], cut: ConverseResult['cut'] = [], used = new Map<string, { kind: string; id: string }>();
   parsed.forEach((p, i) => {
     const why = results[i]!.verdict !== 'supported' ? results[i]!.reason : styleIssue(p.text) ?? (restatesAsDiscovery(p.text, theirWords) ? 'restates their own words as a discovery (goal 18)' : null);
@@ -112,6 +158,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
   async function save(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): Promise<ConverseResult> {
     const r: ConverseResult = {
       ...partial,
+      ...(history ? { historyTruncated: history.truncated } : {}),
       usage: { inputTokens: writer.inputTokens + guard.inputTokens, outputTokens: writer.outputTokens + guard.outputTokens },
       cost: usageLines([{ model: config.anthropic.writerModel, usage: writer }, { model: config.anthropic.guardModel, usage: guard }]),
     };

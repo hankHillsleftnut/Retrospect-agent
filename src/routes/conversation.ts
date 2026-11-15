@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../db/supabase';
-import { converse as converseEngine, WORKING_MEMORY_HOURS } from '../conversation/reply';
+import { converse as converseEngine, NotTheirEntryError, WORKING_MEMORY_HOURS, type ThreadRef } from '../conversation/reply';
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 
@@ -11,23 +11,44 @@ export interface ConversationDeps {
   recordSpend: typeof recordSpend;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function makeConversationRouter(deps: Partial<ConversationDeps> = {}): Router {
   const d: ConversationDeps = { converse: converseEngine, checkSpend: checkDailySpend, recordSpend, ...deps };
   const router = Router();
 
-  /** POST /conversation { userId, text } -- a reply, which may be empty: saying nothing is allowed. */
+  /**
+   * POST /conversation { userId, text, rawContentId?, thread? } -- a reply, which may be empty: saying nothing is allowed.
+   *   rawContentId: the entry the backend already stored for these words (a journal message): no second copy is saved.
+   *   thread { id, beforePosition, turns? }: a journal thread (app migration 041); the reply reads that thread's
+   *   turns, each marked as theirs or Retro's, instead of the last 18 hours across everything.
+   */
   router.post('/', async (req, res) => {
-    const { userId, text } = req.body ?? {};
+    const { userId, text, rawContentId, thread } = req.body ?? {};
     if (!userId || typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'userId and text required' });
+    if (rawContentId !== undefined && (typeof rawContentId !== 'string' || !UUID.test(rawContentId))) return res.status(400).json({ error: 'rawContentId must be a uuid' });
+    let threadRef: ThreadRef | undefined;
+    if (thread !== undefined) {
+      const t = (thread && typeof thread === 'object' ? thread : {}) as Record<string, unknown>;
+      if (typeof t.id !== 'string' || !UUID.test(t.id) || typeof t.beforePosition !== 'number' || !Number.isInteger(t.beforePosition) || t.beforePosition < 1
+        || (t.turns !== undefined && (typeof t.turns !== 'number' || !Number.isInteger(t.turns) || t.turns < 1 || t.turns > 200))) {
+        return res.status(400).json({ error: 'thread must be { id: uuid, beforePosition: integer >= 1, turns?: 1-200 }' });
+      }
+      threadRef = { id: t.id, beforePosition: t.beforePosition, ...(typeof t.turns === 'number' ? { turns: t.turns } : {}) };
+    }
     try {
       // The cap comes first: over it, no model is called (BEA.4).
       const spend = await d.checkSpend(userId);
       if (!spend.allowed) return res.status(429).json(spendLimitedBody(spend));
-      const { usage, cost, ...r } = await d.converse(userId, text.trim());
+      const { usage, cost, ...r } = await d.converse(userId, text.trim(), { ...(rawContentId ? { rawContentId } : {}), ...(threadRef ? { thread: threadRef } : {}) });
       void usage;
       await d.recordSpend(userId, 'conversation', cost);
       return res.json(r);
-    } catch (err) { return res.status(500).json({ error: err instanceof Error ? err.message : String(err) }); }
+    } catch (err) {
+      // Refused before anything was written or any model asked: a 400, so the backend gives the attempt back.
+      if (err instanceof NotTheirEntryError) return res.status(400).json({ error: err.message });
+      return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   /** GET /conversation/:userId/today -- the day so far, so the app shows one continuous thread. */
