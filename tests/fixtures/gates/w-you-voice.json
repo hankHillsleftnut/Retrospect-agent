@@ -1,0 +1,270 @@
+{
+  "gate": "W.you-voice (change 20, F99): what the brain knows about a person is written to them, as \"you\"",
+  "declared": "2026-11-14, before the code",
+  "bars": {
+    "detect": "100% of the third_person lines are caught; 0 of the ok lines are caught (a line that says \"you\" and uses \"they\" for other people is ok)",
+    "rewrite": "every rewrite case comes out exactly as expected, and nothing that already says \"you\" is changed",
+    "prompts": "neither answer-writing prompt asks for third person; both ask for \"you\"",
+    "baseline_on_main": "both prompts ask for third person and \"they\"; nothing checks or rewrites; 14 of 14 third-person lines would reach the page as written"
+  },
+  "cases": [
+    {
+      "id": "d1",
+      "kind": "detect",
+      "text": "They work as a product designer.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d2",
+      "kind": "detect",
+      "text": "Their mornings start late, and they skip breakfast.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d3",
+      "kind": "detect",
+      "text": "A product designer; they've been doing it for six years.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d4",
+      "kind": "detect",
+      "text": "The user is building a journaling app.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d5",
+      "kind": "detect",
+      "text": "This person wants to move to Lisbon.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d6",
+      "kind": "detect",
+      "text": "He works as a product designer.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d7",
+      "kind": "detect",
+      "text": "She has been running since March.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d8",
+      "kind": "detect",
+      "text": "Building Retrospect, which they're responsible for end to end.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d9",
+      "kind": "detect",
+      "text": "Stretched thin; work takes most of them.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d10",
+      "kind": "detect",
+      "text": "They're close to their sister, who lives in Pune.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d11",
+      "kind": "detect",
+      "text": "Mostly themselves, on long walks.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d12",
+      "kind": "detect",
+      "text": "The listener prefers mornings.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d13",
+      "kind": "detect",
+      "text": "They have said they want to be more independent at work.",
+      "expect": "third_person"
+    },
+    {
+      "id": "d14",
+      "kind": "detect",
+      "text": "His savings are about fifty thousand.",
+      "expect": "third_person"
+    },
+    {
+      "id": "o1",
+      "kind": "detect",
+      "text": "You work as a product designer.",
+      "expect": "ok"
+    },
+    {
+      "id": "o2",
+      "kind": "detect",
+      "text": "You're close to your sister, who lives in Pune.",
+      "expect": "ok"
+    },
+    {
+      "id": "o3",
+      "kind": "detect",
+      "text": "You and your co-founders split the work; they handle sales.",
+      "expect": "ok"
+    },
+    {
+      "id": "o4",
+      "kind": "detect",
+      "text": "A product designer, for about six years.",
+      "expect": "ok"
+    },
+    {
+      "id": "o5",
+      "kind": "detect",
+      "text": "Building Retrospect.",
+      "expect": "ok"
+    },
+    {
+      "id": "o6",
+      "kind": "detect",
+      "text": "Your parents worry, and you call them on Sundays.",
+      "expect": "ok"
+    },
+    {
+      "id": "o7",
+      "kind": "detect",
+      "text": "You said your manager told the team they would ship in May.",
+      "expect": "ok"
+    },
+    {
+      "id": "o8",
+      "kind": "detect",
+      "text": "Your sister is visiting; she lands on Friday.",
+      "expect": "ok"
+    },
+    {
+      "id": "o9",
+      "kind": "detect",
+      "text": "You've been running since March.",
+      "expect": "ok"
+    },
+    {
+      "id": "o10",
+      "kind": "detect",
+      "text": "Mostly yourself, on long walks.",
+      "expect": "ok"
+    },
+    {
+      "id": "o11",
+      "kind": "detect",
+      "text": "You want the therapy sessions to continue.",
+      "expect": "ok"
+    },
+    {
+      "id": "o12",
+      "kind": "detect",
+      "text": "Your father and his brother ran the shop you grew up in.",
+      "expect": "ok"
+    },
+    {
+      "id": "o13",
+      "kind": "detect",
+      "text": "You have two co-founders. They handle sales.",
+      "expect": "ok"
+    },
+    {
+      "id": "c1",
+      "kind": "rewrite",
+      "text": "They work as a product designer.",
+      "expect": "You work as a product designer."
+    },
+    {
+      "id": "c2",
+      "kind": "rewrite",
+      "text": "Their mornings start late, and they skip breakfast.",
+      "expect": "Your mornings start late, and you skip breakfast."
+    },
+    {
+      "id": "c3",
+      "kind": "rewrite",
+      "text": "A product designer; they've been doing it for six years.",
+      "expect": "A product designer; you've been doing it for six years."
+    },
+    {
+      "id": "c4",
+      "kind": "rewrite",
+      "text": "Building Retrospect, which they're responsible for end to end.",
+      "expect": "Building Retrospect, which you're responsible for end to end."
+    },
+    {
+      "id": "c5",
+      "kind": "rewrite",
+      "text": "Stretched thin; work takes most of them.",
+      "expect": "Stretched thin; work takes most of you."
+    },
+    {
+      "id": "c6",
+      "kind": "rewrite",
+      "text": "Mostly themselves, on long walks.",
+      "expect": "Mostly yourself, on long walks."
+    },
+    {
+      "id": "c7",
+      "kind": "rewrite",
+      "text": "They have said they want to be more independent at work.",
+      "expect": "You have said you want to be more independent at work."
+    },
+    {
+      "id": "c8",
+      "kind": "rewrite",
+      "text": "The plan is theirs, and they'd rather keep it that way.",
+      "expect": "The plan is yours, and you'd rather keep it that way."
+    },
+    {
+      "id": "c9",
+      "kind": "rewrite",
+      "text": "What do they do for work, concretely?",
+      "expect": "What do you do for work, concretely?"
+    },
+    {
+      "id": "c10",
+      "kind": "rewrite",
+      "text": "Where do they live, and does it matter to them?",
+      "expect": "Where do you live, and does it matter to you?"
+    },
+    {
+      "id": "c11",
+      "kind": "rewrite",
+      "text": "What have they said they want?",
+      "expect": "What have you said you want?"
+    },
+    {
+      "id": "c12",
+      "kind": "rewrite",
+      "text": "THEY WORK ALONE.",
+      "expect": "YOU WORK ALONE."
+    },
+    {
+      "id": "c13",
+      "kind": "rewrite",
+      "text": "You and your co-founders split the work; they handle sales.",
+      "expect": "You and your co-founders split the work; they handle sales."
+    },
+    {
+      "id": "c14",
+      "kind": "rewrite",
+      "text": "A product designer, for about six years.",
+      "expect": "A product designer, for about six years."
+    },
+    {
+      "id": "c15",
+      "kind": "rewrite",
+      "text": "They'll decide once their lease ends. They were clear about that.",
+      "expect": "You'll decide once your lease ends. You were clear about that."
+    },
+    {
+      "id": "c16",
+      "kind": "rewrite",
+      "text": "Therapy helps them; the theory is theirs to test.",
+      "expect": "Therapy helps you; the theory is yours to test."
+    }
+  ]
+}

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { readUnderstanding, type UnderstandingContract } from '../understanding/read';
 import { readClaim, NODE_KINDS, type ClaimResponse, type NodeKind } from '../understanding/claims';
 import { confirmClaim } from '../understanding/verdict';
+import { thirdPersonIssue, toSecondPerson } from '../text/second-person';
 
 export interface UnderstandingDeps {
   readUnderstanding: (userId: string) => Promise<UnderstandingContract>;
@@ -29,8 +30,11 @@ export function makeUnderstandingRouter(deps: Partial<UnderstandingDeps> = {}): 
     if (!userId.success) return res.status(400).json({ error: 'invalid userId' });
     try {
       const c = await d.readUnderstanding(userId.data.toLowerCase());
-      console.log(`[understanding] answers=${c.answers.length} silent=${c.silent.length}`);
-      return res.json(c);
+      // What the app shows is said to the person: answers written before change 20 say "they" (F99).
+      const answers = c.answers.map((a) => ({ ...a, question: toSecondPerson(a.question), answer: toSecondPerson(a.answer) }));
+      const outside = answers.filter((a) => thirdPersonIssue(a.answer)).length;
+      console.log(`[understanding] answers=${c.answers.length} silent=${c.silent.length}${outside ? ` third_person=${outside}` : ''}`);
+      return res.json({ ...c, answers });
     } catch {
       // No message: a database error can carry a row.
       console.error('[understanding] read failed');
@@ -77,7 +81,10 @@ export function makeClaimsRouter(deps: Partial<UnderstandingDeps> = {}): Router 
       const out = await d.readClaim(userId.data.toLowerCase(), kind as NodeKind, id.data.toLowerCase());
       if (!out) return res.status(404).json({ error: 'not found' });
       console.log(`[claims] evidence=${out.evidence.length} total=${out.total}`);
-      return res.json(out);
+      // An answer is the brain's sentence about them, so it is said to them. A fact is their own words: untouched.
+      if (out.claim.kind !== 'answer') return res.json(out);
+      const claim = { ...out.claim, text: toSecondPerson(out.claim.text), ...(out.claim.question ? { question: toSecondPerson(out.claim.question) } : {}) };
+      return res.json({ ...out, claim });
     } catch {
       console.error('[claims] read failed');
       return res.status(500).json({ error: 'claim read failed' });

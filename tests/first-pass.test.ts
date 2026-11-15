@@ -163,7 +163,8 @@ test('the model is told not to assume pronouns or leak item handles into answers
   const { FIRST_PASS_SYSTEM } = await import('../src/questions/first-pass.js');
   const { RESEARCH_SYSTEM } = await import('../src/questions/research.js');
   for (const prompt of [FIRST_PASS_SYSTEM, RESEARCH_SYSTEM]) {
-    assert.match(prompt, /as "they" unless their own words state their pronouns/);
+    // Change 20: written to the person as "you", which assumes no pronoun at all.
+    assert.match(prompt, /Never call the person "they", "he", "she", "the user" or by name/);
     assert.match(prompt, /Never mention item handles/);
   }
 });
