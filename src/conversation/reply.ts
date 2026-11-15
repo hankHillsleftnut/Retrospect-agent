@@ -112,7 +112,9 @@ export async function converse(userId: string, text: string, options: { now?: Da
   // turns are never numbered here: its words are not evidence about them (migration 150).
   const ctx = [...buildContext(contract, hits, theyAsked)];
   if (history) {
-    for (const t of history.turns) if (t.role === 'person') ctx.push({ n: ctx.length + 1, kind: 'turn', id: t.id, text: `(they said earlier in this thread) ${t.text}` });
+    // Cited by the entry behind it (review H1): forgetting that entry then finds every reply that
+    // quoted it (the backend's journal_replies_forget, brain 160). A 041 without entry ids falls back to the message id.
+    for (const t of history.turns) if (t.role === 'person') ctx.push({ n: ctx.length + 1, kind: t.entryId ? 'entry' : 'turn', id: t.entryId ?? t.id, text: `(they said earlier in this thread) ${t.text}` });
   } else {
     for (const t of turns) if (t.role === 'person' && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'said_today', id: t.created_at, text: `(they said today) ${t.text}` });
   }
@@ -163,7 +165,8 @@ export async function converse(userId: string, text: string, options: { now?: Da
       cost: usageLines([{ model: config.anthropic.writerModel, usage: writer }, { model: config.anthropic.guardModel, usage: guard }]),
     };
     // Its own words are kept for working memory only, never read as facts about the person.
-    if (r.reply) await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, created_at: new Date(now.getTime() + 1).toISOString() });
+    // With a backend entry (BR1) the reply is stamped with the entry it answers, so a lost answer is found by that id, never by order (review M1).
+    if (r.reply) await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, ...(options.rawContentId && raw ? { raw_content_id: raw.id } : {}), created_at: new Date(now.getTime() + 1).toISOString() });
     return r;
   }
 }

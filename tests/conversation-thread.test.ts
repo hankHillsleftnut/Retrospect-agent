@@ -40,8 +40,9 @@ before(async () => {
 async function storedEntry(user: string, text: string): Promise<string> {
   return (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, authorship, trust_class) VALUES ($1, 'journal_entry', $2, 'self', 'own_words') RETURNING id`, [user, text])).rows[0]!.id;
 }
+const E1 = '30000000-0000-4000-8000-0000000000e1';
 const turns: ThreadTurn[] = [
-  { id: M1, position: 1, role: 'person', text: 'Launch went out today, I am exhausted.', at: '2026-11-14T17:00:00Z' },
+  { id: M1, position: 1, role: 'person', text: 'Launch went out today, I am exhausted.', at: '2026-11-14T17:00:00Z', entryId: E1 },
   { id: '20000000-0000-4000-8000-0000000000r1', position: 2, role: 'retro', text: RETRO_WORDS, at: '2026-11-14T17:00:05Z' },
 ];
 
@@ -95,7 +96,7 @@ test('Retro\'s turns are never numbered context or guard evidence; the person\'s
   assert.match(context, /^\[1\] \(they said earlier in this thread\) Launch went out today/);
   assert.ok(!context.includes(RETRO_WORDS), 'Retro\'s words are not context');
   assert.ok(evidence.every((e) => !e.includes(RETRO_WORDS)), 'and never evidence for the guard');
-  assert.deepEqual(r.used, [{ kind: 'turn', id: M1 }], 'a cited person turn is named by its message id; [2] points at nothing');
+  assert.deepEqual(r.used, [{ kind: 'entry', id: E1 }], 'a cited person turn is named by its entry id (so forgetting the entry finds this reply); [2] points at nothing');
 });
 
 test('restating Retro\'s own earlier words is not "restating their words"; restating theirs is cut', async () => {
@@ -133,7 +134,29 @@ test('budget: newest turns under 12,000 characters, the first always kept, one l
   assert.deepEqual(threadHistory([]), { turns: [], truncated: false });
 });
 
+test('M1: the reply is stamped with the entry it answers, so a lost answer is found by that id', async () => {
+  const user = await insertUser(db);
+  const entry = await storedEntry(user, 'Is the reply stamped?');
+  await converse(user, 'Is the reply stamped?', { now, contract, rawContentId: entry, search: async () => [],
+    model: async () => ({ data: { intent: 'question', sentences: ['Yes.'] }, usage: u }),
+    guard: async (_s, p) => ({ data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u }) });
+  const rows = await db.query<{ role: string; raw_content_id: string }>(`SELECT role, raw_content_id FROM conversation_turns WHERE user_id = $1 ORDER BY created_at`, [user]);
+  assert.deepEqual(rows.rows.map((r) => [r.role, r.raw_content_id]), [['person', entry], ['companion', entry]]);
+});
+
+test('a 041 without entry ids: the person turn is cited by its message id', async () => {
+  const user = await insertUser(db);
+  const entry = await storedEntry(user, 'x y z w');
+  const r = await converse(user, 'x y z w', { now, contract, rawContentId: entry, thread: { id: THREAD, beforePosition: 3 }, search: async () => [],
+    threadContext: async () => [{ ...turns[0]!, entryId: undefined }, turns[1]!],
+    model: async () => ({ data: { intent: 'chat', sentences: ['You were tired [1].'] }, usage: u }),
+    guard: async (_s, p) => ({ data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u }) });
+  assert.deepEqual(r.used, [{ kind: 'turn', id: M1 }]);
+});
+
 test('thread_context rows are checked for shape; not_found is an empty thread', () => {
+  assert.deepEqual(parseThreadTurns({ turns: [{ id: 'p', position: 1, role: 'person', text: 'x', at: 't', entry_id: 'e' }, { id: 'r', position: 2, role: 'retro', text: 'y', at: 't', entry_id: 'e' }] }),
+    [{ id: 'p', position: 1, role: 'person', text: 'x', at: 't', entryId: 'e' }, { id: 'r', position: 2, role: 'retro', text: 'y', at: 't' }]);
   assert.deepEqual(parseThreadTurns({ outcome: 'not_found' }), []);
   assert.equal(parseThreadTurns(null), null);
   assert.deepEqual(parseThreadTurns({ turns: [{ id: 'a', position: 1, role: 'person', text: 'x', at: 't' }, { id: 'b', position: 2, role: 'system', text: 'y' }, { position: 3, role: 'retro', text: 'z' }] }), [{ id: 'a', position: 1, role: 'person', text: 'x', at: 't' }]);

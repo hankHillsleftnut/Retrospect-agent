@@ -13,7 +13,8 @@
  * Pure: the budget is fixed and lives here (design note threads-14nov.md §6).
  */
 
-export interface ThreadTurn { id: string; position: number; role: 'person' | 'retro'; text: string; at: string }
+/** `entryId`: a person's turn's raw_content id (app 041's thread_context). Cited by it, so forgetting the entry finds the reply (review H1). */
+export interface ThreadTurn { id: string; position: number; role: 'person' | 'retro'; text: string; at: string; entryId?: string }
 
 export const THREAD_BUDGET = {
   /** Newest turns first until this many characters (about 3,000 tokens). */
@@ -58,7 +59,7 @@ export function parseThreadTurns(raw: unknown): ThreadTurn[] | null {
     if (typeof x.id !== 'string' || typeof x.text !== 'string' || (x.role !== 'person' && x.role !== 'retro')) continue;
     const position = typeof x.position === 'number' ? x.position : Number(x.position);
     if (!Number.isFinite(position)) continue;
-    out.push({ id: x.id, position, role: x.role, text: x.text, at: typeof x.at === 'string' ? x.at : '' });
+    out.push({ id: x.id, position, role: x.role, text: x.text, at: typeof x.at === 'string' ? x.at : '', ...(x.role === 'person' && typeof x.entry_id === 'string' ? { entryId: x.entry_id } : {}) });
   }
   return out;
 }
