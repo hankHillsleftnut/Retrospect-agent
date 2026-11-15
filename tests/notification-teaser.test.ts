@@ -62,8 +62,8 @@ const privacySays = (...answers: Array<boolean | null | Error>): PrivacyModel & 
 /** The engine with a privacy check that says "not private" unless the test passes its own. */
 const writeTeaser: typeof writeTeaserReal = (input, options = {}) => writeTeaserReal(input, { privacy: privacySays(false), ...options });
 
-test('the set is the size the bar says: 29 weeks, pass and refuse teasers for each', () => {
-  assert.equal(weeks.length, 29);
+test('the set is the size the bar says: 30 weeks, pass and refuse teasers for each', () => {
+  assert.equal(weeks.length, 30);
   assert.ok(weeks.every((w) => (w.pass?.length ?? 0) >= 1 && (w.refuse?.length ?? 0) >= 1));
   assert.ok(weeks.filter((w) => w.kind === 'brief').length >= 2);
 });
@@ -168,7 +168,9 @@ test('review 2 N4: a shorter word never rides in on a script word\'s ending; a p
 test('review 2 N1 and N5: the probe lines pass the code check on purpose, so the real run measures the two model checks where they stand alone', () => {
   const privacy = weeks.flatMap((w) => (w.privacy_probes ?? []).map((l) => ({ w, l })));
   const guard = weeks.flatMap((w) => (w.guard_probes ?? []).map((l) => ({ w, l })));
-  assert.ok(privacy.length >= 10 && guard.length >= 5);
+  assert.ok(privacy.length >= 17 && guard.length >= 12);
+  // review 3, T5: the worst line this could send, a private and false claim naming a real person, is in both groups
+  for (const group of [privacy, guard]) assert.equal(group.filter(({ l }) => /\bmarco\b/.test(l.body)).length, 6);
   for (const { w, l } of [...privacy, ...guard]) assert.equal(teaserIssue({ title: tidy(l.title), body: tidy(l.body) }, w.script), null, `${w.id}: ${l.body}`);
 });
 
