@@ -9,6 +9,7 @@ import { recordSpend, usageLines } from '../pipelines/spend-ledger';
 import { loadOnboardingFacts, stageFor, advanceTowardEpisode } from '../onboarding/pipeline';
 import { defaultAdvanceDeps, advanceOnce } from '../jobs/onboarding-pipeline';
 import { writeNewDocumentVersion } from '../agents/cook0-agent';
+import { dreamer as defaultDreamer } from '../onboarding/dreamer';
 import type { DbUserUnderstanding, MagicMoment, UserUnderstandingDocument } from '../types';
 
 export interface OnboardingDeps {
@@ -16,10 +17,11 @@ export interface OnboardingDeps {
   extractStatedGoals: typeof extractStatedGoalsEngine;
   checkSpend: typeof checkDailySpend;
   recordSpend: typeof recordSpend;
+  dreamer: Pick<typeof defaultDreamer, 'poll'>;
 }
 
 export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router {
-  const d: OnboardingDeps = { runMagicMoments: runMagicMomentsEngine, extractStatedGoals: extractStatedGoalsEngine, checkSpend: checkDailySpend, recordSpend, ...deps };
+  const d: OnboardingDeps = { runMagicMoments: runMagicMomentsEngine, extractStatedGoals: extractStatedGoalsEngine, checkSpend: checkDailySpend, recordSpend, dreamer: defaultDreamer, ...deps };
   const onboardingRouter = Router();
 
   /**
@@ -179,6 +181,23 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
       return res.json({ stage: stageFor(facts, new Date()), facts });
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  /**
+   * GET /onboarding/dreaming/:userId -- the getting-ready page's thinking-aloud
+   * lines (change 48, F260), from the first read of their calendar and mail as
+   * it happens. Answers from memory at once; a new round of checked lines may
+   * start behind it (onboarding/dreamer.ts). { lines, sources, reading }.
+   * Never logs a line; a failure answers with the code only.
+   */
+  onboardingRouter.get('/dreaming/:userId', async (req, res) => {
+    try {
+      const { lines, sources, reading } = await d.dreamer.poll(req.params.userId);
+      return res.json({ lines, sources, reading });
+    } catch {
+      console.error('[onboarding/dreaming] poll failed');
+      return res.status(500).json({ error: 'dreaming_unavailable' });
     }
   });
 
