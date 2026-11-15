@@ -7,7 +7,6 @@ import { parseArchiveImport } from '../connectors/archive-import';
 import { registerContinuousIntegrationConnectors } from '../connectors/registry';
 import { captureException } from '../services/telemetry';
 import { runIntegrationTests } from '../pipelines/integration-tests';
-import { deleteConnectionData } from '../integrations/delete-connection';
 import {
   completeIntegrationJob,
   failIntegrationJob,
@@ -66,17 +65,32 @@ async function markProviderDeletions(connectionId: string, providerObjectIds: st
 }
 
 async function executeJob(job: IntegrationJob): Promise<void> {
-  // Deleting a source's data is what disconnecting asks for, so it runs on a disconnected connection, and it
-  // reads only the job's own ids (a retry after the rows went must not need the connection row). P4.
-  if (job.job_type === 'delete_connection_data') {
-    await deleteConnectionData(job);
-    return;
-  }
   const connection = await loadConnection(job.connection_id);
   if (connection.status === 'disconnected') throw new Error('Connection is disconnected');
 
   if (job.job_type === 'device_batch') {
     await processIntegrationBatch(job.payload as unknown as ProcessIntegrationBatchInput);
+    return;
+  }
+  if (job.job_type === 'delete_connection_data') {
+    const [{ data: imports }, { data: assets }] = await Promise.all([
+      supabase.from(Tables.INTEGRATION_IMPORTS).select('storage_path').eq('connection_id', job.connection_id),
+      supabase.from(Tables.SOURCE_ASSETS).select('storage_bucket,storage_path').eq('connection_id', job.connection_id),
+    ]);
+    const importPaths = (imports ?? []).map((row) => row.storage_path);
+    if (importPaths.length > 0) await supabase.storage.from('integration-imports').remove(importPaths);
+    const byBucket = new Map<string, string[]>();
+    for (const asset of assets ?? []) {
+      byBucket.set(asset.storage_bucket, [...(byBucket.get(asset.storage_bucket) ?? []), asset.storage_path]);
+    }
+    for (const [bucket, paths] of byBucket) {
+      if (paths.length > 0) await supabase.storage.from(bucket).remove(paths);
+    }
+    const { error } = await supabase.rpc('delete_integration_connection_data', {
+      p_user_id: job.user_id,
+      p_connection_id: job.connection_id,
+    });
+    if (error) throw new Error(`Delete integration data failed: ${error.message}`);
     return;
   }
   if (job.job_type === 'reconcile') {
