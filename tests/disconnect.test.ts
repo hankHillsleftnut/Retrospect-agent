@@ -13,6 +13,7 @@ import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 import { defaultDisconnectDeps, disconnectConnection, type DisconnectDeps } from '../src/integrations/disconnect';
 import { revokeConnectionGrant, type RevokeDeps } from '../src/integrations/revoke';
+import { storeRefreshedCredentials } from '../src/connectors/oauth-http';
 
 let db: PGlite;
 before(async () => {
@@ -120,4 +121,21 @@ test('a Google grant still used by another live Google connection is kept; the l
   const last: RevokeDeps = { ...deps, listConnections: async () => [{ id: 'a', provider_id: 'gmail', status: 'disconnected' }, { id: 'b', provider_id: 'youtube', status: 'disconnected' }] };
   assert.deepEqual(await revokeConnectionGrant('u', 'a', last), { revoked: 1, failed: 0, skipped: 0 });
   assert.deepEqual(revoked, ['rt-shared']);
+});
+
+test('review L1: a sync already running when the person disconnects cannot write a refreshed token back', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const context = { userId: user, connectionId: connection, providerId: 'google_docs', cursor: {}, payload: {} };
+  const writes: string[] = [];
+  // Before the disconnect the refresh is stored (real status lookup, fake vault write).
+  const real = async (id: string) => (await db.query<{ status: string }>(`SELECT status FROM integration_connections WHERE id = $1`, [id])).rows[0]?.status ?? null;
+  assert.equal(await storeRefreshedCredentials(context, { access_token: 'a' }, undefined, { status: real, store: async () => { writes.push('store'); } }), true);
+  await disconnectConnection(user, connection, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
+  // The sync finishes its refresh after the disconnect: nothing is written, and the token stays gone.
+  assert.equal(await storeRefreshedCredentials(context, { access_token: 'b' }, undefined, { status: real, store: async () => { writes.push('store'); } }), false);
+  assert.equal(await storeRefreshedCredentials(context, { access_token: 'c' }, undefined), false, 'the default status lookup refuses too');
+  assert.deepEqual(writes, ['store']);
+  const { rows } = await db.query(`SELECT 1 FROM integration_credentials WHERE connection_id = $1`, [connection]);
+  assert.equal(rows.length, 0);
 });

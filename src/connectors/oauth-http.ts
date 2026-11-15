@@ -1,6 +1,8 @@
 import { config } from '../config';
 import { loadIntegrationCredentials, storeIntegrationCredentials } from '../services/credential-vault';
 import type { ConnectorContext } from './connector';
+import { supabase } from '../db/supabase';
+import { Tables } from '../db/tables';
 
 interface ProviderRefreshConfig {
   tokenUrl: string;
@@ -83,13 +85,41 @@ async function refreshCredentials(context: ConnectorContext, credentials: Record
   if (!response.ok) throw new Error(`${context.providerId} token refresh failed (${response.status})`);
   const merged = { ...credentials, ...refreshed, refresh_token: refreshed.refresh_token ?? refreshToken };
   const expiresIn = typeof refreshed.expires_in === 'number' ? refreshed.expires_in : null;
-  await storeIntegrationCredentials({
-    userId: context.userId,
-    connectionId: context.connectionId,
-    credentials: merged,
-    expiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : undefined,
-  });
+  const stored = await storeRefreshedCredentials(context, merged, expiresIn ? new Date(Date.now() + expiresIn * 1000).toISOString() : undefined);
+  if (!stored) throw new Error(`${context.providerId} was disconnected during the sync; the refreshed token was not stored`);
   return merged;
+}
+
+export interface RefreshStoreDeps {
+  /** The connection's status, or null when the row is gone. */
+  status(connectionId: string): Promise<string | null>;
+  store: typeof storeIntegrationCredentials;
+}
+
+const defaultRefreshStoreDeps: RefreshStoreDeps = {
+  async status(connectionId) {
+    const { data, error } = await supabase.from(Tables.INTEGRATION_CONNECTIONS).select('status').eq('id', connectionId).maybeSingle();
+    if (error) throw new Error(`connection status lookup failed (${error.code ?? 'unknown'})`);
+    return (data as { status?: string } | null)?.status ?? null;
+  },
+  store: storeIntegrationCredentials,
+};
+
+/**
+ * A sync already running when the person disconnects must not write a refreshed token back after the
+ * disconnect deleted it (security sweep review L1, F266). The connection is checked right before the write;
+ * a disconnected or vanished one gets nothing stored (false).
+ */
+export async function storeRefreshedCredentials(
+  context: ConnectorContext,
+  credentials: Record<string, unknown>,
+  expiresAt: string | undefined,
+  deps: RefreshStoreDeps = defaultRefreshStoreDeps,
+): Promise<boolean> {
+  const status = await deps.status(context.connectionId);
+  if (status === null || status === 'disconnected') return false;
+  await deps.store({ userId: context.userId, connectionId: context.connectionId, credentials, expiresAt });
+  return true;
 }
 
 export async function oauthJson<T>(

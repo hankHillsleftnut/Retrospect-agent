@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Sentry from '@sentry/node';
-import { keptRequest, scrubEvent, scrubSpan, sentryOptions } from '../src/services/telemetry';
+import { keptBreadcrumb, keptRequest, scrubEvent, scrubSpan, sentryOptions } from '../src/services/telemetry';
 
 const ENTRY_TEXT = 'I told Priya about the move to Lisbon and cried after';
 const NAME = 'invented-person-' + 'name';
@@ -43,7 +43,7 @@ test('an event: request, transaction, spans, trace and breadcrumbs go through th
     request: { method: 'POST', url: '/x', data: ENTRY_TEXT, headers: { 'x-internal-secret': INTERNAL_SECRET } },
     spans: [{ description: `GET /rest/v1/a?alias=${NAME}`, data: { 'db.statement': NAME } }],
     contexts: { trace: { data: { 'url.query': NAME, 'url.path': '/x' } } },
-    breadcrumbs: [{ data: { url: `https://db/a?alias=${NAME}`, body: ENTRY_TEXT } }],
+    breadcrumbs: [{ category: 'http', data: { url: `https://db/a?alias=${NAME}`, body: ENTRY_TEXT } }, { category: 'console', message: `searching for ${NAME}` }],
   });
   const all = JSON.stringify(event);
   for (const word of [ENTRY_TEXT, NAME, INTERNAL_SECRET]) assert.equal(all.includes(word), false, word.slice(0, 8));
@@ -98,4 +98,38 @@ test('end to end: a failing brain route reports the bug without the body, the se
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
     await Sentry.close(2000);
   }
+});
+
+test('f286: breadcrumbs keep outgoing requests only; a console line is dropped whole', () => {
+  assert.equal(keptBreadcrumb({ category: 'console', message: `searching for ${NAME}` }), null);
+  assert.equal(keptBreadcrumb({ message: NAME }), null);
+  assert.deepEqual(keptBreadcrumb({ category: 'http', message: `GET /a?alias=${NAME}`, data: { url: `/a?alias=${NAME}`, body: ENTRY_TEXT } }),
+    { category: 'http', message: 'GET /a', data: { url: '/a' } });
+  const defaults = ['Console', 'Http', 'RequestData', 'OnUncaughtException'].map((name) => ({ name, setupOnce() {} }));
+  const options = sentryOptions({ SENTRY_DSN: 'https://public@sentry.invalid/1' });
+  const names = (options.integrations as (d: typeof defaults) => { name: string }[])(defaults).map((i) => i.name);
+  assert.equal(names.includes('Console'), false, 'no console breadcrumbs are made');
+  assert.ok(names.includes('Http') && names.includes('RequestData') && names.includes('OnUncaughtException'));
+});
+
+// The review's probe (f286): social-research logs a handle as text, then an error is captured.
+test('end to end: a console line before an error never reaches Sentry (f286)', async () => {
+  const handle = 'invented-social-' + 'handle';
+  const sent: string[] = [];
+  Sentry.init({
+    ...sentryOptions({ SENTRY_DSN: 'https://public@sentry.invalid/1', SENTRY_TRACES_SAMPLE_RATE: '1' }),
+    transport: () => ({ send: async (envelope) => { sent.push(JSON.stringify(envelope)); return {}; }, flush: async () => true }),
+  });
+  try {
+    // Not silenced: replacing console.* would also remove Sentry's hook, and the probe would prove nothing.
+    console.log('[social-research] searching for', handle);
+    console.warn(`[social-research] ${handle}`);
+    Sentry.captureException(new Error('the brain probe broke today'));
+    await Sentry.flush(2000);
+  } finally {
+    await Sentry.close(2000);
+  }
+  const all = sent.join('\n');
+  assert.ok(all.includes('the brain probe broke today'));
+  assert.equal(all.includes(handle), false, 'a console line reached Sentry');
 });

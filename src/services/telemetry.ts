@@ -40,6 +40,13 @@ const KEPT_SPAN_KEYS = new Set([
 ]);
 const KEPT_SPAN_PREFIXES = ['sentry.', 'otel.'];
 
+/**
+ * The breadcrumb categories kept: outgoing requests only, whose URL loses its query and whose data is
+ * allow-listed. Everything else is dropped whole, `console` above all: a log line is free text and can carry a
+ * person's words (security sweep review f286). The console integration is also left out, so none is made.
+ */
+const KEPT_BREADCRUMB_CATEGORIES = new Set(['http', 'fetch', 'xhr', 'navigation']);
+
 function keptSpanKey(key: string): boolean {
   return KEPT_SPAN_KEYS.has(key) || KEPT_SPAN_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
@@ -80,12 +87,21 @@ function keptData(data: Fields): Fields {
 }
 
 type Span = { description?: string; op?: string; data?: object };
+type Crumb = { category?: string; message?: string; data?: object };
+
+/** A breadcrumb from a kept category, its message without a query and its data allow-listed; any other is dropped (null). */
+export function keptBreadcrumb<C extends Crumb>(crumb: C): C | null {
+  if (!crumb.category || !KEPT_BREADCRUMB_CATEGORIES.has(crumb.category)) return null;
+  if (crumb.message !== undefined) crumb.message = withoutQuery(crumb.message);
+  if (crumb.data) crumb.data = keptData(crumb.data as Fields);
+  return crumb;
+}
 type Event = {
   transaction?: string;
   request?: object;
   spans?: Span[];
   contexts?: { trace?: Span };
-  breadcrumbs?: { data?: object }[];
+  breadcrumbs?: Crumb[];
 };
 
 /**
@@ -110,9 +126,7 @@ export function scrubEvent<T extends Event>(event: T): T {
   if (event.request) event.request = keptRequest(event.request);
   for (const span of event.spans ?? []) scrubSpan(span);
   if (event.contexts?.trace) scrubSpan(event.contexts.trace);
-  for (const crumb of event.breadcrumbs ?? []) {
-    if (crumb.data) crumb.data = keptData(crumb.data as Fields);
-  }
+  if (event.breadcrumbs) event.breadcrumbs = event.breadcrumbs.map(keptBreadcrumb).filter((c): c is Crumb => c !== null);
   return event;
 }
 
@@ -124,10 +138,13 @@ export function sentryOptions(env: Env): Sentry.NodeOptions {
     release: env.RENDER_GIT_COMMIT,
     tracesSampleRate: Number(env.SENTRY_TRACES_SAMPLE_RATE ?? 0.1),
     sendDefaultPii: false,
-    integrations: [
+    // The defaults, minus Console (log lines are free text, f286), with Http and RequestData set as above.
+    integrations: (defaults) => [
+      ...defaults.filter((i) => !['Console', 'Http', 'RequestData'].includes(i.name)),
       Sentry.httpIntegration({ ignoreIncomingRequestBody: () => true, maxIncomingRequestBodySize: 'none' }),
       Sentry.requestDataIntegration({ include: { cookies: false, data: false, ip: false, query_string: false, headers: true, url: true } }),
     ],
+    beforeBreadcrumb: (crumb) => keptBreadcrumb(crumb),
     beforeSend: (event) => scrubEvent(event),
     beforeSendTransaction: (event) => scrubEvent(event),
     beforeSendSpan: (span) => scrubSpan(span),

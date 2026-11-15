@@ -13,8 +13,16 @@
 --   SELECT has_function_privilege('anon', p.oid, 'EXECUTE'), has_function_privilege('authenticated', p.oid, 'EXECUTE')
 --   FROM pg_proc p WHERE p.proname = 'ingest_integration_source_item';   -- both false
 --
--- Rollback (only if the brain's ingest breaks, which it should not: it is service_role):
---   GRANT EXECUTE ON FUNCTION ingest_integration_source_item(<args>) TO PUBLIC;
+-- Rollback (only if the brain's ingest breaks, which it should not: it is service_role). The one signature
+-- (109's), runnable as is; it restores the old grant to everyone, so only do it to unblock ingest:
+--   GRANT EXECUTE ON FUNCTION public.ingest_integration_source_item(
+--       UUID, TEXT, TEXT, UUID, TEXT, TEXT, JSONB, TEXT, TEXT, TEXT, JSONB,
+--       TIMESTAMPTZ, BOOLEAN, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, TEXT, TEXT, JSONB
+--   ) TO PUBLIC, anon, authenticated;
+--   ALTER FUNCTION public.ingest_integration_source_item(
+--       UUID, TEXT, TEXT, UUID, TEXT, TEXT, JSONB, TEXT, TEXT, TEXT, JSONB,
+--       TIMESTAMPTZ, BOOLEAN, TIMESTAMPTZ, TIMESTAMPTZ, TEXT, TEXT, TEXT, JSONB
+--   ) SET search_path = public;
 
 DO $$
 DECLARE
