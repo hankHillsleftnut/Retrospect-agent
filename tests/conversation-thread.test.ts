@@ -243,6 +243,11 @@ test('M4: conversation_reply_save checks every cited kind under the forget lock,
   const gone = '40000000-0000-4000-8000-0000000000ff';
   for (const kind of ['entry', 'item', 'fact', 'answer', 'pattern']) assert.equal((await save([{ kind, id: gone }])).saved, false, `a gone ${kind}`);
   assert.equal((await save([{ kind: 'turn', id: 'x' }])).saved, false, 'a turn citation no forget can match');
+  assert.equal((await save([{ kind: 'saved', id: gone }])).saved, false, 'a gone saved link (review 4 H3)');
+  assert.equal((await save([{ kind: 'some_new_kind', id: e }])).saved, false, 'an unknown kind fails closed');
+  assert.equal((await save([{ id: e }])).saved, false, 'no kind at all fails closed');
+  const link = (await db.query<{ id: string }>(`INSERT INTO reference_items (user_id, raw_content_id, url) VALUES ($1, $2, 'https://example.com') RETURNING id`, [user, e])).rows[0]!.id;
+  assert.equal((await save([{ kind: 'saved', id: link }])).saved, true, 'a live saved link');
   assert.equal((await save([], gone)).saved, false, 'the answered entry is gone');
   const ok = await save([{ kind: 'item', id: e.toUpperCase() }]);
   assert.equal(ok.saved, true);

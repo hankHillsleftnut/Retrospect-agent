@@ -34,7 +34,19 @@ Reply with JSON only: {"intent":"fyi|question|correction|chat","sentences":["...
 type Turn = { role: 'person' | 'companion'; text: string; created_at: string; raw_content_id?: string | null };
 type Raw = { intent?: unknown; sentences?: unknown };
 type Model = (system: string, prompt: string) => Promise<{ data: Raw; usage: ClaudeUsage }>;
-export interface ContextLine { n: number; kind: string; id: string; text: string }
+/**
+ * Every kind a reply can cite (review 4 H3). A citation is saved only if its kind is on this list
+ * AND brain 160's conversation_reply_save and app 041's thread_reply_finish can check it still
+ * exists; any other kind is refused there. tests/citation-kinds.test.ts fails when a kind here has
+ * no check in the SQL, and the type below fails to compile when search adds a kind not listed here.
+ */
+export const CITATION_KINDS = ['entry', 'item', 'fact', 'answer', 'pattern', 'saved'] as const;
+export type CitationKind = (typeof CITATION_KINDS)[number];
+// A search hit kind not listed above is a compile error here.
+type _EverySearchKindIsCitable = SearchHit['kind'] extends CitationKind ? true : never;
+const _everySearchKindIsCitable: _EverySearchKindIsCitable = true;
+void _everySearchKindIsCitable;
+export interface ContextLine { n: number; kind: CitationKind; id: string; text: string }
 export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean }
 
 /**

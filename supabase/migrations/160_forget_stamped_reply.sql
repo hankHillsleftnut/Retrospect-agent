@@ -19,7 +19,12 @@
 -- committed (the check sees it, nothing saved) or it waits and its sweep finds
 -- the saved turn by `used`.
 -- No data rewritten, no model call. forget_entry's answer unchanged.
--- Order: 157, 158, 159, 160. Rollback: re-run 159's CREATE OR REPLACE, then
+-- (review 4) forget_entry's swept set is every key its DELETEs RETURN, not a hand
+-- list, and the sweeps run last (step 8): a saved link deleted with the entry now
+-- takes the replies that cited it. delete_integration_connection_data (158's body)
+-- gets the same sweeps. conversation_reply_save refuses any citation kind it can't check.
+-- Order: 157, 158, 159, 160. Rollback: re-run 159's CREATE OR REPLACE and 158's
+--   delete_integration_connection_data, then
 --   DROP FUNCTION IF EXISTS conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ);
 -- Files only: never applied by an agent.
 -- ============================================================================
@@ -46,6 +51,7 @@ DECLARE
     n_turns INT := 0; n_inferences INT := 0; n_actions INT := 0; n_references INT := 0;
     n_summaries INT := 0; n_legacy INT := 0; n_edges INT := 0; n_traces INT := 0; n_goals INT := 0; n_reads INT := 0; v_n INT;
     v_gone TEXT[];
+    v_ids TEXT[];
     v_type TEXT;
     c_inf TEXT[] := '{}'; c_fact TEXT[] := '{}'; c_goal TEXT[] := '{}'; v_claims TEXT[] := '{}';
     n_marked INT := 0; v_u user_understanding%ROWTYPE;
@@ -105,15 +111,22 @@ BEGIN
     SELECT COALESCE(array_agg(COALESCE(NULLIF(object_value->>'raw', ''), NULLIF(object_value->>'normalized', ''), NULLIF(object_value->>'text', '')) ORDER BY created_at, id), '{}')
       INTO c_fact FROM assertions WHERE user_id = p_user AND id = ANY(d_facts);
 
+    -- Every key deleted below is collected here (RETURNING), for step 8's sweeps.
+    v_gone := ARRAY[lower(p_raw::text)];
+
     -- 1. Weakened claims lose their edges to this entry and to the deleted
     --    claims. The excerpt lives on the edge row, so it goes with it.
-    DELETE FROM assertion_evidence
-     WHERE user_id = p_user AND assertion_id = ANY(w_facts) AND raw_content_id = p_raw;
-    GET DIAGNOSTICS v_n = ROW_COUNT; n_edges := n_edges + v_n;
+    WITH d AS (DELETE FROM assertion_evidence
+     WHERE user_id = p_user AND assertion_id = ANY(w_facts) AND raw_content_id = p_raw
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids; n_edges := n_edges + v_n;
 
-    DELETE FROM behavior_pattern_facts
-     WHERE user_id = p_user AND pattern_id = ANY(w_patterns) AND assertion_id = ANY(d_facts);
-    GET DIAGNOSTICS v_n = ROW_COUNT; n_edges := n_edges + v_n;
+    WITH d AS (DELETE FROM behavior_pattern_facts
+     WHERE user_id = p_user AND pattern_id = ANY(w_patterns) AND assertion_id = ANY(d_facts)
+     RETURNING pattern_id::text || ':' || assertion_id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids; n_edges := n_edges + v_n;
 
     UPDATE behavior_pattern_whys
        SET evidence_assertion_ids = ARRAY(SELECT x FROM unnest(evidence_assertion_ids) AS x WHERE x <> ALL(d_facts)),
@@ -121,30 +134,49 @@ BEGIN
      WHERE user_id = p_user AND id = ANY(w_whys) AND evidence_assertion_ids && d_facts;
     GET DIAGNOSTICS v_n = ROW_COUNT; n_edges := n_edges + v_n;
 
-    DELETE FROM answer_evidence
+    WITH d AS (DELETE FROM answer_evidence
      WHERE user_id = p_user AND answer_id = ANY(w_answers)
-       AND (raw_content_id = p_raw OR assertion_id = ANY(d_facts) OR pattern_id = ANY(d_patterns));
-    GET DIAGNOSTICS v_n = ROW_COUNT; n_edges := n_edges + v_n;
+       AND (raw_content_id = p_raw OR assertion_id = ANY(d_facts) OR pattern_id = ANY(d_patterns))
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids; n_edges := n_edges + v_n;
 
     -- 2. Claims whose support ran only through this entry: deleted, not
     --    retired, with their evidence rows. Answers first (they rest on facts
     --    and patterns), then whys (on patterns), patterns, facts.
-    DELETE FROM answer_evidence WHERE user_id = p_user AND answer_id = ANY(d_answers);
-    DELETE FROM question_answers WHERE user_id = p_user AND id = ANY(d_answers);
-    GET DIAGNOSTICS n_answers = ROW_COUNT;
+    WITH d AS (DELETE FROM answer_evidence WHERE user_id = p_user AND answer_id = ANY(d_answers)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM question_answers WHERE user_id = p_user AND id = ANY(d_answers)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_answers, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
-    DELETE FROM behavior_pattern_whys
-     WHERE user_id = p_user AND (id = ANY(d_whys) OR pattern_id = ANY(d_patterns));
-    GET DIAGNOSTICS n_whys = ROW_COUNT;
+    WITH d AS (DELETE FROM behavior_pattern_whys
+     WHERE user_id = p_user AND (id = ANY(d_whys) OR pattern_id = ANY(d_patterns))
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_whys, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
-    DELETE FROM behavior_pattern_facts
-     WHERE user_id = p_user AND (pattern_id = ANY(d_patterns) OR assertion_id = ANY(d_facts));
-    DELETE FROM behavior_patterns WHERE user_id = p_user AND id = ANY(d_patterns);
-    GET DIAGNOSTICS n_patterns = ROW_COUNT;
+    WITH d AS (DELETE FROM behavior_pattern_facts
+     WHERE user_id = p_user AND (pattern_id = ANY(d_patterns) OR assertion_id = ANY(d_facts))
+     RETURNING pattern_id::text || ':' || assertion_id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM behavior_patterns WHERE user_id = p_user AND id = ANY(d_patterns)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_patterns, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
-    DELETE FROM assertion_evidence WHERE user_id = p_user AND assertion_id = ANY(d_facts);
-    DELETE FROM assertions WHERE user_id = p_user AND id = ANY(d_facts);
-    GET DIAGNOSTICS n_facts = ROW_COUNT;
+    WITH d AS (DELETE FROM assertion_evidence WHERE user_id = p_user AND assertion_id = ANY(d_facts)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM assertions WHERE user_id = p_user AND id = ANY(d_facts)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_facts, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
     -- 2b. Goals the bridge made from the person's own words (156, BR.goals-bridge):
     --     origin_key 'fact:<assertion id>' from a deleted fact, or
@@ -169,11 +201,13 @@ BEGIN
                     OR ($3 = 'onboarding_profile' AND origin_key LIKE 'onboarding:%'))
         $q$ INTO c_goal USING p_user, d_facts, v_type;
         EXECUTE $q$
-            DELETE FROM goals WHERE user_id = $1
+            WITH d AS (DELETE FROM goals WHERE user_id = $1
                AND (origin_key = ANY(SELECT 'fact:' || f::text FROM unnest($2::uuid[]) AS f)
                     OR ($3 = 'onboarding_profile' AND origin_key LIKE 'onboarding:%'))
-        $q$ USING p_user, d_facts, v_type;
-        GET DIAGNOSTICS n_goals = ROW_COUNT;
+               RETURNING id::text AS k)
+            SELECT count(*)::int, COALESCE(array_agg(k), '{}') FROM d
+        $q$ INTO n_goals, v_ids USING p_user, d_facts, v_type;
+        v_gone := v_gone || v_ids;
     END IF;
 
     -- 3. The words: the person's turn(s) for this entry, the companion
@@ -198,38 +232,15 @@ BEGIN
         ) AS id
         FROM mine m
     )
+    , d AS (
     DELETE FROM conversation_turns t
      WHERE t.user_id = p_user
        AND (t.id IN (SELECT id FROM mine) OR t.id IN (SELECT id FROM replies WHERE id IS NOT NULL)
             -- (160) the reply stamped with this entry (BR1), wherever it sits in the order
-            OR (t.role = 'companion' AND t.raw_content_id = p_raw));
-    GET DIAGNOSTICS n_turns = ROW_COUNT;
-
-    -- A later companion reply that drew on the entry or on a claim deleted
-    -- above (its `used` list, written by reply.ts) can repeat their words: it
-    -- goes too. `used` is jsonb, so the schema sweep cannot see this edge; it
-    -- is listed by hand in tests/forget-entry.test.ts.
-    v_gone := ARRAY[p_raw::text] || d_facts::text[] || d_patterns::text[] || d_whys::text[] || d_answers::text[];
-    DELETE FROM conversation_turns t
-     WHERE t.user_id = p_user AND t.role = 'companion' AND jsonb_typeof(t.used) = 'array'
-       AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY(v_gone));
-    GET DIAGNOSTICS v_n = ROW_COUNT; n_turns := n_turns + v_n;
-
-    -- (160, review 3 H2) Retro's thread replies (app 041's journal_messages) that
-    -- cite anything this forget deletes: a fact learned from the entry can be
-    -- repeated in a reply as surely as the entry's words. The message each one
-    -- answered reads as silent. Dynamic: the table is the app's and may be absent.
-    IF to_regclass('public.journal_messages') IS NOT NULL THEN
-        EXECUTE $q$
-            WITH gone AS (
-                DELETE FROM journal_messages t
-                 WHERE t.user_id = $1 AND t.role = 'retro' AND jsonb_typeof(t.used) = 'array'
-                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY($2))
-                RETURNING t.reply_to
-            )
-            UPDATE journal_messages m SET reply_state = 'silent' FROM gone g WHERE m.id = g.reply_to
-        $q$ USING p_user, v_gone;
-    END IF;
+            OR (t.role = 'companion' AND t.raw_content_id = p_raw))
+     RETURNING t.id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_turns, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
     -- 4. Identity inferences: the entry leaves their support array; one left
     --    with no support at all goes (102's array has no key to cascade).
@@ -243,17 +254,21 @@ BEGIN
     SELECT ARRAY(SELECT id FROM touched WHERE cardinality(supporting_raw_content_ids) = 0) INTO v_empty_inferences;
     SELECT COALESCE(array_agg(content ORDER BY created_at, id), '{}') INTO c_inf
       FROM identity_inferences WHERE user_id = p_user AND id = ANY(v_empty_inferences);
-    DELETE FROM identity_inferences WHERE user_id = p_user AND id = ANY(v_empty_inferences);
-    GET DIAGNOSTICS n_inferences = ROW_COUNT;
+    WITH d AS (DELETE FROM identity_inferences WHERE user_id = p_user AND id = ANY(v_empty_inferences)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_inferences, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
     -- 5. Actions: one proposed from this entry and not yet carried out goes
     --    (its preview is the entry's words); a done, rejected, undone or
     --    failed one keeps its ledger line (class, status, who approved, when),
     --    unlinked and with its text scrubbed: preview, params and result
     --    (ledger.ts puts the preview in result.draft) are built from the entry.
-    DELETE FROM actions
-     WHERE user_id = p_user AND origin_raw_content_id = p_raw AND status IN ('proposed', 'approved');
-    GET DIAGNOSTICS n_actions = ROW_COUNT;
+    WITH d AS (DELETE FROM actions
+     WHERE user_id = p_user AND origin_raw_content_id = p_raw AND status IN ('proposed', 'approved')
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_actions, v_ids FROM d;
+    v_gone := v_gone || v_ids;
     UPDATE actions
        SET origin_raw_content_id = NULL, preview = '', params = '{}'::JSONB,
            result = CASE WHEN result IS NULL THEN NULL ELSE jsonb_build_object('forgotten', TRUE) END
@@ -263,16 +278,24 @@ BEGIN
     --    next run rebuilds them without the entry); the legacy pipeline's
     --    derived rows (insight_units, observations: content from the entry;
     --    pipeline_runs: an id list, the id leaves it).
-    DELETE FROM reference_items WHERE user_id = p_user AND raw_content_id = p_raw;
-    GET DIAGNOSTICS n_references = ROW_COUNT;
+    WITH d AS (DELETE FROM reference_items WHERE user_id = p_user AND raw_content_id = p_raw
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_references, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
-    DELETE FROM daily_summaries WHERE user_id = p_user AND p_raw = ANY(source_ids);
-    GET DIAGNOSTICS n_summaries = ROW_COUNT;
+    WITH d AS (DELETE FROM daily_summaries WHERE user_id = p_user AND p_raw = ANY(source_ids)
+     RETURNING user_id::text || ':' || day::text || ':' || domain::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_summaries, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
-    DELETE FROM insight_units WHERE user_id = p_user AND raw_content_id = p_raw;
-    GET DIAGNOSTICS v_n = ROW_COUNT; n_legacy := n_legacy + v_n;
-    DELETE FROM observations WHERE user_id = p_user AND raw_content_id = p_raw;
-    GET DIAGNOSTICS v_n = ROW_COUNT; n_legacy := n_legacy + v_n;
+    WITH d AS (DELETE FROM insight_units WHERE user_id = p_user AND raw_content_id = p_raw
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids; n_legacy := n_legacy + v_n;
+    WITH d AS (DELETE FROM observations WHERE user_id = p_user AND raw_content_id = p_raw
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids; n_legacy := n_legacy + v_n;
     UPDATE pipeline_runs SET raw_content_ids = array_remove(raw_content_ids, p_raw)
      WHERE user_id = p_user AND p_raw = ANY(raw_content_ids);
 
@@ -281,11 +304,13 @@ BEGIN
     --     the step outputs. The scope's rule: a trace with text goes. Every FK
     --     to a trace is SET NULL. A podcast trace names no entry (it holds the
     --     episode's inputs: KEPT_ON_FORGET, with the episode question).
-    DELETE FROM pipeline_run_traces
+    WITH d AS (DELETE FROM pipeline_run_traces
      WHERE user_id = p_user AND kind = 'ingest'
        AND jsonb_typeof(inputs_snapshot->'raw_content_ids') = 'array'
-       AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(inputs_snapshot->'raw_content_ids') r WHERE lower(r) = p_raw::text);
-    GET DIAGNOSTICS n_traces = ROW_COUNT;
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(inputs_snapshot->'raw_content_ids') r WHERE lower(r) = p_raw::text)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_traces, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
     -- 6d. (158, BR.goal-read) The goal read (goal_reads) is prose a strong model
     --     wrote from the person's evidence; it can repeat the entry's words in
@@ -299,8 +324,10 @@ BEGIN
     --     (evidence read before this commit) is refused at insert by the guard.
     INSERT INTO goal_forget_epoch (user_id, n) VALUES (p_user, 1)
         ON CONFLICT (user_id) DO UPDATE SET n = goal_forget_epoch.n + 1;
-    DELETE FROM goal_reads WHERE user_id = p_user;
-    GET DIAGNOSTICS n_reads = ROW_COUNT;
+    WITH d AS (DELETE FROM goal_reads WHERE user_id = p_user
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_reads, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
     -- 6c. (159, BR.forget-mark) Mark, do not rewrite, the understanding document:
     --     a new version = the latest + `forgotten` (one mark naming the deleted
@@ -330,6 +357,34 @@ BEGIN
     --    row. Remaining evidence rows for it cascade (108, 121, 142).
     DELETE FROM raw_content WHERE id = p_raw AND user_id = p_user;
 
+    -- 8. (160, review 4 H3) Replies that quoted anything this forget deleted.
+    --    v_gone is not a hand list: it is every key every DELETE above
+    --    RETURNED (the entry, the claims, their edges, the reference bank's
+    --    saved links, goals, inferences, actions, summaries, traces, reads,
+    --    turns), so a citation kind added later is covered the day its rows are
+    --    deleted here. Run last, so every step has contributed.
+    --    a) A companion turn (its `used`, written by reply.ts) can repeat their
+    --       words: it goes. `used` is jsonb, so the schema sweep cannot see this
+    --       edge; it is listed by hand in tests/forget-entry.test.ts.
+    DELETE FROM conversation_turns t
+     WHERE t.user_id = p_user AND t.role = 'companion' AND jsonb_typeof(t.used) = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY(v_gone));
+    GET DIAGNOSTICS v_n = ROW_COUNT; n_turns := n_turns + v_n;
+    --    b) (review 3 H2) Retro's thread replies (app 041's journal_messages): the
+    --       message each one answered reads as silent. Dynamic: the table is the
+    --       app's and may be absent.
+    IF to_regclass('public.journal_messages') IS NOT NULL THEN
+        EXECUTE $q$
+            WITH gone AS (
+                DELETE FROM journal_messages t
+                 WHERE t.user_id = $1 AND t.role = 'retro' AND jsonb_typeof(t.used) = 'array'
+                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY($2))
+                RETURNING t.reply_to
+            )
+            UPDATE journal_messages m SET reply_state = 'silent' FROM gone g WHERE m.id = g.reply_to
+        $q$ USING p_user, v_gone;
+    END IF;
+
     RETURN jsonb_build_object('already_gone', FALSE,
         'facts', n_facts, 'patterns', n_patterns, 'whys', n_whys, 'answers', n_answers,
         'turns', n_turns, 'inferences', n_inferences, 'actions', n_actions, 'references', n_references,
@@ -340,14 +395,115 @@ $$;
 REVOKE ALL ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) TO service_role;
 
+-- (review 4 M5) "The other forget": deleting an integration source's data. Re-declared
+-- from 158's body (the last declaration; 108 then 158), with the same two reply sweeps
+-- as forget_entry step 8, built from what its DELETEs RETURN (the source's entries, the
+-- saved links on them, the facts left with no evidence, the aliases and entities, the
+-- goal reads). The reference bank rows on those entries are deleted here, before the
+-- entries, so their ids are known (142's cascade would remove them unseen). The
+-- advisory lock stays AFTER the deletes, as 158 explains; the sweeps run after it.
+CREATE OR REPLACE FUNCTION delete_integration_connection_data(p_user_id UUID, p_connection_id UUID)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_gone TEXT[] := '{}';
+    v_ids TEXT[];
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM integration_connections WHERE id = p_connection_id AND user_id = p_user_id
+    ) THEN
+        RAISE EXCEPTION 'integration connection not found';
+    END IF;
+
+    INSERT INTO integration_audit_events (user_id, connection_id, actor_type, event_type, event_data)
+    VALUES (p_user_id, p_connection_id, 'worker', 'connection_data_deleted', '{}');
+
+    WITH d AS (DELETE FROM entity_aliases
+    WHERE user_id = p_user_id
+      AND source_item_id IN (SELECT id FROM source_items WHERE connection_id = p_connection_id)
+     RETURNING id::text AS k)
+    SELECT COALESCE(array_agg(k), '{}') INTO v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM reference_items
+    WHERE user_id = p_user_id
+      AND raw_content_id IN (SELECT id FROM raw_content WHERE user_id = p_user_id
+                              AND source_item_id IN (SELECT id FROM source_items WHERE connection_id = p_connection_id))
+     RETURNING id::text AS k)
+    SELECT COALESCE(array_agg(k), '{}') INTO v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM raw_content
+    WHERE user_id = p_user_id
+      AND source_item_id IN (SELECT id FROM source_items WHERE connection_id = p_connection_id)
+     RETURNING id::text AS k)
+    SELECT COALESCE(array_agg(k), '{}') INTO v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    DELETE FROM integration_connections WHERE id = p_connection_id AND user_id = p_user_id;
+    WITH d AS (DELETE FROM assertions a
+    WHERE a.user_id = p_user_id
+      AND a.assertion_kind <> 'user_confirmed'
+      AND NOT EXISTS (
+          SELECT 1 FROM assertion_evidence ae WHERE ae.assertion_id = a.id
+      )
+     RETURNING a.id::text AS k)
+    SELECT COALESCE(array_agg(k), '{}') INTO v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM entities e
+    WHERE e.user_id = p_user_id
+      AND e.entity_type <> 'identity'
+      AND NOT EXISTS (SELECT 1 FROM entity_aliases ea WHERE ea.entity_id = e.id)
+      AND NOT EXISTS (
+          SELECT 1 FROM assertions a
+          WHERE a.subject_entity_id = e.id OR a.object_entity_id = e.id
+      )
+     RETURNING e.id::text AS k)
+    SELECT COALESCE(array_agg(k), '{}') INTO v_ids FROM d;
+    v_gone := v_gone || v_ids;
+
+    -- 158: a stored or in-flight read may hold this source's words. The lock comes
+    -- AFTER the deletes above: forget_entry holds a raw_content row while it waits
+    -- for this lock, so taking it first could deadlock on that row.
+    PERFORM pg_advisory_xact_lock(hashtextextended('forget_entry:' || p_user_id::text, 0));
+    INSERT INTO goal_forget_epoch (user_id, n) VALUES (p_user_id, 1)
+        ON CONFLICT (user_id) DO UPDATE SET n = goal_forget_epoch.n + 1;
+    WITH d AS (DELETE FROM goal_reads WHERE user_id = p_user_id RETURNING id::text AS k)
+    SELECT COALESCE(array_agg(k), '{}') INTO v_ids FROM d;
+    v_gone := v_gone || v_ids;
+
+    -- (160) The same two reply sweeps as forget_entry step 8.
+    DELETE FROM conversation_turns t
+     WHERE t.user_id = p_user_id AND t.role = 'companion' AND jsonb_typeof(t.used) = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY(v_gone));
+    IF to_regclass('public.journal_messages') IS NOT NULL THEN
+        EXECUTE $q$
+            WITH gone AS (
+                DELETE FROM journal_messages t
+                 WHERE t.user_id = $1 AND t.role = 'retro' AND jsonb_typeof(t.used) = 'array'
+                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY($2))
+                RETURNING t.reply_to
+            )
+            UPDATE journal_messages m SET reply_state = 'silent' FROM gone g WHERE m.id = g.reply_to
+        $q$ USING p_user_id, v_gone;
+    END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION delete_integration_connection_data(UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION delete_integration_connection_data(UUID, UUID) TO service_role;
+
 -- The reply's companion turn (src/conversation/reply.ts), saved only if everything
 -- it rests on still exists, atomically with forget_entry (review 3, M4).
 -- Lock order matches forget_entry's (the entry row, then the advisory lock), so
 -- the two never deadlock: the answered entry is share-locked first (the insert's
 -- foreign key would take that lock anyway), then forget_entry's per-person lock.
--- Cited kinds checked: entry/item/raw_content (raw_content), fact (assertions),
--- answer (question_answers), pattern (behavior_patterns). A 'turn'/'said_today'
--- citation (an id no forget matches) is refused. Anything else is not checked.
+-- Fail closed (review 4 H3): only kinds on the allow-list can be saved, each checked
+-- against its table: entry/item/raw_content (raw_content), fact (assertions), answer
+-- (question_answers), pattern (behavior_patterns), saved (reference_items). Any other
+-- kind ('turn', 'said_today', or one added later) is refused: nothing saved. A new
+-- kind needs a check here, in app 041's thread_reply_finish and in
+-- tests/citation-kinds.test.ts (which fails until it has one).
 --   { saved: true, id } | { saved: false }
 CREATE OR REPLACE FUNCTION conversation_reply_save(p_user UUID, p_text TEXT, p_used JSONB, p_raw UUID, p_created_at TIMESTAMPTZ)
 RETURNS JSONB
@@ -369,7 +525,9 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('forget_entry:' || p_user::text, 0));
     IF EXISTS (
         SELECT 1 FROM jsonb_array_elements(v_used) u
-         WHERE (u->>'kind') IN ('turn', 'said_today')
+         WHERE COALESCE(u->>'kind', '') NOT IN ('entry', 'item', 'raw_content', 'fact', 'answer', 'pattern', 'saved')
+            OR ((u->>'kind') = 'saved'
+                AND NOT EXISTS (SELECT 1 FROM reference_items ri WHERE ri.user_id = p_user AND ri.id::text = lower(u->>'id')))
             OR ((u->>'kind') IN ('entry', 'item', 'raw_content')
                 AND NOT EXISTS (SELECT 1 FROM raw_content r WHERE r.user_id = p_user AND r.id::text = lower(u->>'id')))
             OR ((u->>'kind') = 'fact'

@@ -226,6 +226,52 @@ test('(a, 160 H2) Retro\'s thread replies (the app\'s journal_messages) citing t
   await db.exec(`DROP TABLE journal_messages`);
 });
 
+test('(a, 160 review 4 H3) a reply citing a saved link deleted with the entry goes: thread reply, companion turn; the message reads silent', async () => {
+  await db.exec(`CREATE TABLE IF NOT EXISTS journal_messages (id UUID PRIMARY KEY, user_id UUID NOT NULL, role TEXT NOT NULL, used JSONB NOT NULL DEFAULT '[]', reply_to UUID, reply_state TEXT, text TEXT)`);
+  const p = await person();
+  const e = await p.item('https://example.com/ivf-clinics compare these');
+  const e2 = await p.item('https://example.com/other');
+  const ri = await one(`INSERT INTO reference_items (user_id, raw_content_id, url, title) VALUES ($1, $2, 'https://example.com/ivf-clinics', 'IVF clinics compared') RETURNING id`, [p.user, e]);
+  const ri2 = await one(`INSERT INTO reference_items (user_id, raw_content_id, url, title) VALUES ($1, $2, 'https://example.com/other', 'Other') RETURNING id`, [p.user, e2]);
+  const m1 = '50000000-0000-4000-8000-0000000000a1', m2 = '50000000-0000-4000-8000-0000000000a2';
+  for (const m of [m1, m2]) await db.query(`INSERT INTO journal_messages (id, user_id, role, reply_state) VALUES ($1, $2, 'person', 'done')`, [m, p.user]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'You saved IVF clinics compared.')`, [p.user, JSON.stringify([{ kind: 'saved', id: ri }]), m1]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Other.')`, [p.user, JSON.stringify([{ kind: 'saved', id: ri2 }]), m2]);
+  await p.turn('person', 'what was that article', null, '2026-11-01T09:00:00Z');
+  const turn = await p.turn('companion', 'You saved IVF clinics compared.', null, '2026-11-01T09:00:00.001Z', [{ kind: 'saved', id: ri }]);
+  const report = await forget(p.user, e);
+  assert.equal(await count(`reference_items WHERE id = $1`, [ri]), 0);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [turn]), 0, 'the companion turn that quoted the link goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND text LIKE '%IVF%'`, []), 0, 'the thread reply that quoted it goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND user_id = $1`, [p.user]), 1, 'a reply citing another link stays');
+  assert.deepEqual((await db.query<{ reply_state: string }>(`SELECT reply_state FROM journal_messages WHERE id IN ($1, $2) ORDER BY id`, [m1, m2])).rows.map((r) => r.reply_state), ['silent', 'done']);
+  assert.ok(report.deleted.turns >= 1);
+  await db.exec(`DROP TABLE journal_messages`);
+});
+
+test('(160 review 4 M5) deleting an integration source sweeps replies that quoted its items, links or orphaned facts', async () => {
+  await db.exec(`CREATE TABLE IF NOT EXISTS journal_messages (id UUID PRIMARY KEY, user_id UUID NOT NULL, role TEXT NOT NULL, used JSONB NOT NULL DEFAULT '[]', reply_to UUID, reply_state TEXT, text TEXT)`);
+  const p = await person();
+  const conn = await one(`INSERT INTO integration_connections (user_id, provider_id, collection_mode) VALUES ($1, 'test-source', 'oauth_api') RETURNING id`, [p.user]);
+  const si = await one(`INSERT INTO source_items (user_id, connection_id, provider_object_type, provider_object_id, canonical_type, normalizer_version) VALUES ($1, $2, 'email', 'x1', 'message', 'v1') RETURNING id`, [p.user, conn]);
+  const item = await one(`INSERT INTO raw_content (user_id, content_type, content, source_item_id) VALUES ($1, 'email', 'Dr Lee: your results are in', $2) RETURNING id`, [p.user, si]);
+  const kept = await p.item('my own journal words');
+  const m1 = '50000000-0000-4000-8000-0000000000b1', m2 = '50000000-0000-4000-8000-0000000000b2';
+  for (const m of [m1, m2]) await db.query(`INSERT INTO journal_messages (id, user_id, role, reply_state) VALUES ($1, $2, 'person', 'done')`, [m, p.user]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Dr Lee wrote that your results are in.')`, [p.user, JSON.stringify([{ kind: 'entry', id: item }]), m1]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Your own words.')`, [p.user, JSON.stringify([{ kind: 'entry', id: kept }]), m2]);
+  await p.turn('person', 'any news from the clinic', null, '2026-11-01T09:00:00Z');
+  const turn = await p.turn('companion', 'Dr Lee wrote that your results are in.', null, '2026-11-01T09:00:00.001Z', [{ kind: 'item', id: item }]);
+  await db.exec('SET ROLE service_role');
+  try { await db.query(`SELECT delete_integration_connection_data($1, $2)`, [p.user, conn]); } finally { await db.exec('RESET ROLE'); }
+  assert.equal(await count(`raw_content WHERE id = $1`, [item]), 0);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [turn]), 0, 'the companion turn quoting the email goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND text LIKE '%Dr Lee%'`, []), 0, 'the thread reply quoting it goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND user_id = $1`, [p.user]), 1, 'a reply quoting their own entry stays');
+  assert.deepEqual((await db.query<{ reply_state: string }>(`SELECT reply_state FROM journal_messages WHERE id IN ($1, $2) ORDER BY id`, [m1, m2])).rows.map((r) => r.reply_state), ['silent', 'done']);
+  await db.exec(`DROP TABLE journal_messages`);
+});
+
 test('(a) a retired claim whose words came only from the entry goes too, and what rested on it', async () => {
   const p = await person();
   const e = await p.item('a thing I said once');
