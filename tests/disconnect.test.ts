@@ -1,0 +1,123 @@
+/**
+ * Security sweep 15 Nov, P4, with founder decision F266: "If they disconnect a source, it should just stop
+ * streaming information to it, but don't disconnect, don't get rid of any of the information."
+ *
+ * Runs on the real migrations (PGlite). After a disconnect: the scheduler finds nothing to sync, queued syncs
+ * are cancelled, the grant was revoked, the stored token is gone, and every other row the person has is
+ * exactly as it was.
+ */
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
+import { supabaseOnPglite } from './support/supabase-on-pglite';
+import { supabase } from '../src/db/supabase';
+import { defaultDisconnectDeps, disconnectConnection, type DisconnectDeps } from '../src/integrations/disconnect';
+import { revokeConnectionGrant, type RevokeDeps } from '../src/integrations/revoke';
+
+let db: PGlite;
+before(async () => {
+  ({ db } = await freshDatabase());
+  const fake = supabaseOnPglite(db);
+  Object.assign(supabase, { from: fake.from, rpc: fake.rpc });
+});
+
+const one = async (sql: string, params: unknown[]) => (await db.query<{ id: string }>(sql, params)).rows[0]!.id;
+
+async function connectedSource(user: string, provider = 'google_docs') {
+  const connection = await one(
+    `INSERT INTO integration_connections (user_id, provider_id, collection_mode, status) VALUES ($1, $2, 'oauth_api', 'connected') RETURNING id`, [user, provider]);
+  await db.query(`INSERT INTO integration_credentials (user_id, connection_id, encrypted_credentials, encrypted_data_key, key_id) VALUES ($1, $2, 'sealed', 'sealed-key', 'k1')`, [user, connection]);
+  await db.query(`INSERT INTO integration_jobs (user_id, connection_id, job_type, status) VALUES ($1, $2, 'incremental_sync', 'queued'), ($1, $2, 'initial_backfill', 'completed')`, [user, connection]);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, 'journal_entry', 'a doc they wrote', $2::jsonb)`, [user, JSON.stringify({ connection_id: connection })]);
+  return connection;
+}
+
+/** Row counts of every public table with a user_id, for one person, except the one the disconnect empties. */
+async function everythingElse(user: string): Promise<Record<string, string>> {
+  const { rows: tables } = await db.query<{ table_name: string }>(
+    `SELECT c.table_name FROM information_schema.columns c JOIN information_schema.tables t USING (table_schema, table_name)
+     WHERE c.table_schema = 'public' AND c.column_name = 'user_id' AND t.table_type = 'BASE TABLE' AND c.table_name <> 'integration_credentials'`);
+  const out: Record<string, string> = {};
+  for (const { table_name } of tables) {
+    const { rows } = await db.query<{ n: string; digest: string }>(
+      `SELECT count(*)::text AS n, coalesce(md5(string_agg(to_jsonb(x)::text, ',' ORDER BY to_jsonb(x)::text)), '') AS digest
+       FROM (SELECT * FROM "${table_name}" WHERE user_id = $1) x`, [user]);
+    out[table_name] = `${rows[0]!.n}:${rows[0]!.digest}`;
+  }
+  return out;
+}
+
+function withRevoke(revoke: DisconnectDeps['revoke']): DisconnectDeps & { logs: Record<string, unknown>[] } {
+  const logs: Record<string, unknown>[] = [];
+  return { ...defaultDisconnectDeps, revoke, log: (l) => logs.push(l), logs };
+}
+
+test('disconnect: no more syncs, the token is gone, and the data is untouched (F266)', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const revoked: string[] = [];
+  const deps = withRevoke(async (_u, c) => { revoked.push(c); return { revoked: 1, failed: 0, skipped: 0 }; });
+
+  const dataBefore = await everythingElse(user);
+  const result = await disconnectConnection(user, connection, deps);
+  assert.equal(result.outcome, 'disconnected');
+  assert.deepEqual(revoked, [connection], 'the grant was revoked at the provider');
+
+  // No new syncs: the scheduler only picks `connected`, and the queued sync was cancelled.
+  const { rows: due } = await db.query(`SELECT id FROM integration_connections WHERE status = 'connected' AND user_id = $1`, [user]);
+  assert.equal(due.length, 0);
+  const { rows: jobs } = await db.query<{ job_type: string; status: string }>(`SELECT job_type, status FROM integration_jobs WHERE connection_id = $1 ORDER BY job_type`, [connection]);
+  assert.deepEqual(jobs, [{ job_type: 'incremental_sync', status: 'cancelled' }, { job_type: 'initial_backfill', status: 'completed' }].sort((a, b) => a.job_type.localeCompare(b.job_type)));
+
+  // The token is gone.
+  const { rows: tokens } = await db.query(`SELECT 1 FROM integration_credentials WHERE connection_id = $1`, [connection]);
+  assert.equal(tokens.length, 0);
+
+  // The data is untouched: every row the person has, apart from the token, the connection's status and the
+  // cancelled job, is byte for byte as before.
+  const dataAfter = await everythingElse(user);
+  for (const table of Object.keys(dataBefore)) {
+    if (table === 'integration_connections' || table === 'integration_jobs') continue;
+    assert.equal(dataAfter[table], dataBefore[table], `${table} changed on disconnect`);
+  }
+  const { rows: kept } = await db.query(`SELECT 1 FROM raw_content WHERE user_id = $1 AND content = 'a doc they wrote'`, [user]);
+  assert.equal(kept.length, 1, 'what the source brought in is still there');
+  const { rows: conn } = await db.query(`SELECT 1 FROM integration_connections WHERE id = $1`, [connection]);
+  assert.equal(conn.length, 1, 'the connection row stays (its data hangs off it)');
+});
+
+test('a failed revoke still deletes the token, and the reason is logged', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const deps = withRevoke(async () => { throw new Error('provider down'); });
+  await disconnectConnection(user, connection, deps);
+  const { rows } = await db.query(`SELECT 1 FROM integration_credentials WHERE connection_id = $1`, [connection]);
+  assert.equal(rows.length, 0);
+  const note = deps.logs.find((l) => l.event === 'integration_disconnect_revoke_not_done');
+  assert.match(String(note?.reason), /provider down/);
+});
+
+test("someone else's connection, or none, is not found and nothing changes", async () => {
+  const owner = await insertUser(db);
+  const other = await insertUser(db);
+  const connection = await connectedSource(owner);
+  const deps = withRevoke(async () => { throw new Error('must not be called'); });
+  assert.deepEqual(await disconnectConnection(other, connection, deps), { outcome: 'not_found' });
+  const { rows } = await db.query<{ status: string }>(`SELECT status FROM integration_connections WHERE id = $1`, [connection]);
+  assert.equal(rows[0]!.status, 'connected');
+  const { rows: tokens } = await db.query(`SELECT 1 FROM integration_credentials WHERE connection_id = $1`, [connection]);
+  assert.equal(tokens.length, 1);
+});
+
+test('a Google grant still used by another live Google connection is kept; the last disconnect revokes it', async () => {
+  const revoked: string[] = [];
+  const deps: RevokeDeps = {
+    listConnections: async () => [{ id: 'a', provider_id: 'gmail', status: 'connected' }, { id: 'b', provider_id: 'youtube', status: 'disconnected' }],
+    loadCredentials: async () => ({ refresh_token: 'rt-shared' }),
+    revokeGoogleToken: async (t) => { revoked.push(t); return true; },
+  };
+  assert.deepEqual(await revokeConnectionGrant('u', 'b', deps), { revoked: 0, failed: 0, skipped: 0 });
+  const last: RevokeDeps = { ...deps, listConnections: async () => [{ id: 'a', provider_id: 'gmail', status: 'disconnected' }, { id: 'b', provider_id: 'youtube', status: 'disconnected' }] };
+  assert.deepEqual(await revokeConnectionGrant('u', 'a', last), { revoked: 1, failed: 0, skipped: 0 });
+  assert.deepEqual(revoked, ['rt-shared']);
+});
