@@ -135,15 +135,20 @@ test('#170: a name after the first word must be one they wrote: "Johnny" is not 
   assert.equal(titleIssue('Moving plans with John', 'Had lunch with John, we talked about the move and planning.'), null);
 });
 
-test('#170: a reply that is not JSON keeps its usage, and the title records what it cost', async () => {
+test('#170: a reply that is not JSON keeps its usage, and the title records what it cost', async (t) => {
   assert.throws(() => parseJsonReply('not json at all', { inputTokens: 7, outputTokens: 3 }), (e: unknown) =>
     e instanceof JsonReplyError && e.usage.inputTokens === 7 && e.usage.outputTokens === 3);
   const c = gate.cases[1]!;
-  const garbled: TitleModel = async () => { throw new JsonReplyError('Failed to parse JSON from Claude.', { inputTokens: 260, outputTokens: 60 }); };
+  const warn = t.mock.method(console, 'warn', () => {});
+  const log = t.mock.method(console, 'log', () => {});
+  const error = t.mock.method(console, 'error', () => {});
+  const garbled: TitleModel = async () => ({ data: parseJsonReply('PRIVATE_TITLE_SENTINEL_M4', u), usage: u });
   const r = await writeTitle([c.text], { model: garbled });
   assert.deepEqual([r.title, r.reason, r.attempts], [null, 'the model did not answer', 1]);
   assert.deepEqual(r.usage, { inputTokens: 260, outputTokens: 60 });
   assert.ok(titleCostUsd(r) > 0, 'the spend is recorded');
+  assert.doesNotMatch(titleCostLine(r), /PRIVATE_TITLE_SENTINEL_M4/);
+  assert.deepEqual([warn.mock.callCount(), log.mock.callCount(), error.mock.callCount()], [0, 0, 0]);
 });
 
 test('tidying: quotes and a closing full stop go, the first letter is capital, one line', () => {

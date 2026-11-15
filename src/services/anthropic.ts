@@ -98,10 +98,10 @@ export async function claudeJsonCompletion<T>(
   return { data: parseJsonReply<T>(text, usage), usage };
 }
 
-/** A reply that was paid for but held no JSON: carries the call's usage so the spend is still recorded (#170). */
+/** A paid reply with no usable JSON: keeps counts for diagnostics and spend, never the reply or nested error. */
 export class JsonReplyError extends Error {
-  constructor(message: string, readonly usage: ClaudeUsage) {
-    super(message);
+  constructor(readonly usage: ClaudeUsage, readonly replyLength: number) {
+    super('Failed to parse JSON from Claude.');
     this.name = 'JsonReplyError';
   }
 }
@@ -110,13 +110,8 @@ export class JsonReplyError extends Error {
 export function parseJsonReply<T>(text: string, usage: ClaudeUsage): T {
   try {
     return JSON.parse(extractJsonBlock(text)) as T;
-  } catch (err) {
-    throw new JsonReplyError(
-      `Failed to parse JSON from Claude. Raw text:\n${text.slice(0, 800)}\nError: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-      usage
-    );
+  } catch {
+    throw new JsonReplyError(usage, text.length);
   }
 }
 
@@ -155,5 +150,5 @@ export function extractJsonBlock(text: string): string {
   for (let k = objects.length - 1; k >= 0; k--) {
     try { JSON.parse(objects[k]!); return objects[k]!; } catch { /* try the one before */ }
   }
-  throw new Error(`No JSON object found in Claude response. Got: ${trimmed.slice(0, 200)}`);
+  throw new Error('No JSON object found in Claude response.');
 }

@@ -174,7 +174,7 @@ export type ResearchAction =
 export function vetResearch(state: QuestionState, pool: PoolItem[], reply: Record<string, unknown>): ResearchAction {
   const verdict = String(reply?.verdict ?? '');
   const byHandle = new Map(pool.map((i) => [i.handle, i]));
-  // Said to the person, whatever the model wrote (change 20, F99).
+  // Preserve the model's pronouns; changing them can change a cited fact.
   const text = typeof reply?.answer === 'string' ? toSecondPerson(reply.answer.trim()).slice(0, MAX_ANSWER_CHARS) : '';
 
   if (verdict === 'unchanged' || verdict === 'no_basis') return { kind: verdict, dropped: [] };
