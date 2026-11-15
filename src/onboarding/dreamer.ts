@@ -6,18 +6,29 @@
  * started in the background only when the read has stored enough new rows,
  * the last round is old enough, the person is under the round cap, and the
  * spend cap allows; one round per person at a time. The page sees the round's
- * lines on its next poll. Nothing is written to the database: the lines live in
- * memory for an hour after the last poll and are gone on a restart (the page
- * then gets them again from the next round, or none: it never needs them).
+ * lines on its next poll. The lines live in memory for an hour after the last
+ * poll. The round cap does not (review M1): each round is marked first in the
+ * spend ledger ($0, model 'dreaming_round', no content), and the count of marks
+ * is read before every round, so a restart, a second instance or an hour's gap
+ * never gives a person more than `DREAM_LIMITS.rounds` rounds. A mark that
+ * can't be read or written stops the round (fail closed). Line ids are stable
+ * per person and fact, so a line made again after a restart is the same line
+ * to the app, never a second one.
+ *
+ * Only rows whose source is still connected are read (review L3), and calendar
+ * rows carry the connector's own attendee count (review L2).
  */
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
+
+/** The ledger mark each round leaves before it runs (review M1): $0, no content, counted for the per-person cap. */
+export const ROUND_MARK = 'dreaming_round';
 import {
   DREAM_LIMITS, DREAM_TTL_MS, NEW_ROWS_FOR_ROUND, ROUND_EVERY_MS,
-  calendarCandidates, calendarWindow, checkRound, dreamLogLine, lineId, mailCandidates, peopleWords, readEvent, readMail,
+  calendarCandidates, checkRound, localDay, personOffset, dreamLogLine, lineId, mailCandidates, peopleWords, readEvent, readMail,
   type DreamLine, type DreamSource, type ReadEvent, type ReadMail, type ReadRow, type RoundModels, type RoundResult,
 } from './dreaming';
 
@@ -47,6 +58,10 @@ export interface DreamerDeps {
   readingNow: (userId: string) => Promise<boolean>;
   checkSpend: (userId: string) => Promise<{ allowed: boolean }>;
   recordSpend: (userId: string, cost: RoundResult['cost']) => Promise<unknown>;
+  /** Rounds this person has ever been given (ledger marks). Throws when it can't be read. */
+  roundsUsed: (userId: string) => Promise<number>;
+  /** Marks one round, before it runs. Throws when it can't be written. */
+  markRound: (userId: string) => Promise<void>;
   models?: RoundModels;
   now?: () => number;
   log?: (line: string) => void;
@@ -56,13 +71,26 @@ export const defaultDreamerDeps: DreamerDeps = {
   loadRows: async (userId) => {
     const { data, error } = await supabase
       .from(Tables.RAW_CONTENT)
-      .select('id,content_type,content,metadata,created_at')
+      .select('id,content_type,content,metadata,created_at,source_item_id')
       .eq('user_id', userId)
       .in('content_type', ['calendar', 'gmail'])
       .order('created_at', { ascending: false })
       .limit(DREAM_LIMITS.rows);
     if (error) throw new Error(`could not read the rows code=${error.code ?? 'unknown'}`);
-    return (data ?? []) as ReadRow[];
+    const rows = (data ?? []) as Array<ReadRow & { source_item_id: string | null }>;
+    const itemIds = [...new Set(rows.map((r) => r.source_item_id).filter((x): x is string => Boolean(x)))];
+    if (itemIds.length === 0) return [];
+    const [items, connections] = await Promise.all([
+      supabase.from(Tables.SOURCE_ITEMS).select('id,connection_id,normalized_data').in('id', itemIds),
+      supabase.from(Tables.INTEGRATION_CONNECTIONS).select('id,status').eq('user_id', userId),
+    ]);
+    if (items.error) throw new Error(`could not read the items code=${items.error.code ?? 'unknown'}`);
+    if (connections.error) throw new Error(`could not read the connections code=${connections.error.code ?? 'unknown'}`);
+    return connectedRows(
+      rows,
+      (items.data ?? []) as Array<{ id: string; connection_id: string; normalized_data: Record<string, unknown> | null }>,
+      (connections.data ?? []) as Array<{ id: string; status: string }>,
+    );
   },
   readingNow: async (userId) => {
     const { count, error } = await supabase.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running']);
@@ -71,7 +99,38 @@ export const defaultDreamerDeps: DreamerDeps = {
   },
   checkSpend: (userId) => checkDailySpend(userId),
   recordSpend: (userId, cost) => recordSpend(userId, 'onboarding_dreaming', cost),
+  roundsUsed: async (userId) => {
+    const { count, error } = await supabase.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true })
+      .eq('user_id', userId).eq('kind', 'onboarding_dreaming').eq('model', ROUND_MARK);
+    if (error) throw new Error(`could not count the rounds code=${error.code ?? 'unknown'}`);
+    return count ?? 0;
+  },
+  markRound: async (userId) => {
+    const { error } = await supabase.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at: new Date().toISOString(), kind: 'onboarding_dreaming', usd: 0, model: ROUND_MARK });
+    if (error) throw new Error(`could not mark the round code=${error.code ?? 'unknown'}`);
+  },
 };
+
+/**
+ * Pure: the rows whose source item belongs to a connection that is still connected (review L3), each calendar row
+ * with the connector's attendee count (review L2). A row without its item or connection is left out.
+ */
+export function connectedRows(
+  rows: Array<ReadRow & { source_item_id?: string | null }>,
+  items: Array<{ id: string; connection_id: string; normalized_data: Record<string, unknown> | null }>,
+  connections: Array<{ id: string; status: string }>,
+): ReadRow[] {
+  const live = new Set(connections.filter((c) => c.status === 'connected').map((c) => c.id));
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const out: ReadRow[] = [];
+  for (const { source_item_id: itemId, ...row } of rows) {
+    const item = itemId ? byId.get(itemId) : undefined;
+    if (!item || !live.has(item.connection_id)) continue;
+    const count = item.normalized_data?.attendee_count;
+    out.push(row.content_type === 'calendar' ? { ...row, attendees: typeof count === 'number' ? count : null } : row);
+  }
+  return out;
+}
 
 /** Pure: whether a new round may start now. */
 export function roundDue(s: Pick<PersonState, 'rounds' | 'rowsCounted' | 'lastRoundAt' | 'running' | 'lines'>, rows: number, now: number): boolean {
@@ -102,15 +161,11 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
       log('[dreaming] round skipped: over the spending limit');
       return;
     }
-    const upcoming = calendarWindow(events, at);
     const result = await checkRound({
       candidates,
-      events: upcoming.ahead ? upcoming.events : [],
       people: peopleWords(rows),
       seen: s.seen,
-      asOf: at.toISOString().slice(0, 10),
-      // the model's title lines once, on the first round with a coming week
-      allowTitleLines: upcoming.ahead && ![...s.seen].some((k) => k.startsWith('title.')),
+      asOf: localDay(at, personOffset(events)),
     }, deps.models);
     for (const c of result.lines) {
       if (s.lines.length >= DREAM_LIMITS.lines) break;
@@ -133,6 +188,13 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
     if (!s) {
       s = { lines: [], seen: new Set(), rounds: 0, rowsCounted: 0, lastRoundAt: 0, running: false, touchedAt: t, sources: [], reading: false };
       people.set(userId, s);
+      // the cap is the ledger's, not this memory's: a person met again after a restart starts where they were
+      try {
+        s.rounds = await deps.roundsUsed(userId);
+      } catch {
+        s.rounds = DREAM_LIMITS.rounds;
+        log('[dreaming] rounds unreadable: no round this hour');
+      }
     }
     s.touchedAt = t;
     let settled: Promise<void> = Promise.resolve();
@@ -152,7 +214,17 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
       state.rounds += 1;
       state.lastRoundAt = t;
       state.rowsCounted = rows.length;
-      settled = round(userId, state, rows)
+      settled = (async () => {
+        // read the ledger again and mark first: another instance may have run a round meanwhile
+        const used = await deps.roundsUsed(userId);
+        if (used >= DREAM_LIMITS.rounds) {
+          state.rounds = DREAM_LIMITS.rounds;
+          return;
+        }
+        state.rounds = used + 1;
+        await deps.markRound(userId);
+        await round(userId, state, rows);
+      })()
         .catch(() => log('[dreaming] round failed'))
         .finally(() => { state.running = false; });
     }

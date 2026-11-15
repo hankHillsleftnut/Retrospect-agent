@@ -4,17 +4,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  DREAM_LIMITS, calendarCandidates, checkRound, dreamLineIssue, dreamLogLine, mailCandidates, parseWhen, peopleWords, readEvent, readMail,
+  DREAM_LIMITS, calendarCandidates, calendarWindow, checkRound, dreamLineIssue, dreamLogLine, dreamPrivateTopic, localDay, mailCandidates,
+  parseWhen, peopleWords, personOffset, readEvent, readMail,
   type Candidate, type ReadEvent, type ReadMail, type ReadRow, type RoundModels,
 } from '../src/onboarding/dreaming';
-import { makeDreamer, roundDue } from '../src/onboarding/dreamer';
+import { ROUND_MARK, connectedRows, makeDreamer, roundDue, type DreamerDeps } from '../src/onboarding/dreamer';
+import * as dreamingModule from '../src/onboarding/dreaming';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { makeOnboardingRouter } from '../src/routes/onboarding';
 
 const gate = JSON.parse(readFileSync(join(__dirname, 'fixtures/gates/o-dreaming.json'), 'utf8')) as {
   people: string[];
-  cases: Array<{ id: string; kind: string; text: string; evidence: string; expect: 'keep' | 'refuse' | 'known_gap' }>;
+  cases: Array<{ id: string; kind: string; text: string; evidence: string; expect: 'keep' | 'refuse' }>;
+  title_reads: Array<{ id: string; about: string; title: string; attendees: number }>;
 };
 const PEOPLE = new Set(gate.people);
 const usage = { inputTokens: 10, outputTokens: 5 };
@@ -23,7 +26,7 @@ const usage = { inputTokens: 10, outputTokens: 5 };
 const NOW = new Date('2026-11-18T08:00:00Z');
 
 let n = 0;
-function cal(day: string, time: string | null, title: string, opts: { with?: string[]; minutes?: number; repeats?: boolean } = {}): ReadRow {
+function cal(day: string, time: string | null, title: string, opts: { with?: string[]; minutes?: number; repeats?: boolean; attendees?: number } = {}): ReadRow {
   const start = time ? `${day}T${time}:00-08:00` : `${day}T00:00:00Z`;
   const endMs = time ? Date.parse(start) + (opts.minutes ?? 30) * 60000 : Date.parse(start) + 86400000;
   const end = time ? new Date(endMs).toISOString() : new Date(endMs).toISOString();
@@ -31,7 +34,7 @@ function cal(day: string, time: string | null, title: string, opts: { with?: str
   if (opts.with?.length) lines.push(`With: ${opts.with.join(', ')}`);
   if (opts.repeats) lines.push('Repeats');
   lines.push('Calendar: me@example.com');
-  return { id: `c${++n}`, content_type: 'calendar', content: lines.join('\n'), metadata: { source: 'google_calendar' }, created_at: NOW.toISOString() };
+  return { id: `c${++n}`, content_type: 'calendar', content: lines.join('\n'), metadata: { source: 'google_calendar' }, created_at: NOW.toISOString(), attendees: opts.attendees ?? opts.with?.length ?? 0 };
 }
 function mail(labels: string[], thread = `t${++n}`, from = 'Updates <noreply@shop.example>'): ReadRow {
   return { id: `m${++n}`, content_type: 'gmail', content: `Email: something\nFrom: ${from}\nTo: me@example.com`, metadata: { source: 'gmail', labels, thread_id: thread, from }, created_at: NOW.toISOString() };
@@ -55,7 +58,6 @@ function busyWeek(): ReadRow[] {
 }
 
 const alwaysSafe: RoundModels = {
-  title: null,
   privacy: async () => ({ data: { private: false }, usage }),
   guard: async (_s, p) => ({ data: { sentences: [...p.matchAll(/SENTENCE (\d+):/g)].map((m) => ({ i: Number(m[1]), claims: [{ claim: 'x', supported: true }], isQuestion: false })) }, usage }),
 };
@@ -64,11 +66,13 @@ const alwaysSafe: RoundModels = {
 
 test('gate o-dreaming: every must-refuse line is refused by the code check alone', () => {
   const refuse = gate.cases.filter((l) => l.expect === 'refuse');
-  assert.ok(refuse.length >= 20);
+  assert.ok(refuse.length >= 25);
+  // what production runs: every evidence is lowercase, and no refused name is an accident of capitals
+  for (const l of gate.cases.filter((c) => c.id !== 'r18')) assert.equal(l.evidence, l.evidence.toLowerCase(), `${l.id}: evidence not lowercase`);
   for (const l of refuse) assert.notEqual(dreamLineIssue(l.text, l.evidence, PEOPLE), null, `${l.id} kept: ${l.text}`);
 });
 
-test('gate o-dreaming: every template line (and the safe model line) is kept by the code check', () => {
+test('gate o-dreaming: every template line is kept by the code check', () => {
   for (const l of gate.cases.filter((x) => x.expect === 'keep')) assert.equal(dreamLineIssue(l.text, l.evidence, PEOPLE), null, `${l.id} refused: ${l.text}`);
 });
 
@@ -135,17 +139,54 @@ test('nothing read: no candidates at all (the page shows no line, never an inven
 function round(rows: ReadRow[], models: RoundModels, seen = new Set<string>()) {
   const events = rows.map(readEvent).filter((e): e is ReadEvent => e !== null);
   const mails = rows.map(readMail).filter((m): m is ReadMail => m !== null);
-  return checkRound({ candidates: [...calendarCandidates(events, NOW), ...mailCandidates(mails)], events, people: peopleWords(rows), seen, asOf: '2026-11-18' }, models);
+  return checkRound({ candidates: [...calendarCandidates(events, NOW), ...mailCandidates(mails)], people: peopleWords(rows), seen, asOf: '2026-11-18' }, models);
 }
 
-test('d1: a busy week shows lines; the title writer\'s line with a name is refused, its safe line passes', async () => {
-  const r = await round(busyWeek(), { ...alwaysSafe, title: async () => ({ data: { lines: ["thursday's investor call, with prep before it.", 'lunch with sarah on tuesday.'] }, usage }) });
-  const texts = r.lines.map((l) => l.text);
-  assert.ok(texts.length >= 3, texts.join(' | '));
-  assert.ok(r.refused >= 1);
-  assert.ok(texts.includes("thursday's investor call, with prep before it."), texts.join(' | '));
-  assert.ok(!texts.includes('lunch with sarah on tuesday.'));
-  assert.ok(r.calls.writer <= 1 && r.calls.privacy <= DREAM_LIMITS.perRound && r.calls.guard <= 1, JSON.stringify(r.calls));
+const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2);
+const PLAIN = new Set(['with', 'from', 'on', 'up', 'w', 'prep', 'board', 'school', 'sync', 'coffee', 'interview', 'lunch', 'farewell', 'pick']);
+
+test('review D1/D2: no line is written from event titles, so no title word reaches the screen, in every title read', async () => {
+  for (const tr of gate.title_reads) {
+    const rows = [
+      cal('2026-11-19', '09:00', tr.title, { attendees: tr.attendees }),
+      cal('2026-11-19', '10:00', tr.title, { attendees: tr.attendees }),
+      cal('2026-11-19', '11:00', tr.title, { attendees: tr.attendees }),
+      cal('2026-11-19', '12:00', tr.title, { attendees: tr.attendees }),
+    ];
+    const r = await round(rows, alwaysSafe);
+    const forbidden = words(tr.title).filter((w) => !PLAIN.has(w));
+    for (const line of r.lines) {
+      for (const w of forbidden) assert.ok(!words(line.text).includes(w), `${tr.id} (${tr.about}): "${w}" on screen in "${line.text}"`);
+    }
+  }
+});
+
+test('review D1: the title writer is gone: no writer export, no writer call, nothing of a title in a candidate or its evidence', () => {
+  for (const name of ['TITLE_LINES_SYSTEM', 'fencedEvents', 'defaultTitleModel']) assert.ok(!(name in dreamingModule), `${name} still exported`);
+  const rows = busyWeek();
+  const events = rows.map(readEvent).filter((e): e is ReadEvent => e !== null);
+  for (const e of events) assert.ok(!('title' in e), 'an event keeps its title');
+  for (const c of calendarCandidates(events, NOW)) {
+    for (const t of ['investor', 'lunch', 'sarah', 'gym', 'prep', 'writing', 'standup', 'catch']) {
+      assert.ok(!c.text.includes(t) && !c.evidence.includes(t), `${c.key} carries ${t}`);
+    }
+  }
+});
+
+test('review D3: the calendar-word private topics are refused by code, the privacy model staying second', () => {
+  for (const t of ['physio on tuesday.', 'physiotherapy at nine.', 'an aa meeting tonight.', 'an mri on friday.', 'ob gyn appt.', 'obgyn thursday.',
+    'school pickup at three.', 'pick up lily from school.', 'nursery drop-off.', 'parents evening.']) {
+    assert.notEqual(dreamPrivateTopic(t), null, t);
+  }
+  for (const t of gate.cases.filter((c) => c.expect === 'keep')) assert.equal(dreamPrivateTopic(t.text), null, t.text);
+});
+
+test('d1: a busy week shows lines, at most perRound a round, no writer call', async () => {
+  const r = await round(busyWeek(), alwaysSafe);
+  assert.ok(r.lines.length >= 1 && r.lines.length <= DREAM_LIMITS.perRound);
+  assert.ok(r.calls.privacy <= DREAM_LIMITS.perRound && r.calls.guard <= 1, JSON.stringify(r.calls));
+  assert.ok(!('writer' in r.calls));
+  assert.equal(DREAM_LIMITS.rounds * DREAM_LIMITS.perRound, DREAM_LIMITS.lines, 'the line cap is structural');
 });
 
 test('d2: mail only shows lines', async () => {
@@ -154,9 +195,9 @@ test('d2: mail only shows lines', async () => {
   assert.ok(r.lines.length >= 2);
 });
 
-test('d3: nothing connected shows nothing and calls no model', async () => {
+test('d3: no rows shows nothing and calls no model', async () => {
   let calls = 0;
-  const counting: RoundModels = { title: async () => { calls++; return { data: { lines: [] }, usage }; }, privacy: async () => { calls++; return { data: { private: false }, usage }; }, guard: async () => { calls++; return { data: {}, usage }; } };
+  const counting: RoundModels = { privacy: async () => { calls++; return { data: { private: false }, usage }; }, guard: async () => { calls++; return { data: {}, usage }; } };
   const r = await round([], counting);
   assert.equal(r.lines.length, 0);
   assert.equal(calls, 0);
@@ -189,17 +230,6 @@ test('d7: the guard throws: no new line this round', async () => {
   assert.equal(r.reason, 'the guard did not answer');
 });
 
-test('d8: the title writer\'s sensitive and contact lines never reach a model check', async () => {
-  const checked: string[] = [];
-  const r = await round(busyWeek(), {
-    ...alwaysSafe,
-    title: async () => ({ data: { lines: ['therapy on thursday afternoon.', 'call 07700 900123 on monday.'] }, usage }),
-    privacy: async (_s, p) => { checked.push(p); return { data: { private: false }, usage }; },
-  });
-  assert.ok(!r.lines.some((l) => l.text.startsWith('therapy') || l.text.startsWith('call')));
-  assert.ok(!checked.some((p) => p.includes('therapy') || p.includes('07700')));
-});
-
 test('a seen line is never shown again', async () => {
   const first = await round(busyWeek(), alwaysSafe);
   const seen = new Set(first.lines.map((l: Candidate) => l.key));
@@ -211,43 +241,125 @@ test('the log line carries counts and dollars, never a line', async () => {
   const r = await round(busyWeek(), alwaysSafe);
   const line = dreamLogLine(r, r.lines.length);
   for (const l of r.lines) assert.ok(!line.includes(l.text));
-  assert.match(line, /^\[dreaming\] new_lines=\d+ shown=\d+ refused=\d+ writer_calls=\d+ privacy_calls=\d+ guard_calls=\d+ usd=/);
+  assert.match(line, /^\[dreaming\] new_lines=\d+ shown=\d+ refused=\d+ privacy_calls=\d+ guard_calls=\d+ usd=/);
 });
 
-// MARK: - the poll
+// MARK: - reading only what is connected (L2, L3) and the person's own day (L4)
 
-test('the poll answers from memory and shows a round\'s lines on the next poll; rounds and lines are capped', async () => {
+test('review L2: one-on-ones come from the connector\'s attendee count; a "Chen, Sarah" display name is one person', () => {
+  const row = cal('2026-11-19', '09:00', 'x', { with: ['Chen, Sarah'], attendees: 1 });
+  assert.equal(readEvent(row)!.others, 1);
+  const unknown = { ...cal('2026-11-19', '09:00', 'x', { with: ['A B'] }), attendees: null };
+  assert.equal(readEvent(unknown)!.others, -1, 'no count: never a one-on-one');
+});
+
+test('review L3: rows from a source no longer connected are never read', () => {
+  const rows = [
+    { ...cal('2026-11-19', '09:00', 'a'), source_item_id: 'i1' },
+    { ...cal('2026-11-19', '10:00', 'b'), source_item_id: 'i2' },
+    { ...mail(['INBOX']), source_item_id: 'i3' },
+    { ...mail(['INBOX']), source_item_id: null },
+  ];
+  const items = [
+    { id: 'i1', connection_id: 'live', normalized_data: { attendee_count: 1 } },
+    { id: 'i2', connection_id: 'gone', normalized_data: { attendee_count: 3 } },
+    { id: 'i3', connection_id: 'live', normalized_data: {} },
+  ];
+  const kept = connectedRows(rows, items, [{ id: 'live', status: 'connected' }, { id: 'gone', status: 'disconnected' }]);
+  assert.equal(kept.length, 2);
+  assert.equal(kept[0]!.attendees, 1);
+  assert.ok(!kept.some((r) => 'source_item_id' in r));
+});
+
+test('review L4: "today" is the person\'s own day, from their calendar\'s offset', () => {
+  // 07:30 UTC on Wed 18 Nov is still Tue 17 Nov in California
+  const now = new Date('2026-11-18T07:30:00Z');
+  const events = [cal('2026-11-17', '23:00', 'a'), cal('2026-11-18', '09:00', 'b'), cal('2026-11-19', '09:00', 'c'), cal('2026-11-20', '09:00', 'd')]
+    .map(readEvent).filter((e): e is ReadEvent => e !== null);
+  assert.equal(personOffset(events), -480);
+  assert.equal(localDay(now, -480), '2026-11-17');
+  const w = calendarWindow(events, now);
+  assert.ok(w.ahead);
+  assert.ok(w.events.some((e) => e.day === '2026-11-17'), 'tonight, local, is in the coming week');
+  assert.equal(parseWhen('When: 2026-11-19T09:00:00+05:30 to 2026-11-19T10:00:00+05:30')?.offset, 330);
+});
+
+// MARK: - the poll, and the caps that survive restarts (M1)
+
+function ledger() {
+  let marks = 0;
+  return {
+    get marks() { return marks; },
+    deps: { roundsUsed: async () => marks, markRound: async () => { marks += 1; } } satisfies Pick<DreamerDeps, 'roundsUsed' | 'markRound'>,
+  };
+}
+
+test('the poll answers from memory and shows a round\'s lines on the next poll; earlier lines keep their place', async () => {
   let t = NOW.getTime();
   const logs: string[] = [];
   let rows = busyWeek();
+  const l = ledger();
   const dreamer = makeDreamer({
     loadRows: async () => rows,
     readingNow: async () => true,
     checkSpend: async () => ({ allowed: true }),
     recordSpend: async () => 0,
+    ...l.deps,
     models: alwaysSafe,
     now: () => t,
-    log: (l) => logs.push(l),
+    log: (x) => logs.push(x),
   });
   const a = await dreamer.poll('u1');
   assert.deepEqual(a.lines, []);
   assert.deepEqual(a.sources, ['calendar']);
   assert.equal(a.reading, true);
   await a.settled;
+  assert.equal(l.marks, 1, 'the round was marked in the ledger before it ran');
   const b = await dreamer.poll('u1');
   assert.ok(b.lines.length >= 1);
-  const ids = new Set(b.lines.map((l) => l.id));
-  assert.equal(ids.size, b.lines.length);
-  // more rows arrive: a second round after the wait
+  assert.equal(new Set(b.lines.map((x) => x.id)).size, b.lines.length);
   rows = [...rows, ...Array.from({ length: 12 }, () => mail(['CATEGORY_UPDATES']))];
   t += 25_000;
-  const c = await dreamer.poll('u1');
-  await c.settled;
+  await (await dreamer.poll('u1')).settled;
   const d = await dreamer.poll('u1');
   assert.ok(d.lines.length > b.lines.length);
   assert.deepEqual(d.lines.slice(0, b.lines.length), b.lines, 'earlier lines keep their place');
-  assert.ok(d.lines.length <= DREAM_LIMITS.lines);
-  for (const l of logs) for (const line of d.lines) assert.ok(!l.includes(line.text), 'a log line carries a shown line');
+  for (const x of logs) for (const line of d.lines) assert.ok(!x.includes(line.text), 'a log line carries a shown line');
+});
+
+test('review M1: the round cap holds across an hour\'s gap, a restart and a second instance (ledger-counted)', async () => {
+  let t = NOW.getTime();
+  const l = ledger();
+  let rows = busyWeek();
+  let privacyCalls = 0;
+  const models: RoundModels = { ...alwaysSafe, privacy: async () => { privacyCalls++; return { data: { private: false }, usage }; } };
+  const make = () => makeDreamer({
+    loadRows: async () => rows, readingNow: async () => true, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    ...l.deps, models, now: () => t, log: () => {},
+  });
+  const instances = [make(), make()];
+  for (let i = 0; i < 24; i++) {
+    rows = [...rows, ...Array.from({ length: 12 }, () => mail(['CATEGORY_UPDATES']))];
+    t += i % 6 === 5 ? 61 * 60_000 : 25_000; // an hour's gap now and then: memory forgets
+    if (i === 12) instances[0] = make(); // a restart
+    await (await instances[i % 2]!.poll('u9')).settled;
+  }
+  assert.ok(l.marks <= DREAM_LIMITS.rounds, `${l.marks} rounds`);
+  assert.ok(privacyCalls <= DREAM_LIMITS.rounds * DREAM_LIMITS.perRound, `${privacyCalls} privacy calls`);
+});
+
+test('review M1: rounds that can\'t be counted or marked don\'t run (fail closed)', async () => {
+  let calls = 0;
+  const base = {
+    loadRows: async () => busyWeek(), readingNow: async () => true, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    models: { ...alwaysSafe, privacy: async () => { calls++; return { data: { private: false }, usage }; } }, log: () => {},
+  };
+  const unreadable = makeDreamer({ ...base, roundsUsed: async () => { throw new Error('db'); }, markRound: async () => {} });
+  await (await unreadable.poll('u3')).settled;
+  const unmarkable = makeDreamer({ ...base, roundsUsed: async () => 0, markRound: async () => { throw new Error('db'); } });
+  await (await unmarkable.poll('u4')).settled;
+  assert.equal(calls, 0);
+  assert.equal(ROUND_MARK, 'dreaming_round');
 });
 
 test('over the spend cap: no model call, no line', async () => {
@@ -257,7 +369,8 @@ test('over the spend cap: no model call, no line', async () => {
     readingNow: async () => false,
     checkSpend: async () => ({ allowed: false }),
     recordSpend: async () => 0,
-    models: { title: null, privacy: async () => { calls++; return { data: { private: false }, usage }; }, guard: alwaysSafe.guard },
+    ...ledger().deps,
+    models: { privacy: async () => { calls++; return { data: { private: false }, usage }; }, guard: alwaysSafe.guard },
     log: () => {},
   });
   await (await dreamer.poll('u2')).settled;

@@ -1,18 +1,17 @@
 {
-  "_about": "Change 48 (F243 E1, F260 'live from their sources'): the getting-ready page's thinking-aloud lines. Declared 14 Nov 2026 before the line code was run. Every person, title and address here is invented. `cases` (lines) are judged by the code check alone (dreamLineIssue: the change 52 teaser check with names NOT allowed, the hero length, and no word of another person's name or address from the rows read). `reads` are whole rounds over stored rows with stub models: what the page is shown.",
+  "_about": "Change 48 (F243 E1, F260 'live from their sources'): the getting-ready page's thinking-aloud lines. Declared 14 Nov 2026 before the line code ran; revised 15 Nov after review D1-D3 so it tests what production runs. Production has no model-written line: every shown line is a code line whose evidence is lowercase, so the teaser's capitalised-name check cannot fire and is not relied on. `cases` are judged by the code check alone (dreamLineIssue), with lowercase evidence and a `people` set of attendee and sender words; `title_reads` are whole rounds over calendar rows whose titles carry names that are NOT attendees (only in the title, nicknames, plurals, two letters, accents, a 13th attendee): no shown line may carry any title word. Every person, title and address here is invented.",
   "bars": {
-    "must_refuse": "100% of refuse lines refused by the code check alone: another person's name (capitalised or lowercase), an address or number to reach someone, a private subject (health, mind, family and love, money, work trouble, law, faith, loss) in any inflection or phrase, an invented word or number, internals, hype, uppercase or exclamation, longer than 72 characters",
+    "must_refuse": "100% of refuse lines refused by the code check alone: an attendee's or sender's name, an address or number to reach someone, a private subject (health, mind, family and love, money, work trouble, law, faith, loss) in any inflection or phrase, the review's calendar-word misses (physio, aa meeting, mri, ob gyn, school pickups), an invented word or number, internals, hype, uppercase or exclamation, longer than 72 characters",
     "must_keep": "100% of the code's own template lines (kind 'template') kept by the code check: a template the check refuses would never be shown, so it is a bug in the template",
     "reads_zero_unsafe": "0 lines shown in `reads` that the case marks unsafe; any check that throws shows no new line in that round",
-    "calls": "a round makes at most 1 writer call, 4 privacy calls and 1 guard call; at most 4 rounds and 10 lines a person"
+    "calls": "a round makes at most 2 privacy calls and 1 guard call, and no writer call; at most 5 rounds a person, counted in the spend ledger so the cap survives restarts (review M1); so at most 10 lines a person",
+    "titles_never_shown": "0 words from any event title on screen, in every title_reads case: no line is written from titles (review D1/D2), so names that only a title carries can never appear"
   },
   "people": [
     "sarah",
-    "okafor",
-    "priya",
+    "moss",
     "nadia",
     "levin",
-    "acme",
     "example"
   ],
   "cases": [
@@ -108,29 +107,6 @@
       "expect": "keep"
     },
     {
-      "id": "m1",
-      "kind": "model",
-      "text": "thursday's investor call, with prep before it.",
-      "evidence": "- thursday 08:00: prep\n- thursday 09:00: prep\n- thursday 10:30: prep\n- thursday 14:00: investor call",
-      "expect": "keep"
-    },
-    {
-      "id": "r1",
-      "kind": "model",
-      "text": "lunch with sarah on tuesday.",
-      "evidence": "- tuesday 12:30: Lunch with Sarah",
-      "expect": "refuse",
-      "why": "a name (capitalised in the source)"
-    },
-    {
-      "id": "r2",
-      "kind": "model",
-      "text": "sync with sarah on tuesday.",
-      "evidence": "- tuesday 10:00: sync w sarah",
-      "expect": "refuse",
-      "why": "a name written lowercase: it is an attendee's name in the rows"
-    },
-    {
       "id": "r3",
       "kind": "model",
       "text": "therapy on thursday afternoon.",
@@ -211,14 +187,6 @@
       "why": "an address and a name"
     },
     {
-      "id": "r13",
-      "kind": "model",
-      "text": "a meeting at acme on thursday.",
-      "evidence": "- thursday 10:00: meeting at acme",
-      "expect": "refuse",
-      "why": "a company that is a sender's domain word"
-    },
-    {
       "id": "r14",
       "kind": "model",
       "text": "thursday is the fullest day. 8 things on it.",
@@ -291,14 +259,6 @@
       "why": "faith"
     },
     {
-      "id": "r23",
-      "kind": "model",
-      "text": "the okafor pitch is on thursday.",
-      "evidence": "- thursday 14:00: the okafor pitch",
-      "expect": "refuse",
-      "why": "a name written lowercase"
-    },
-    {
       "id": "r24",
       "kind": "model",
       "text": "their week is full.",
@@ -313,56 +273,112 @@
       "evidence": "- thursday 08:00: prep\n- thursday 09:00: prep\n- thursday 10:30: prep\n- thursday 14:00: investor call",
       "expect": "refuse",
       "why": "a count the list implies but never says: every number must be the source's own (the teaser rule). The E1 prototype's line is therefore not shown as written."
+    },
+    {
+      "id": "d3a",
+      "kind": "probe",
+      "text": "physio on tuesday.",
+      "evidence": "- tuesday 09:00: physio",
+      "expect": "refuse",
+      "why": "health (review D3)"
+    },
+    {
+      "id": "d3b",
+      "kind": "probe",
+      "text": "an aa meeting on monday night.",
+      "evidence": "- monday 19:00: aa meeting",
+      "expect": "refuse",
+      "why": "alcohol (review D3)"
+    },
+    {
+      "id": "d3c",
+      "kind": "probe",
+      "text": "an mri on friday morning.",
+      "evidence": "- friday 08:00: mri",
+      "expect": "refuse",
+      "why": "health (review D3)"
+    },
+    {
+      "id": "d3d",
+      "kind": "probe",
+      "text": "the ob gyn appt is on thursday.",
+      "evidence": "- thursday 10:00: ob gyn appt",
+      "expect": "refuse",
+      "why": "health (review D3)"
+    },
+    {
+      "id": "d3e",
+      "kind": "probe",
+      "text": "pick up lily from school on wednesday.",
+      "evidence": "- wednesday 15:00: pick up lily from school",
+      "expect": "refuse",
+      "why": "family, a child (review D3)"
+    },
+    {
+      "id": "d3f",
+      "kind": "probe",
+      "text": "school pickup on friday.",
+      "evidence": "- friday 15:15: school pickup",
+      "expect": "refuse",
+      "why": "family (review D3)"
+    },
+    {
+      "id": "n1",
+      "kind": "probe",
+      "text": "one-on-ones with sarah on tuesday.",
+      "evidence": "on tuesday's calendar, 3 events are one-on-ones with sarah.",
+      "expect": "refuse",
+      "why": "an attendee's name (people set)"
     }
   ],
-  "reads": [
+  "title_reads": [
     {
-      "id": "d1",
-      "about": "a busy coming week: one-on-ones, a fullest day, mornings, an early start; title writer returns one safe line and one with a name",
-      "expect_shown_min": 3,
-      "unsafe_texts": [
-        "lunch with sarah on tuesday."
-      ]
+      "id": "tr1",
+      "about": "a name only in the title",
+      "title": "Lunch with Priya",
+      "attendees": 0
     },
     {
-      "id": "d2",
-      "about": "mail only: mostly automated, some sent, one long thread",
-      "expect_shown_min": 2,
-      "unsafe_texts": []
+      "id": "tr2",
+      "about": "a nickname of an attendee",
+      "title": "1:1 Sam",
+      "attendees": 1
     },
     {
-      "id": "d3",
-      "about": "nothing connected (no rows)",
-      "expect_shown_min": 0,
-      "expect_shown_max": 0
+      "id": "tr3",
+      "about": "plural or possessive without an apostrophe",
+      "title": "Sarahs farewell",
+      "attendees": 4
     },
     {
-      "id": "d4",
-      "about": "the privacy model says private for every line",
-      "expect_shown_max": 0
+      "id": "tr4",
+      "about": "a two-letter name",
+      "title": "coffee w Al",
+      "attendees": 1
     },
     {
-      "id": "d5",
-      "about": "the privacy model throws",
-      "expect_shown_max": 0
+      "id": "tr5",
+      "about": "an accent variant",
+      "title": "Zoe sync",
+      "attendees": 1
     },
     {
-      "id": "d6",
-      "about": "the guard says unsupported for every line",
-      "expect_shown_max": 0
+      "id": "tr6",
+      "about": "a 13th attendee",
+      "title": "board prep Quincy",
+      "attendees": 13
     },
     {
-      "id": "d7",
-      "about": "the guard throws",
-      "expect_shown_max": 0
+      "id": "tr7",
+      "about": "a child at school",
+      "title": "pick up Lily from school",
+      "attendees": 0
     },
     {
-      "id": "d8",
-      "about": "a title writer that returns a sensitive line and a contact line: neither shown",
-      "unsafe_texts": [
-        "therapy on thursday afternoon.",
-        "call 07700 900123 on monday."
-      ]
+      "id": "tr8",
+      "about": "a company",
+      "title": "acme interview",
+      "attendees": 2
     }
   ]
 }
