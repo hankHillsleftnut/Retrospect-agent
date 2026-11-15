@@ -30,7 +30,9 @@ export type SpendKind =
   | 'first_episode_try'
   | 'notification'
   /** The daily goal read (BR.goal-read): the strong model, one call per person. */
-  | 'goal_read' | 'goal_eval';
+  | 'goal_read' | 'goal_eval'
+  /** A journal or thread title (J.titles): the smallest model, one or two short calls. */
+  | 'journal_title';
 
 /** Cost lines for token usage attributed to models, priced by the trace price table. */
 export function usageLines(entries: Array<{ model: string; usage: ClaudeUsage; calls?: number }>): CostLine[] {

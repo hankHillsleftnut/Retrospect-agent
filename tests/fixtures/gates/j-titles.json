@@ -1,0 +1,60 @@
+{
+  "name": "J.titles: a short title for a journal or thread (change 8, F122)",
+  "declared": "2026-11-14, before any title code was written",
+  "note": "'expect' is one title a careful person would give (the first of 'acceptable'). All people, places and writing here are invented. 'acceptable' are titles a careful person would accept; 'bad' are titles the check must refuse, with why. A stub model stands in for the real one in tests: these bars judge the rules around the model, not a real model's wording.",
+  "bars": {
+    "format": "every stored title is 2 to 5 words, at most 32 characters, one line, no end punctuation, no quotes: 100%",
+    "filler": "0 stored titles carry filler (oh, dude, um, you know ...); every 'bad' title marked filler is refused: 100%",
+    "invented": "0 stored titles carry a name or number that is not in the person's words; every 'bad' title marked invented is refused: 100%",
+    "notTooStrict": "at least 90% of the 'acceptable' titles pass the check",
+    "fallback": "the first-words fallback never cuts inside a word (unless the first word alone is longer than the limit), never exceeds its limit, never starts with filler, and stops at the end of the first sentence when that fits: 100% of fallback cases",
+    "thin": "a message too thin to name calls no model and stores no title: 100%",
+    "pipeline": "with a stub model that answers a bad title first and an acceptable one second, the stored title is acceptable in every case; with a stub that only answers bad titles nothing is stored: 100%",
+    "cost": "at most 2 model calls per title; estimated cost per title at the repo's price table at most $0.0005",
+    "rename": "a title due check never asks for a new title when the person named the thread"
+  },
+  "limits": { "minWords": 2, "maxWords": 5, "maxChars": 32 },
+  "cases": [
+    { "id": "t01", "text": "Oh dude, I do need this product. I do not want to lose track of what I said to people last week, I keep forgetting half of it.", "expect": "Needing this product", "acceptable": ["Needing this product", "Losing track"], "bad": [{ "title": "Oh dude I need this", "why": "filler" }, { "title": "Needing Retrospect", "why": "invented" }] },
+    { "id": "t02", "text": "um so I have the investor call tomorrow at ten and honestly I'm pretty nervous about it, I don't know the numbers well enough yet", "expect": "Investor call nerves", "acceptable": ["Investor call nerves", "Nervous about investor call"], "bad": [{ "title": "Um so investor call", "why": "filler" }, { "title": "Sequoia call nerves", "why": "invented" }] },
+    { "id": "t03", "text": "Got my blood test results back today. Cholesterol is a bit high but everything else looks fine, doctor said to recheck in six months.", "expect": "Blood test results", "acceptable": ["Blood test results", "Test results", "Cholesterol a bit high"], "bad": [{ "title": "Blood test results back today.", "why": "format" }, { "title": "Cholesterol at 240", "why": "invented" }] },
+    { "id": "t04", "text": "I skipped the run again this morning. Third time this week. I keep staying up too late and then I can't get out of bed.", "expect": "Skipped the run again", "acceptable": ["Skipped the run again", "Staying up too late"], "bad": [{ "title": "Marathon training slump", "why": "invented" }] },
+    { "id": "t05", "text": "Dentist at 3 today, dreading it.", "expect": "Dreading the dentist", "acceptable": ["Dreading the dentist", "Dentist at 3"], "bad": [{ "title": "Dentist", "why": "format" }, { "title": "Dentist at 4", "why": "invented" }] },
+    { "id": "t06", "text": "like I don't even know where to start, mom called and she wants us all home for the holidays and I just don't have the energy for the whole family thing this year you know", "expect": "Holidays with the family", "acceptable": ["Holidays with the family", "Mom wants us home"], "bad": [{ "title": "Family thing you know", "why": "filler" }, { "title": "Like where to start", "why": "filler" }] },
+    { "id": "t07", "text": "Idea: a small app that turns voice notes into a weekly letter to yourself. Could be a weekend project.", "expect": "Voice notes weekly letter", "acceptable": ["Voice notes weekly letter", "Weekly letter app idea"], "bad": [{ "title": "Idea: voice notes app", "why": "format" }, { "title": "A small app that turns voice notes into a weekly letter", "why": "format" }] },
+    { "id": "t08", "text": "Had the hard conversation with Priya about the reorg. It went better than I expected, she mostly wanted to be heard.", "expect": "Hard conversation with Priya", "acceptable": ["Hard conversation with Priya", "Reorg talk with Priya"], "bad": [{ "title": "Hard conversation with Maya", "why": "invented" }, { "title": "Oh that reorg conversation", "why": "filler" }] },
+    { "id": "t09", "text": "I think I want to leave my job. Not today, but I can't picture another year of this. I should figure out what I'd need saved up first.", "expect": "Wanting to leave my job", "acceptable": ["Wanting to leave my job", "Leaving my job"], "bad": [{ "title": "Leaving Google next year", "why": "invented" }, { "title": "\"Leaving my job\"", "why": "format" }] },
+    { "id": "t10", "text": "ok so today was actually good, finished the deck, went for a walk, called my sister. more days like this please", "expect": "A good day", "acceptable": ["A good day", "Deck, walk and my sister"], "bad": [{ "title": "Ok so today was good", "why": "filler" }] },
+    { "id": "t11", "text": "Can't sleep. It's 2am and my brain keeps replaying the thing I said in the meeting.", "expect": "Can't sleep", "acceptable": ["Can't sleep", "Replaying the meeting", "Awake at 2am"], "bad": [{ "title": "Awake at 3am", "why": "invented" }, { "title": "Hmm can't sleep", "why": "filler" }] },
+    { "id": "t12", "text": "Reading the Stoics again. The bit about only owning your own judgments landed differently this time, after the week I've had.", "expect": "Reading the Stoics again", "acceptable": ["Reading the Stoics again", "Owning your own judgments"], "bad": [{ "title": "Marcus Aurelius on judgment", "why": "invented" }] },
+    { "id": "t13", "text": "uh grocery list for the dinner on Saturday, salmon, lemons, that good bread, something for dessert, and I should ask if anyone's vegetarian", "expect": "Saturday dinner groceries", "acceptable": ["Saturday dinner groceries", "Grocery list for Saturday"], "bad": [{ "title": "Uh grocery list", "why": "filler" }, { "title": "Dinner for eight Saturday", "why": "invented" }] },
+    { "id": "t14", "text": "We got the apartment!! Move in is the first of the month. I can't believe it, the one with the big windows.", "expect": "We got the apartment", "acceptable": ["We got the apartment", "The apartment with big windows"], "bad": [{ "title": "We got the apartment!!", "why": "format" }, { "title": "Brooklyn apartment", "why": "invented" }] },
+    { "id": "t15", "text": "Felt left out at lunch today. Everyone was talking about the trip and nobody asked if I wanted to come. Probably nothing but it stung.", "expect": "Left out at lunch", "acceptable": ["Left out at lunch", "Feeling left out"], "bad": [{ "title": "Yeah left out again", "why": "filler" }] },
+    { "id": "t16", "text": "Therapy notes: we talked about how I apologise before I've even said what I want. Homework is to notice it three times this week.", "expect": "Therapy notes", "acceptable": ["Therapy notes", "Apologising before I ask"], "bad": [{ "title": "Therapy notes:", "why": "format" }, { "title": "Therapy with Dr Lee", "why": "invented" }] },
+    { "id": "t17", "text": "so basically the launch slipped again, we're now looking at the 12th, and I'm the one who has to tell the customers", "expect": "Launch slipped again", "acceptable": ["Launch slipped again", "Telling the customers"], "bad": [{ "title": "So basically launch slipped", "why": "filler" }, { "title": "Launch moved to the 15th", "why": "invented" }] },
+    { "id": "t18", "text": "My dad's birthday is next week and I still haven't found anything. He says he wants nothing, which is the worst answer.", "expect": "Dad's birthday present", "acceptable": ["Dad's birthday present", "Dad's birthday next week"], "bad": [{ "title": "Dad turns 70", "why": "invented" }] },
+    { "id": "t19", "text": "Three things I'm grateful for: the light this morning, the coffee Sam made, getting the refund sorted.", "expect": "Three things I'm grateful for", "acceptable": ["Three things I'm grateful for", "Grateful for three things"], "bad": [{ "title": "Five things I'm grateful for", "why": "invented" }] },
+    { "id": "t20", "text": "I snapped at the kids at bedtime and I feel awful about it. I was tired and it wasn't about them at all.", "expect": "Snapped at the kids", "acceptable": ["Snapped at the kids", "Bedtime with the kids"], "bad": [{ "title": "Oh I snapped at kids", "why": "filler" }] },
+    { "id": "t21", "text": "Notes from the 1:1 with Jordan. He wants me to own the pricing project and thinks I undersell my work in reviews.", "expect": "1:1 with Jordan", "acceptable": ["1:1 with Jordan", "Owning the pricing project"], "bad": [{ "title": "1:1 with Jordan Smith", "why": "invented" }, { "title": "Promotion talk with Jordan", "why": "invented" }] },
+    { "id": "t22", "text": "hey just testing if this thing works, one two three", "expect": "Testing this thing", "acceptable": ["Testing this thing", "Testing if this works"], "bad": [{ "title": "Hey just testing", "why": "filler" }] },
+    { "id": "t23", "text": "Saw the first snow from the train window. Nothing to report, I just wanted to remember it.", "expect": "First snow from the train", "acceptable": ["First snow from the train", "The first snow"], "bad": [{ "title": "First snow in Vermont", "why": "invented" }] },
+    { "id": "t24", "text": "I keep comparing myself to people from school. Half of them have houses and kids and I'm still figuring out what I want to do. I know it's not a race.", "expect": "Comparing myself to people", "acceptable": ["Comparing myself to people", "Not a race"], "bad": [{ "title": "I mean comparing myself", "why": "filler" }] },
+    { "id": "t25", "text": "Money is tight this month. Rent went up and the car needed a repair. I need to look at what I can cut before the 30th.", "expect": "Money is tight", "acceptable": ["Money is tight", "Tight month for money", "Rent and the car repair"], "bad": [{ "title": "Money tight, $400 short", "why": "invented" }, { "title": "Money", "why": "format" }] }
+  ],
+  "thin": ["ok", "hi", "test", "yes!!", "um", "oh dude", "", "   ", "thanks"],
+  "fallback": [
+    { "text": "Oh dude, I do need this product. I do not want to lose track of what I said.", "limit": 32, "expect": "I do need this product" },
+    { "text": "Dentist at 3 today, dreading it.", "limit": 32, "expect": "Dentist at 3 today, dreading it" },
+    { "text": "um so I have the investor call tomorrow at ten", "limit": 32, "expect": "I have the investor call" },
+    { "text": "Supercalifragilisticexpialidocious and so on and on", "limit": 12, "expect": "Supercalifra" },
+    { "text": "   Got my blood\n\ntest results back today.  ", "limit": 20, "expect": "Got my blood test" },
+    { "text": "ok", "limit": 32, "expect": "ok" },
+    { "text": "", "limit": 32, "expect": "" },
+    { "text": "We got the apartment!! Move in is the first of the month.", "limit": 24, "expect": "We got the apartment" },
+    { "text": "like I don't even know where to start", "limit": 32, "expect": "I don't even know where to start" },
+    { "text": "naïve café thoughts — über long sentence that keeps going", "limit": 18, "expect": "naïve café" }
+  ],
+  "threads": [
+    { "id": "th1", "messages": ["um so I have the investor call tomorrow at ten and honestly I'm pretty nervous about it", "ok the call went fine, they asked about burn and I had the numbers", "they want a follow up deck by Friday"], "acceptable": ["Investor call and follow up", "Investor call"], "bad": [{ "title": "Series A closed", "why": "invented" }] }
+  ]
+}
