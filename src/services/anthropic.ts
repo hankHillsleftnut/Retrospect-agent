@@ -95,14 +95,27 @@ export async function claudeJsonCompletion<T>(
   options: ClaudeOptions = {}
 ): Promise<{ data: T; usage: ClaudeUsage }> {
   const { text, usage } = await claudeCompletion(system, user, options);
-  const json = extractJsonBlock(text);
+  return { data: parseJsonReply<T>(text, usage), usage };
+}
+
+/** A reply that was paid for but held no JSON: carries the call's usage so the spend is still recorded (#170). */
+export class JsonReplyError extends Error {
+  constructor(message: string, readonly usage: ClaudeUsage) {
+    super(message);
+    this.name = 'JsonReplyError';
+  }
+}
+
+/** Pure: the JSON in a model's reply, or a JsonReplyError carrying the call's usage. */
+export function parseJsonReply<T>(text: string, usage: ClaudeUsage): T {
   try {
-    return { data: JSON.parse(json) as T, usage };
+    return JSON.parse(extractJsonBlock(text)) as T;
   } catch (err) {
-    throw new Error(
+    throw new JsonReplyError(
       `Failed to parse JSON from Claude. Raw text:\n${text.slice(0, 800)}\nError: ${
         err instanceof Error ? err.message : String(err)
-      }`
+      }`,
+      usage
     );
   }
 }

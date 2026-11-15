@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
+import { JsonReplyError, parseJsonReply } from '../src/services/anthropic';
 import { TITLE_LIMITS, TITLE_SYSTEM, RETITLE_AT, firstWords, tidyTitle, titleCostLine, titleCostUsd, titleDue, titleIssue, titleSource, tooThin, writeTitle, TITLE_MODEL_CALL, type TitleModel } from '../src/titles/title';
 import { claudeRequestOptions } from '../src/services/anthropic';
 import { makeTitlesRouter } from '../src/routes/titles';
@@ -119,6 +120,30 @@ test('bar "pipeline": nothing the model can answer gets a filler or invented tit
   const broken: TitleModel = async () => { throw new Error('529 overloaded'); };
   const r = await writeTitle([text], { model: broken });
   assert.deepEqual([r.title, r.reason, r.attempts], [null, 'the model did not answer', 1]);
+});
+
+test('#170: a number must match with its separators: "2.0" is not "20"', () => {
+  assert.match(titleIssue('Paid 2.0 for parking', 'Paid 20 for parking today.')!, /"2\.0" is not in their words/);
+  assert.equal(titleIssue('Paid 2.0 for parking', 'Paid 2.0 for parking today.'), null);
+  assert.equal(titleIssue('Paid 20 for parking', 'Paid $20, for parking today.'), null);
+});
+
+test('#170: a name after the first word must be one they wrote: "Johnny" is not "John"; inflections still pass', () => {
+  assert.match(titleIssue('Lunch with Johnny', 'Had lunch with John about the move.')!, /"Johnny" is not in their words/);
+  assert.equal(titleIssue('Lunch with John', 'Had lunch with John about the move.'), null);
+  assert.equal(titleIssue("Lunch with John's team", 'Had lunch with John and his team about the move.'), null);
+  assert.equal(titleIssue('Moving plans with John', 'Had lunch with John, we talked about the move and planning.'), null);
+});
+
+test('#170: a reply that is not JSON keeps its usage, and the title records what it cost', async () => {
+  assert.throws(() => parseJsonReply('not json at all', { inputTokens: 7, outputTokens: 3 }), (e: unknown) =>
+    e instanceof JsonReplyError && e.usage.inputTokens === 7 && e.usage.outputTokens === 3);
+  const c = gate.cases[1]!;
+  const garbled: TitleModel = async () => { throw new JsonReplyError('Failed to parse JSON from Claude.', { inputTokens: 260, outputTokens: 60 }); };
+  const r = await writeTitle([c.text], { model: garbled });
+  assert.deepEqual([r.title, r.reason, r.attempts], [null, 'the model did not answer', 1]);
+  assert.deepEqual(r.usage, { inputTokens: 260, outputTokens: 60 });
+  assert.ok(titleCostUsd(r) > 0, 'the spend is recorded');
 });
 
 test('tidying: quotes and a closing full stop go, the first letter is capital, one line', () => {

@@ -153,6 +153,17 @@ test('review R3: the rule, case by case', () => {
     ['A resume you keep lists six years of design work.', ['own_material'], false],
     ['You saved an article about pricing on 3 October.', ['reference'], false],
     ['Priya emailed about lunch on Thursday.', ['third_party'], false],
+    // #170: ordinary inner-state words, resting only on a file they keep.
+    ['You were miserable at work.', ['own_material'], true],
+    ['You disliked the new role.', ['own_material'], true],
+    ['You were nervous before the pitch.', ['own_material'], true],
+    ['You were disappointed with the offer.', ['own_material'], true],
+    // #170: a subject the file is about is not the person's feelings; the person's own state still is.
+    ['Your resume lists research on anxiety treatments [1].', ['own_material'], false],
+    ['You saved an article about stress at work.', ['reference'], false],
+    ['Your anxiety got worse in March.', ['own_material'], true],
+    ['You fear the move.', ['own_material'], true],
+    ['You live with a lot of anxiety.', ['own_material'], true],
   ];
   for (const [text, classes, cut] of cases) assert.equal(innerLifeIssue(text, classes) !== null, cut, `${text} ${JSON.stringify(classes)}`);
 });

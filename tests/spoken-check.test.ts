@@ -106,3 +106,8 @@ test('the older episode writer: a clean script is untouched; a leaking one is re
   assert.equal(speakable('You ran twice this week. I\'m 58% sure of that from 8 independent sources. Then the week got away from you, and'), 'You ran twice this week.');
   assert.throws(() => speakable('I\'m 58% sure of that from 8 independent sources.'), /nothing fit to speak/);
 });
+
+test('#170: a confidence number is refused; a confident person with a count of things is not', () => {
+  for (const l of ['You felt confident after 3 practice runs.', 'You were confident going into 2 interviews.', 'Confident, you ran 5 miles.']) assert.equal(internalsIssue(l), null, l);
+  for (const l of ['My confidence here is 0.45, so take it lightly.', 'Confidence: 62%. You have been building the onboarding flow.', 'confidence 0.45, 2 independent sources', 'I\'d put my confidence at 0.7.', 'That is a 0.8 confidence read.']) assert.ok(internalsIssue(l), l);
+});

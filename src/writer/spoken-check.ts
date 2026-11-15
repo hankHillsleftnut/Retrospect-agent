@@ -146,7 +146,8 @@ const DATABASE_SPEAK: Array<[RegExp, string]> = [
   [/\b(my|our) (records?|logs?|data(base)?)\b/i, '"our records"'],
   [/\b(has|have|had|is|are|was|were|been|being|gets?|got)\s+(been\s+)?(recorded|logged|tracked|captured|registered|detected|flagged|stored)\b/i, '"has been recorded"'],
   [/\b(times?|nights?|entries|events?) (recorded|logged|tracked|detected)\b/i, '"times recorded"'],
-  [/\b(keeps|kept|keeping) (showing|popping|turning|cropping) up\b(?!\s+(for|to)\b)/i, '"keeps showing up"'],
+  // Only in a database context (#170): "you kept showing up at the gym" is their life, not our records.
+  [/\b(keeps?|kept|keeping) (showing|popping|turning|cropping) up (in|on|across) (the|your|our|my) (data(base)?|records?|logs?|system|entries|history)\b/i, '"keeps showing up"'],
   [/\b(shows?|showed|showing|pops?|popped|turns?|turned) up in (the|your|our|my) (data|records?|logs?|calendar|inbox|e-?mails?|mail|messages|health|history)\b/i, '"showing up in your data"'],
   [/\bpatterns?\s+((has|have|had)\s+)?((been|was|were|is|are)\s+)?(recorded|detected|found|identified|logged|flagged|registered|noted|confirmed|emerged|emerging|formed|forming)\b/i, '"pattern has been recorded"'],
   [/\b(recorded|detected|identified|logged|flagged|registered|found|confirmed)\s+(a|the|this|that|one|another)?\s*(new\s+|recurring\s+|clear\s+)?pattern\b/i, '"detected a pattern"'],
@@ -177,7 +178,10 @@ export function databaseSpeakIssue(text: string): string | null {
 
 const INTERNALS: Array<[RegExp, string]> = [
   [/\d\s*(%|percent|per cent)\s*(sure|certain|confident|confidence|likely|chance|probab)/i, 'a percentage of sureness'],
-  [/\bconfiden(ce|t)\b[^.!?]{0,24}\d/i, 'a confidence number'],
+  // A number given as the confidence (#170), not a confident person who did something 3 times.
+  [/\bconfidence\b(?:\s+(?:score|level|rating|here|now|is|was|of|at|sits|stands|about|around|roughly|just|only|over|under))*\s*[:=]?\s*\d/i, 'a confidence number'],
+  [/\bconfident\b\s*(?:[:=]|(?:at|of)\s+(?:about\s+|around\s+)?)\d/i, 'a confidence number'],
+  [/\d*\.\d+\s+confiden(ce|t)\b/i, 'a confidence number'],
   [/\bindependent\s+sources?\b/i, '"independent sources"'],
   [/\b\d+\s+sources?\b(?!\s+of\b)/i, 'a count of sources'],
   [/\b\d+\s+before,\s*\d+\s+recent/i, 'raw counts'],

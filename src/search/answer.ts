@@ -94,7 +94,23 @@ export async function trustOfItems(ids: string[]): Promise<Map<string, string>> 
  * Deliberately broad: a sentence caught here is only cut when every source it
  * rests on is one that cannot speak for the person's inner life.
  */
-const INNER_LIFE = /\b(feel(s|ing|ings)?|felt|emotion(s|al|ally)?|mood|happy|happier|unhappy|sad|lonely|anxious|anxiety|stress(ed|ful)?|overwhelm(ed|ing)?|exhaust(ed|ing|ion)?|burn(ed|t)?[- ]?out|tired of|afraid|scared|fear(s|ed|ful)?|worr(y|ied|ies|ying)|angry|upset|frustrat(ed|ing|ion)|depress(ed|ing|ion)|excited|proud|ashamed|guilt(y)?|regret(s|ted)?|resent(s|ed|ment)?|love(s|d)?|hate(s|d)?|enjoy(s|ed)?|dread(s|ed)?|miss(es|ed)? (it|him|her|them|your)|want(s|ed)?( to)?|wish(es|ed)?|hope(s|d)?|long(s|ed)? (for|to)|desire(s|d)?|dream(s|ed)? of|crave(s|d)?|believe(s|d)?|think(s)? (that|you|of|about)|thinking (of|about)|thought (that|about|of)|value(s|d)? |care(s|d)? about|passionate|motivat(ed|es|ion)|because you|in order to|struggl(e|es|ed|ing)|doubt(s|ed)?|unsure|torn|conflicted)\b/i;
+const INNER_LIFE = /\b(feel(s|ing)?|felt|emotional(ly)?|happy|happier|unhappy|sad|lonely|anxious|stressed|stressful|overwhelm(ed|ing)?|exhaust(ed|ing|ion)?|burn(ed|t)?[- ]?out|tired of|afraid|scared|feared|fearful|worr(y|ied|ies|ying)|angry|upset|frustrated|frustrating|depressed|depressing|excited|proud|ashamed|guilty|regretted|resent(s|ed)?|love(s|d)?|hate(s|d)?|enjoy(s|ed)?|dread(s|ed)?|miss(es|ed)? (it|him|her|them|your)|want(s|ed)?( to)?|wish(es|ed)?|hope(s|d)?|long(s|ed)? (for|to)|desired|dream(s|ed)? of|crave(s|d)?|believe(s|d)?|think(s)? (that|you|of|about)|thinking (of|about)|thought (that|about|of)|value(s|d)? |care(s|d)? about|passionate|motivated|motivates|because you|in order to|struggl(e|es|ed|ing)|doubted|unsure|torn|conflicted|miserable|dislik(e|es|ed|ing)|nervous|bored|lonely|jealous|envious|insecure|hopeless|grateful|thankful|relieved|disappointed|embarrassed|bitter|restless|glad|annoyed|irritated|devastated|heartbroken|thrilled|delighted|satisfied|dissatisfied|uneasy|discouraged|confident|content(ed)? with|at peace)\b/i;
+
+/**
+ * Inner-life nouns that are also subjects a file can be about ("research on anxiety
+ * treatments", "an article about stress"). One counts unless it is the object of
+ * such a mention (#170); "your anxiety", "you fear the move", "a lot of anxiety" count.
+ */
+const INNER_TOPIC = /\b(anxiety|stress|emotions?|feelings|mood|fears?|depression|frustration|guilt|regrets?|resentment|motivation|desires?|doubts?)\b/gi;
+const MENTION_OF = /\b(on|about|regarding|into|for|around|of the)\s+(the\s+|an?\s+)?$/i;
+
+function speaksOfInnerLife(text: string): boolean {
+  if (INNER_LIFE.test(text)) return true;
+  for (const m of text.matchAll(INNER_TOPIC)) {
+    if (!MENTION_OF.test(text.slice(0, m.index))) return true;
+  }
+  return false;
+}
 
 /** The classes whose items may never be the ground for a sentence about the person's inner life. */
 const NOT_THEIR_VOICE = new Set(['own_material', 'reference', 'automated', 'third_party']);
@@ -108,7 +124,7 @@ const NOT_THEIR_VOICE = new Set(['own_material', 'reference', 'automated', 'thir
  * Pure.
  */
 export function innerLifeIssue(text: string, citedClasses: Array<string | undefined>): string | null {
-  if (!INNER_LIFE.test(text)) return null;
+  if (!speaksOfInnerLife(text)) return null;
   if (citedClasses.length === 0) return null; // nothing cited: the claim guard already cuts it
   return citedClasses.every((c) => c !== undefined && NOT_THEIR_VOICE.has(c))
     ? 'about their feelings, wants or motives, resting only on sources that are not their own words (a file they keep, a saved link, or someone else)'

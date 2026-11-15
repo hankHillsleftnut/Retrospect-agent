@@ -14,7 +14,7 @@
  */
 
 import { config } from '../config';
-import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
+import { claudeJsonCompletion, JsonReplyError, type ClaudeUsage } from '../services/anthropic';
 import { usageLines } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 
@@ -59,11 +59,18 @@ function sameWord(a: string, b: string): boolean {
   return i >= 4;
 }
 
-/** Pure: is this word of the title somewhere in what the person wrote? Numbers must match exactly. */
-function grounded(word: string, sourceStems: string[], sourceBare: Set<string>): boolean {
+/** A number as written, separators kept ("2.0" is not "20"); only edge punctuation and a possessive go. */
+const numeral = (w: string) => w.normalize('NFKC').toLowerCase().replace(/[’']s$/u, '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+
+/**
+ * Pure: is this word of the title somewhere in what the person wrote? Numbers must match exactly,
+ * separators included (#170), and so must a name: `exact` asks for the word itself, not a near one.
+ */
+function grounded(word: string, sourceStems: string[], sourceBare: Set<string>, sourceNumerals: Set<string>, exact = false): boolean {
   const b = bare(word);
   if (!b) return true;
-  if (/\p{N}/u.test(b) || NUMBER_WORDS.has(b)) return sourceBare.has(b);
+  if (/\p{N}/u.test(b)) return sourceNumerals.has(numeral(word));
+  if (NUMBER_WORDS.has(b) || exact) return sourceBare.has(b);
   const s = stem(word);
   return sourceBare.has(b) || sourceStems.some((x) => sameWord(s, x));
 }
@@ -103,13 +110,17 @@ export function titleIssue(title: string, source: string): string | null {
   const src = words(source);
   const sourceBare = new Set(src.map(bare));
   const sourceStems = [...new Set(src.map(stem))];
+  const sourceNumerals = new Set(src.map(numeral));
   for (const [i, part] of parts.entries()) {
-    const mustBeTheirs = i === 0 || /^\p{Lu}/u.test(part) || /\p{N}/u.test(part) || NUMBER_WORDS.has(bare(part));
-    if (mustBeTheirs && !STOP.has(bare(part)) && !grounded(part, sourceStems, sourceBare)) return `"${part}" is not in their words`;
+    // A capitalised word after the first is a name (sentence case): it must be one they wrote, not a
+    // near one ("Johnny" is not "John", #170). The first word keeps the loose match for inflections.
+    const name = i > 0 && /^\p{Lu}/u.test(part);
+    const mustBeTheirs = i === 0 || name || /\p{N}/u.test(part) || NUMBER_WORDS.has(bare(part));
+    if (mustBeTheirs && !STOP.has(bare(part)) && !grounded(part, sourceStems, sourceBare, sourceNumerals, name)) return `"${part}" is not in their words`;
   }
   const content = parts.filter((p) => !STOP.has(bare(p)));
   if (!content.length) return 'says nothing';
-  const theirs = content.filter((p) => grounded(p, sourceStems, sourceBare)).length;
+  const theirs = content.filter((p) => grounded(p, sourceStems, sourceBare, sourceNumerals)).length;
   if (theirs * 2 < content.length) return 'mostly not their words';
   return null;
 }
@@ -233,7 +244,9 @@ export async function writeTitle(messages: string[], options: { model?: TitleMod
     let out: Awaited<ReturnType<TitleModel>>;
     try {
       out = await model(TITLE_SYSTEM, prompt);
-    } catch {
+    } catch (err) {
+      // A reply that wasn't JSON was still paid for: its usage is kept, so the spend is recorded (#170).
+      if (err instanceof JsonReplyError) { usage.inputTokens += err.usage.inputTokens; usage.outputTokens += err.usage.outputTokens; }
       return done(null, 'the model did not answer', attempt);
     }
     usage.inputTokens += out.usage.inputTokens;
