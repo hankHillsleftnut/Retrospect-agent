@@ -3,10 +3,10 @@
   "declared": "2026-11-14, before the code",
   "bars": {
     "detect": "100% of the third_person lines are caught; 0 of the ok lines are caught (a line that says \"you\" and uses \"they\" for other people is ok)",
-    "rewrite": "every rewrite case comes out exactly as expected, and nothing that already says \"you\" is changed",
+    "rewrite": "automatic they-to-you rewriting is disabled: every case stays exactly as written, and third-person lines remain flagged",
     "prompts": "neither answer-writing prompt asks for third person; both ask for \"you\"",
     "baseline_on_main": "both prompts ask for third person and \"they\"; nothing checks or rewrites; 14 of 14 third-person lines would reach the page as written",
-    "other_people": "2026-11-15 (#170, CodeRabbit; round 2 after the independent review): a line is rewritten only when every they-form can mean nobody but the person (an allow-shape, not a list of other-people words); any other line is returned exactly as written. Cases that moved from rewritten to unchanged keep the old expectation under \"was\"."
+    "other_people": "2026-11-15 (#170, f518): the allow-shape still guessed who they referred to, so the automatic rewrite is removed entirely. All lines stay as written for thirdPersonIssue to flag. Cases that moved from rewritten to unchanged keep the old expectation under \"was\"."
   },
   "cases": [
     {
@@ -175,7 +175,9 @@
       "id": "c1",
       "kind": "rewrite",
       "text": "They work as a product designer.",
-      "expect": "You work as a product designer."
+      "expect": "They work as a product designer.",
+      "was": "You work as a product designer.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c2",
@@ -213,13 +215,17 @@
       "id": "c6",
       "kind": "rewrite",
       "text": "Mostly themselves, on long walks.",
-      "expect": "Mostly yourself, on long walks."
+      "expect": "Mostly themselves, on long walks.",
+      "was": "Mostly yourself, on long walks.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c7",
       "kind": "rewrite",
       "text": "They have said they want to be more independent at work.",
-      "expect": "You have said you want to be more independent at work."
+      "expect": "They have said they want to be more independent at work.",
+      "was": "You have said you want to be more independent at work.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c8",
@@ -233,25 +239,33 @@
       "id": "c9",
       "kind": "rewrite",
       "text": "What do they do for work, concretely?",
-      "expect": "What do you do for work, concretely?"
+      "expect": "What do they do for work, concretely?",
+      "was": "What do you do for work, concretely?",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c10",
       "kind": "rewrite",
       "text": "Where do they live, and does it matter to them?",
-      "expect": "Where do you live, and does it matter to you?"
+      "expect": "Where do they live, and does it matter to them?",
+      "was": "Where do you live, and does it matter to you?",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c11",
       "kind": "rewrite",
       "text": "What have they said they want?",
-      "expect": "What have you said you want?"
+      "expect": "What have they said they want?",
+      "was": "What have you said you want?",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c12",
       "kind": "rewrite",
       "text": "THEY WORK ALONE.",
-      "expect": "YOU WORK ALONE."
+      "expect": "THEY WORK ALONE.",
+      "was": "YOU WORK ALONE.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c13",
@@ -329,7 +343,9 @@
       "id": "c23",
       "kind": "rewrite",
       "text": "They and their sister both work from home.",
-      "expect": "You and your sister both work from home."
+      "expect": "They and their sister both work from home.",
+      "was": "You and your sister both work from home.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c24",
@@ -412,13 +428,47 @@
       "id": "c35",
       "kind": "rewrite",
       "text": "They are training for a half marathon.",
-      "expect": "You are training for a half marathon."
+      "expect": "They are training for a half marathon.",
+      "was": "You are training for a half marathon.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
     },
     {
       "id": "c36",
       "kind": "rewrite",
       "text": "They work as a product designer, and their studio is small.",
-      "expect": "You work as a product designer, and your studio is small."
+      "expect": "They work as a product designer, and their studio is small.",
+      "was": "You work as a product designer, and your studio is small.",
+      "why": "#170 fallback: automatic they-to-you rewriting is disabled"
+    },
+    {
+      "id": "c37",
+      "kind": "rewrite",
+      "text": "They hired Will, and they quit within a month.",
+      "expect": "They hired Will, and they quit within a month."
+    },
+    {
+      "id": "c38",
+      "kind": "rewrite",
+      "text": "It's Sam; they decide.",
+      "expect": "It's Sam; they decide."
+    },
+    {
+      "id": "c39",
+      "kind": "rewrite",
+      "text": "They are Sam's roommates; they split the rent.",
+      "expect": "They are Sam's roommates; they split the rent."
+    },
+    {
+      "id": "c40",
+      "kind": "rewrite",
+      "text": "They are twins.",
+      "expect": "They are twins."
+    },
+    {
+      "id": "c41",
+      "kind": "rewrite",
+      "text": "They are cofounders.",
+      "expect": "They are cofounders."
     }
   ]
 }
