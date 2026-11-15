@@ -31,22 +31,42 @@ First decide what they're doing:
 Rules: at most BUDGET sentences, short, spoken. Never repeat what they just told you as if you'd noticed it. Never therapeutic-generic, never flattery. Every sentence that says something about them cites the context numbers it rests on, like [2]. Don't bring up anything they didn't ask about unless it truly helps right now.
 Reply with JSON only: {"intent":"fyi|question|correction|chat","sentences":["... [1]"]}`;
 
-type Turn = { role: 'person' | 'companion'; text: string; created_at: string };
+type Turn = { role: 'person' | 'companion'; text: string; created_at: string; raw_content_id?: string | null };
 type Raw = { intent?: unknown; sentences?: unknown };
 type Model = (system: string, prompt: string) => Promise<{ data: Raw; usage: ClaudeUsage }>;
 export interface ContextLine { n: number; kind: string; id: string; text: string }
 export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean }
+
+/**
+ * The whole reply finishes inside this, or nothing is saved (review L7). The backend treats a
+ * turn with no reply as "still being written" for 300 s (its BRAIN_MAX_RUN_SECONDS); this stays
+ * well under it, so a reply can never land after the backend has called it silent.
+ */
+export const CONVERSE_DEADLINE_MS = 240_000;
 
 /** The entry the backend already stored is not this person's: nothing is written, nothing is asked. */
 export class NotTheirEntryError extends Error {
   constructor() { super('rawContentId is not this person\'s entry'); this.name = 'NotTheirEntryError'; }
 }
 
+/**
+ * A journal thread was named but its turns couldn't be read (a database error, or 041 missing).
+ * Thrown before anything is written or any model asked: the route answers 503 and the backend asks
+ * again (review M3). Never falls back to the 18-hour memory, whose citations the forget can't find.
+ */
+export class ThreadContextUnavailableError extends Error {
+  constructor() { super('thread_context unavailable'); this.name = 'ThreadContextUnavailableError'; }
+}
+
+class DeadlineError extends Error {
+  constructor() { super('the reply ran past its deadline'); this.name = 'DeadlineError'; }
+}
+
 /** A journal thread (app migration 041): the reply reads that thread's turns instead of the last 18 hours across everything. */
 export interface ThreadRef { id: string; beforePosition: number; turns?: number }
 type ThreadContextReader = (userId: string, thread: ThreadRef) => Promise<ThreadTurn[] | null>;
 
-/** Reads `thread_context` (app migration 041). null when the function isn't there (041 not applied): the caller falls back to today's working memory. */
+/** Reads `thread_context` (app migration 041). null on any error (041 not applied, a database error): converse then refuses (ThreadContextUnavailableError). */
 export function rpcThreadContext(db: typeof supabase): ThreadContextReader {
   return async (userId, thread) => {
     const { data, error } = await db.rpc('thread_context', { p_user: userId, p_thread: thread.id, p_before_position: thread.beforePosition, p_limit: Math.min(Math.max(thread.turns ?? 40, 1), 200) });
@@ -72,37 +92,66 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
   const zero = { inputTokens: 0, outputTokens: 0 };
+  // The real clock, not `now` (tests pin `now`): the deadline is about how long this run takes.
+  const deadlineAt = Date.now() + (options.deadlineMs ?? CONVERSE_DEADLINE_MS);
+  const pending: Array<() => void> = [];
+  const inTime = <T>(p: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+    const left = deadlineAt - Date.now();
+    if (left <= 0) { reject(new DeadlineError()); return; }
+    const t = setTimeout(() => reject(new DeadlineError()), left);
+    pending.push(() => clearTimeout(t));
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
 
   // Their words are theirs: saved like anything they send, so the brain reads them. When the backend
   // already stored them (a journal message, BR1), that entry is used and nothing is saved twice.
-  let raw: { id: string } | null;
+  let raw: { id: string } | null = null;
   if (options.rawContentId) {
     const { data: own } = await db.from(Tables.RAW_CONTENT).select('id').eq('id', options.rawContentId).eq('user_id', userId).maybeSingle();
     if (!own) throw new NotTheirEntryError();
     raw = own as { id: string };
-  } else {
+  }
+
+  // A journal thread's own turns (app migration 041), each marked as theirs or Retro's. Read before
+  // anything is written: if it can't be read, nothing was saved and the backend simply asks again
+  // (review M3). Without a thread, today's working memory as before.
+  let threadTurns: ThreadTurn[] | null = null;
+  if (options.thread) {
+    threadTurns = await (options.threadContext ?? rpcThreadContext(db))(userId, options.thread).catch(() => null);
+    if (!threadTurns) throw new ThreadContextUnavailableError();
+  }
+
+  if (!options.rawContentId) {
     const { data: inserted } = await db.from(Tables.RAW_CONTENT).insert({ user_id: userId, content_type: 'conversation', content: text, authorship: 'self', trust_class: 'own_words' }).select('id').single();
     raw = inserted as { id: string } | null;
   }
   await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: raw?.id ?? null, created_at: now.toISOString() });
 
-  // A journal thread's own turns (app migration 041), each marked as theirs or Retro's.
-  // Without a thread, or before 041 is applied, today's working memory as before.
-  const threadTurns = options.thread ? await (options.threadContext ?? rpcThreadContext(db))(userId, options.thread).catch(() => null) : null;
   const history = threadTurns ? threadHistory(threadTurns) : null;
   let turns: Turn[];
   if (history) {
     turns = history.turns.map((t) => ({ role: t.role === 'person' ? 'person' : 'companion', text: t.text, created_at: t.at }));
   } else {
     const since = new Date(now.getTime() - WORKING_MEMORY_HOURS * 3600e3).toISOString();
-    const { data: turnRows } = await db.from('conversation_turns').select('role,text,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
+    const { data: turnRows } = await db.from('conversation_turns').select('role,text,created_at,raw_content_id').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
     turns = (turnRows ?? []) as Turn[];
   }
+  try {
+    return await reply();
+  } catch (err) {
+    // Past the deadline nothing is saved: the backend calls the turn silent after its own longer wait (review L7).
+    if (err instanceof DeadlineError) { console.warn('[conversation] reply ran past its deadline; nothing saved'); return result({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero); }
+    throw err;
+  } finally {
+    for (const clear of pending) clear();
+  }
+
+  async function reply(): Promise<ConverseResult> {
   const theyAsked = asks(text);
   const contract = options.contract ?? await readUnderstanding(userId, db);
   // Their message was just saved; it is not context about itself.
@@ -111,12 +160,13 @@ export async function converse(userId: string, text: string, options: { now?: Da
   // What they said earlier is their own words, so it can be cited like anything else. Retro's own
   // turns are never numbered here: its words are not evidence about them (migration 150).
   const ctx = [...buildContext(contract, hits, theyAsked)];
+  // Their earlier words are cited by the entry behind them, and only then (reviews H1, M3): forgetting
+  // that entry finds every reply that quoted it (the backend's journal_replies_forget, brain 159/160).
+  // A turn with no entry id can't be found by a forget, so it is never numbered context.
   if (history) {
-    // Cited by the entry behind it (review H1): forgetting that entry then finds every reply that
-    // quoted it (the backend's journal_replies_forget, brain 160). A 041 without entry ids falls back to the message id.
-    for (const t of history.turns) if (t.role === 'person') ctx.push({ n: ctx.length + 1, kind: t.entryId ? 'entry' : 'turn', id: t.entryId ?? t.id, text: `(they said earlier in this thread) ${t.text}` });
+    for (const t of history.turns) if (t.role === 'person' && t.entryId) ctx.push({ n: ctx.length + 1, kind: 'entry', id: t.entryId, text: `(they said earlier in this thread) ${t.text}` });
   } else {
-    for (const t of turns) if (t.role === 'person' && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'said_today', id: t.created_at, text: `(they said today) ${t.text}` });
+    for (const t of turns) if (t.role === 'person' && t.raw_content_id && t.raw_content_id !== thisRaw && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'entry', id: t.raw_content_id, text: `(they said today) ${t.text}` });
   }
   const budget = sentenceBudget(text);
 
@@ -126,12 +176,12 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const heading = history ? 'EARLIER IN THIS THREAD' : 'EARLIER TODAY';
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
   const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
-  const out = await model(CONVERSE_SYSTEM, prompt).catch(() => model(CONVERSE_SYSTEM, prompt)).catch((err) => { console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
+  const out = await inTime(model(CONVERSE_SYSTEM, prompt)).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(model(CONVERSE_SYSTEM, prompt)); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
   if (!out) return save({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero);
   const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
 
   if (intent === 'correction') {
-    const r = await (options.correct ?? handleCorrection)(userId, text);
+    const r = await inTime((options.correct ?? handleCorrection)(userId, text));
     const reply = r.outcome === 'applied' ? r.echo
       : r.outcome === 'ask_own_words' ? `You wrote "${r.quote}"${r.writtenOn ? ` on ${r.writtenOn}` : ''}. Has that changed, or did I read it wrong?`
       : r.outcome === 'confirm' && r.candidates.length ? `Which did you mean: ${r.candidates.map((c) => `"${c.text}"`).join(', or ')}?` : 'Got it.';
@@ -143,7 +193,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
   if (!sentences.length) return save({ intent, reply: '', cut: [], used: [] }, out.usage, zero);
   const byN = new Map(ctx.map((l) => [l.n, l]));
   const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
-  const { results, usage: gu } = await guardSentences(parsed.map((p) => ({ text: p.text, evidence: p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[] })), options.guard, now.toISOString().slice(0, 10));
+  const { results, usage: gu } = await inTime(guardSentences(parsed.map((p) => ({ text: p.text, evidence: p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[] })), options.guard, now.toISOString().slice(0, 10)));
   // Retro's own turns are not their words. In a thread the new message isn't in the turns yet, so it is added.
   const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
   const kept: string[] = [], cut: ConverseResult['cut'] = [], used = new Map<string, { kind: string; id: string }>();
@@ -156,17 +206,45 @@ export async function converse(userId: string, text: string, options: { now?: Da
     for (const n of p.cites) { const l = byN.get(n); if (l) used.set(`${l.kind}:${l.id}`, { kind: l.kind, id: l.id }); }
   });
   return save({ intent, reply: kept.join(' '), cut, used: [...used.values()] }, out.usage, gu);
+  }
 
-  async function save(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): Promise<ConverseResult> {
-    const r: ConverseResult = {
+  function result(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): ConverseResult {
+    return {
       ...partial,
       ...(history ? { historyTruncated: history.truncated } : {}),
       usage: { inputTokens: writer.inputTokens + guard.inputTokens, outputTokens: writer.outputTokens + guard.outputTokens },
       cost: usageLines([{ model: config.anthropic.writerModel, usage: writer }, { model: config.anthropic.guardModel, usage: guard }]),
     };
+  }
+
+  /** The entries this reply rests on (what it cites, and the one it answers) that are no longer this person's live rows. */
+  async function goneEntries(r: ConverseResult): Promise<boolean> {
+    const ids = [...new Set([...r.used.filter((u) => u.kind === 'entry').map((u) => u.id.toLowerCase()), ...(options.rawContentId && raw ? [raw.id.toLowerCase()] : [])])];
+    if (!ids.length) return false;
+    const { data: live, error } = await db.from(Tables.RAW_CONTENT).select('id').eq('user_id', userId).in('id', ids);
+    if (error) return true;
+    const have = new Set(((live ?? []) as Array<{ id: string }>).map((x) => String(x.id).toLowerCase()));
+    return ids.some((id) => !have.has(id));
+  }
+
+  async function save(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): Promise<ConverseResult> {
+    const r = result(partial, writer, guard);
+    if (!r.reply) return r;
+    // Past the deadline the backend may already have called this turn silent: nothing is saved (review L7).
+    if (Date.now() >= deadlineAt) { console.warn('[conversation] reply finished past its deadline; nothing saved'); return { ...r, reply: '', used: [] }; }
+    // An entry it quotes may have been deleted while it was being written (review H1b): the reply
+    // would repeat words the person took back. Checked before saving, and again after (a forget
+    // that lands in between deletes by `used` only if it runs after this insert).
+    const dropped = { ...r, reply: '', used: [] as ConverseResult['used'] };
+    if (await goneEntries(r)) return dropped;
     // Its own words are kept for working memory only, never read as facts about the person.
     // With a backend entry (BR1) the reply is stamped with the entry it answers, so a lost answer is found by that id, never by order (review M1).
-    if (r.reply) await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, ...(options.rawContentId && raw ? { raw_content_id: raw.id } : {}), created_at: new Date(now.getTime() + 1).toISOString() });
+    const { data: saved } = await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, ...(options.rawContentId && raw ? { raw_content_id: raw.id } : {}), created_at: new Date(now.getTime() + 1).toISOString() }).select('id').maybeSingle();
+    if (await goneEntries(r)) {
+      const savedId = (saved as { id?: string } | null)?.id;
+      if (savedId) await db.from('conversation_turns').delete().eq('id', savedId).eq('user_id', userId);
+      return dropped;
+    }
     return r;
   }
 }

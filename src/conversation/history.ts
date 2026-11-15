@@ -5,7 +5,7 @@
  * The hard line (migration 150): Retro's own words are never facts about the
  * person. So a thread turn is one of two things, and they never mix:
  *   - the person's turn: their words (from raw_content). It may appear in the
- *     history AND be numbered as context a sentence can cite (`turn:<message id>`).
+ *     history AND be numbered as context a sentence can cite (`entry:<raw_content id>`; a turn without one is never cited).
  *   - Retro's turn: shown in the history as "YOU:" so the reply knows what it
  *     already said, and NEVER numbered as context, never passed to the guard as
  *     evidence, never counted as the person's words.

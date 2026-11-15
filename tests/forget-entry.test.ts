@@ -187,6 +187,22 @@ test('(a) a later companion reply that cited the entry or a deleted claim goes; 
   assert.equal(await count(`conversation_turns WHERE user_id = $1 AND role = 'person'`, [p.user]), 3, 'the other person turns stay');
 });
 
+test('(a, 160) a companion turn stamped with the entry goes, even when neither the order rule nor `used` finds it', async () => {
+  const p = await person();
+  const e = await p.item('I shouldn\'t have written that');
+  const other = await p.item('something else');
+  await p.turn('person', 'I shouldn\'t have written that', e, '2026-11-01T09:00:00Z');
+  // Another person turn lands between, so the order rule picks nothing for e; the stamped reply cites nothing.
+  await p.turn('person', 'something else', other, '2026-11-01T09:00:01Z');
+  const otherReply = await p.turn('companion', 'reply to something else', other, '2026-11-01T09:00:01.500Z');
+  const stamped = await p.turn('companion', 'You said you shouldn\'t have written that.', e, '2026-11-01T09:00:02Z');
+  const report = await forget(p.user, e);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [stamped]), 0, 'the stamped reply goes, not kept with its id nulled');
+  assert.equal(await count(`conversation_turns WHERE text LIKE '%shouldn''t have written%'`, []), 0);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [otherReply]), 1, 'another entry\'s reply stays');
+  assert.ok(report.deleted.turns >= 2);
+});
+
 test('(a) a retired claim whose words came only from the entry goes too, and what rested on it', async () => {
   const p = await person();
   const e = await p.item('a thing I said once');

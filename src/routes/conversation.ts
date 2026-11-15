@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../db/supabase';
-import { converse as converseEngine, NotTheirEntryError, WORKING_MEMORY_HOURS, type ThreadRef } from '../conversation/reply';
+import { converse as converseEngine, NotTheirEntryError, ThreadContextUnavailableError, WORKING_MEMORY_HOURS, type ThreadRef } from '../conversation/reply';
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 
@@ -47,6 +47,8 @@ export function makeConversationRouter(deps: Partial<ConversationDeps> = {}): Ro
     } catch (err) {
       // Refused before anything was written or any model asked: a 400, so the backend gives the attempt back.
       if (err instanceof NotTheirEntryError) return res.status(400).json({ error: err.message });
+      // The thread couldn't be read: nothing was written and no model asked. Retryable (review M3).
+      if (err instanceof ThreadContextUnavailableError) return res.status(503).json({ error: err.message, code: 'thread_unreadable' });
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });

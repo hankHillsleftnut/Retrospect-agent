@@ -3,9 +3,11 @@
  *   - rawContentId: the entry the backend stored is used; no second raw_content row; another
  *     person's entry is refused before anything is written;
  *   - thread: the prompt's history is that thread's turns (app migration 041's thread_context),
- *     each marked THEM or YOU; the person's turns may be cited (kind 'turn', the message id);
+ *     each marked THEM or YOU; the person's turns may be cited (kind 'entry', their raw_content id);
  *     Retro's turns are NEVER numbered context, never guard evidence, never "their words";
- *   - before 041 is applied the reply falls back to today's working memory;
+ *   - a thread whose turns can't be read is refused before anything is written (never the 18-hour memory);
+ *   - an entry deleted while the reply is written: the reply is not saved (review H1b);
+ *   - the total deadline: past it nothing is saved (review L7);
  *   - the budget; the route's validation; no other module reads journal threads.
  */
 import { test, before } from 'node:test';
@@ -14,7 +16,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
 import type { Server } from 'node:http';
-import { converse, NotTheirEntryError, rpcThreadContext } from '../src/conversation/reply';
+import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError } from '../src/conversation/reply';
 import { threadHistory, parseThreadTurns, THREAD_BUDGET, type ThreadTurn } from '../src/conversation/history';
 import { makeConversationRouter } from '../src/routes/conversation';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -82,13 +84,14 @@ test('a thread: its turns are the history (THEM / YOU), not the last 18 hours ac
   assert.equal(r.historyTruncated, false);
 });
 
-test('Retro\'s turns are never numbered context or guard evidence; the person\'s turns are, cited as the message id', async () => {
+test('Retro\'s turns are never numbered context or guard evidence; the person\'s turns are, cited as their entry id', async () => {
   const user = await insertUser(db);
   const entry = await storedEntry(user, 'Should I take Friday off?');
+  const e1 = await storedEntry(user, turns[0]!.text);
   let prompt = '';
   const evidence: string[] = [];
   const r = await converse(user, 'Should I take Friday off?', {
-    now, contract, rawContentId: entry, thread: { id: THREAD, beforePosition: 3 }, threadContext: async () => turns, search: async () => [],
+    now, contract, rawContentId: entry, thread: { id: THREAD, beforePosition: 3 }, threadContext: async () => [{ ...turns[0]!, entryId: e1 }, turns[1]!], search: async () => [],
     model: async (_s, p) => { prompt = p; return { data: { intent: 'question', sentences: ['You said the launch left you exhausted [1].', 'You crash after launches [2].'] }, usage: u }; },
     guard: async (_s, p) => { evidence.push(p); return { data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u }; },
   });
@@ -96,7 +99,7 @@ test('Retro\'s turns are never numbered context or guard evidence; the person\'s
   assert.match(context, /^\[1\] \(they said earlier in this thread\) Launch went out today/);
   assert.ok(!context.includes(RETRO_WORDS), 'Retro\'s words are not context');
   assert.ok(evidence.every((e) => !e.includes(RETRO_WORDS)), 'and never evidence for the guard');
-  assert.deepEqual(r.used, [{ kind: 'entry', id: E1 }], 'a cited person turn is named by its entry id (so forgetting the entry finds this reply); [2] points at nothing');
+  assert.deepEqual(r.used, [{ kind: 'entry', id: e1 }], 'a cited person turn is named by its entry id (so forgetting the entry finds this reply); [2] points at nothing');
 });
 
 test('restating Retro\'s own earlier words is not "restating their words"; restating theirs is cut', async () => {
@@ -111,14 +114,34 @@ test('restating Retro\'s own earlier words is not "restating their words"; resta
   assert.match(r.cut[0]!.reason, /restates their own words/);
 });
 
-test('before migration 041 (no thread_context function): today\'s working memory, as before', async () => {
+test('M3: a thread whose turns can\'t be read (041 missing, a database error) is refused before anything is written; never the 18-hour memory', async () => {
   const user = await insertUser(db);
+  const entry = await storedEntry(user, 'How did it go?');
   await db.query(`INSERT INTO conversation_turns (user_id, role, text, created_at) VALUES ($1, 'person', 'Dentist at 3 today', $2)`, [user, new Date(now.getTime() - 3600e3).toISOString()]);
   assert.equal(await rpcThreadContext(supabase)(user, { id: THREAD, beforePosition: 2 }), null, 'the function is missing on this database');
+  for (const threadContext of [undefined, async () => { throw new Error('connection reset'); }, async () => null]) {
+    let asked = false;
+    await assert.rejects(converse(user, 'How did it go?', { now, contract, rawContentId: entry, thread: { id: THREAD, beforePosition: 2 }, ...(threadContext ? { threadContext } : {}), search: async () => [],
+      model: async () => { asked = true; return { data: { intent: 'question', sentences: [] }, usage: u }; } }), ThreadContextUnavailableError);
+    assert.equal(asked, false, 'no model asked');
+  }
+  assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1`, [user])).rows.length, 1, 'nothing written: only the older turn is there, so the backend\'s retry finds no turn and calls again');
+});
+
+test('M3: today\'s working memory cites their earlier words by entry id; a turn with no entry is not numbered', async () => {
+  const user = await insertUser(db);
+  const earlier = await storedEntry(user, 'Dentist at 3 today');
+  await db.query(`INSERT INTO conversation_turns (user_id, role, text, raw_content_id, created_at) VALUES ($1, 'person', 'Dentist at 3 today', $2, $3)`, [user, earlier, new Date(now.getTime() - 3600e3).toISOString()]);
+  await db.query(`INSERT INTO conversation_turns (user_id, role, text, created_at) VALUES ($1, 'person', 'An unstamped old turn', $2)`, [user, new Date(now.getTime() - 1800e3).toISOString()]);
   let prompt = '';
-  const r = await converse(user, 'How did it go?', { now, contract, thread: { id: THREAD, beforePosition: 2 }, search: async () => [], model: async (_s, p) => { prompt = p; return { data: { intent: 'question', sentences: [] }, usage: u }; } });
-  assert.match(prompt, /EARLIER TODAY\nTHEM: Dentist at 3 today/);
-  assert.equal(r.historyTruncated, undefined);
+  const r = await converse(user, 'How did it go?', { now, contract, search: async () => [],
+    model: async (_s, p) => { prompt = p; return { data: { intent: 'question', sentences: ['The dentist was at 3 [1].', 'Something [2].'] }, usage: u }; },
+    guard: async (_s, p) => ({ data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u }) });
+  const context = prompt.split('CONTEXT\n')[1]!.split('\n\nTHEIR NEW MESSAGE')[0]!;
+  assert.match(context, /^\[1\] \(they said today\) Dentist at 3 today$/);
+  assert.ok(!context.includes('unstamped'), 'an earlier turn no forget can find is never citable');
+  assert.deepEqual(r.used, [{ kind: 'entry', id: earlier }]);
+  assert.ok(r.used.every((x) => x.kind !== 'said_today' && x.kind !== 'turn'));
 });
 
 test('budget: newest turns under 12,000 characters, the first always kept, one long turn clipped to 2,000', () => {
@@ -144,14 +167,69 @@ test('M1: the reply is stamped with the entry it answers, so a lost answer is fo
   assert.deepEqual(rows.rows.map((r) => [r.role, r.raw_content_id]), [['person', entry], ['companion', entry]]);
 });
 
-test('a 041 without entry ids: the person turn is cited by its message id', async () => {
+test('M3: a thread turn without an entry id is never numbered context (no message-id citation)', async () => {
   const user = await insertUser(db);
   const entry = await storedEntry(user, 'x y z w');
+  let prompt = '';
   const r = await converse(user, 'x y z w', { now, contract, rawContentId: entry, thread: { id: THREAD, beforePosition: 3 }, search: async () => [],
     threadContext: async () => [{ ...turns[0]!, entryId: undefined }, turns[1]!],
-    model: async () => ({ data: { intent: 'chat', sentences: ['You were tired [1].'] }, usage: u }),
+    model: async (_s, p) => { prompt = p; return { data: { intent: 'chat', sentences: ['You were tired [1].'] }, usage: u }; },
     guard: async (_s, p) => ({ data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u }) });
-  assert.deepEqual(r.used, [{ kind: 'turn', id: M1 }]);
+  assert.match(prompt, /CONTEXT\n\(nothing relevant\)/);
+  assert.deepEqual(r.used, []);
+});
+
+const okGuard = async (_s: string, p: string) => ({ data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u });
+
+test('H1b: an entry deleted while the reply is written: the reply is not saved and comes back empty; nothing in the brain quotes it', async () => {
+  const user = await insertUser(db);
+  const e1 = await storedEntry(user, 'M1 secret: I shouldn\'t have written that.');
+  const e2 = await storedEntry(user, 'M2 anyway');
+  const thread: ThreadTurn[] = [{ id: M1, position: 1, role: 'person', text: 'M1 secret: I shouldn\'t have written that.', at: '2026-11-14T17:00:00Z', entryId: e1 }];
+  const r = await converse(user, 'M2 anyway', { now, contract, rawContentId: e2, thread: { id: THREAD, beforePosition: 2 }, threadContext: async () => thread, search: async () => [],
+    model: async () => {
+      // The person deletes M1 while the writer runs (the brain's forget deletes the raw row).
+      await db.query(`DELETE FROM raw_content WHERE id = $1`, [e1]);
+      return { data: { intent: 'chat', sentences: ['You said M1 secret [1].'] }, usage: u };
+    },
+    guard: okGuard });
+  assert.equal(r.reply, '', 'the backend gets an empty reply and stores the message as silent');
+  assert.deepEqual(r.used, []);
+  const turnsNow = await db.query<{ role: string; text: string }>(`SELECT role, text FROM conversation_turns WHERE user_id = $1`, [user]);
+  assert.deepEqual(turnsNow.rows.map((t) => t.role), ['person'], 'no companion turn saved');
+  assert.ok(turnsNow.rows.every((t) => !t.text.includes('M1 secret')));
+});
+
+test('H1b: the entry being answered deleted mid-reply: nothing saved either; a live citation is saved as before', async () => {
+  const user = await insertUser(db);
+  const e1 = await storedEntry(user, 'Earlier words');
+  const e2 = await storedEntry(user, 'Being answered');
+  const thread: ThreadTurn[] = [{ id: M1, position: 1, role: 'person', text: 'Earlier words', at: '2026-11-14T17:00:00Z', entryId: e1 }];
+  const gone = await converse(user, 'Being answered', { now, contract, rawContentId: e2, thread: { id: THREAD, beforePosition: 2 }, threadContext: async () => thread, search: async () => [],
+    model: async () => { await db.query(`DELETE FROM raw_content WHERE id = $1`, [e2]); return { data: { intent: 'chat', sentences: ['Okay.'] }, usage: u }; }, guard: okGuard });
+  assert.equal(gone.reply, '');
+  assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 0);
+  const e3 = await storedEntry(user, 'Still here');
+  const kept = await converse(user, 'Still here', { now, contract, rawContentId: e3, thread: { id: THREAD, beforePosition: 2 }, threadContext: async () => thread, search: async () => [],
+    model: async () => ({ data: { intent: 'chat', sentences: ['You said earlier words [1].'] }, usage: u }), guard: okGuard });
+  assert.equal(kept.reply, 'You said earlier words.');
+  assert.deepEqual(kept.used, [{ kind: 'entry', id: e1 }]);
+  assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 1);
+});
+
+test('L7: the reply has a total deadline; a writer or guard that runs past it saves nothing', async () => {
+  const user = await insertUser(db);
+  const e = await storedEntry(user, 'Slow day');
+  const started = Date.now();
+  const hung = await converse(user, 'Slow day', { now, contract, rawContentId: e, search: async () => [], deadlineMs: 50,
+    model: () => new Promise(() => undefined), guard: okGuard });
+  assert.equal(hung.reply, '');
+  assert.ok(Date.now() - started < 2000, 'returns at the deadline, not when the model gives up');
+  const slowGuard = await converse(user, 'Slow day', { now, contract, rawContentId: e, search: async () => [], deadlineMs: 50,
+    model: async () => ({ data: { intent: 'chat', sentences: ['Okay.'] }, usage: u }),
+    guard: async (s, p) => { await new Promise((r) => setTimeout(r, 120)); return okGuard(s, p); } });
+  assert.equal(slowGuard.reply, '');
+  assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 0);
 });
 
 test('thread_context rows are checked for shape; not_found is an empty thread', () => {
@@ -172,6 +250,7 @@ test('the route: rawContentId and thread are checked and passed on; another pers
     converse: async (_userId, _text, opts) => {
       seen.push(opts);
       if (opts?.rawContentId === '30000000-0000-4000-8000-000000000009') throw new NotTheirEntryError();
+      if (opts?.rawContentId === '30000000-0000-4000-8000-000000000008') throw new ThreadContextUnavailableError();
       return { intent: 'chat', reply: 'ok', cut: [], used: [], usage: u, cost: [], historyTruncated: false };
     },
   }));
@@ -191,6 +270,9 @@ test('the route: rawContentId and thread are checked and passed on; another pers
       assert.equal((await post({ userId: 'u1', text: 'hi', ...bad })).status, 400, JSON.stringify(bad));
     }
     assert.equal((await post({ userId: 'u1', text: 'hi', rawContentId: '30000000-0000-4000-8000-000000000009' })).status, 400);
+    const unread = await post({ userId: 'u1', text: 'hi', rawContentId: '30000000-0000-4000-8000-000000000008', thread: { id: THREAD, beforePosition: 2 } });
+    assert.equal(unread.status, 503, 'the thread could not be read: retryable, nothing written');
+    assert.equal(((await unread.json()) as { code: string }).code, 'thread_unreadable');
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
