@@ -15,12 +15,10 @@ import { config } from '../config';
 import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { guardSentences, type GuardModel } from './claim-guard';
 import { styleIssue } from './style';
-import { spokenIssue, surenessWords } from './spoken-check';
+import { livedPattern, patternLines, spokenIssue, surenessWords } from './spoken-check';
 import type { EpisodePlan, PlanItem } from '../planner/plan';
 
 export interface OutlineSection { id: string; role: 'spine' | 'item' | 'question'; register: 'stated' | 'asked'; facts: string[] }
-
-const times = (n: number) => (Number(n) === 1 ? 'once' : `${n} times`);
 
 /**
  * A plan item's facts as plain lines: the only ground its sentences may stand on. Pure.
@@ -31,20 +29,16 @@ const times = (n: number) => (Number(n) === 1 ? 'once' : `${n} times`);
 export function factLines(item: PlanItem): string[] {
   const f = item.facts as Record<string, any>;
   switch (item.kind) {
-    case 'pattern': {
-      const lines = [`A recurring pattern: ${f.label} (${f.instances} times recorded).`];
-      if (f.counts && (f.trajectory === 'weakening' || f.trajectory === 'strengthening')) lines.push(`It is ${f.trajectory}: ${f.counts.prior} times in the four weeks before, ${f.counts.recent} in the last four.`);
-      // A sentence, never "(0 before, 3 recently)": the writer repeats what it is handed (change 14, F78).
-      else if (f.counts) lines.push(`It came up ${times(f.counts.recent)} in the last four weeks and ${f.counts.prior ? times(f.counts.prior) : 'not at all'} in the four weeks before; that is too little to say whether it is changing.`);
-      return lines;
-    }
+    case 'pattern':
+      // Lived framing, no counts, no "recorded"; too few times is moments, not a pattern (F261).
+      return patternLines(f as Parameters<typeof patternLines>[0]).lines;
     case 'answer':
       return [`Asked "${f.question}", the evidence points to: ${String(f.answer).trim().replace(/[.!?]+$/, '')}.`, surenessWords(f.confidence, f.sources, !!f.confirmedByYou).line];
     case 'shift':
-      return [`This week, ${f.what} were ${f.direction === 'up' ? 'up' : 'down'}: median ${f.thisWeek} a day against ${f.usual} in the four weeks before (${f.days} recorded days).`];
+      return [`This week, ${f.what} were ${f.direction === 'up' ? 'up' : 'down'}: median ${f.thisWeek} a day against ${f.usual} in the four weeks before (over ${f.days} days this week).`];
     case 'said_vs_did':
       return [`A goal they stated: "${f.goal}" (stated ${String(f.said?.statedAt ?? '').slice(0, 10)}${f.said?.lastMentionedAt ? `, last mentioned ${String(f.said.lastMentionedAt).slice(0, 10)}` : ''}).`,
-        `What they did toward it: ${f.did.hoursThisWeek} hours booked this week against ${f.did.hoursUsualWeek} in a usual week, across ${f.did.events} calendar events; ${f.did.contentItems} related things watched; related patterns: ${(f.did.patterns ?? []).join(', ') || 'none'}.`];
+        `What they did toward it: ${f.did.hoursThisWeek} hours booked this week against ${f.did.hoursUsualWeek} in a usual week, across ${f.did.events} calendar events; ${f.did.contentItems} related things watched; related things in their life: ${(f.did.patterns ?? []).map(livedPattern).join('; ') || 'none'}.`];
     case 'content':
       return [`Something they chose to follow or watch: ${f.items} items about ${f.topic ?? 'one topic'} in the last four weeks.`];
   }
@@ -53,8 +47,11 @@ export function factLines(item: PlanItem): string[] {
 /** The typed outline, in order: spine, items, then at most one asked question. Pure. */
 export function outlineFromPlan(plan: EpisodePlan): OutlineSection[] {
   const sections: OutlineSection[] = plan.items.map((item, i) => ({ id: item.id, role: i === 0 ? 'spine' : 'item', register: item.register, facts: factLines(item) }));
-  if (plan.reflection) {
-    const pattern = plan.items.find((i) => i.id === `pattern:${plan.reflection!.patternId}`);
+  const reflected = plan.reflection ? plan.items.find((i) => i.id === `pattern:${plan.reflection!.patternId}`) : undefined;
+  // F261: no "why do you do this" about something seen too few times to be a pattern.
+  const thin = !!reflected && !patternLines(reflected.facts as Parameters<typeof patternLines>[0]).spokenAsPattern;
+  if (plan.reflection && !thin) {
+    const pattern = reflected;
     const mech: Record<string, string> = { avoidance: 'it might be a way of avoiding something', ambivalence: 'part of them might want it and part might not', capacity: 'it might be about having too little left in the tank' };
     sections.push({ id: `why:${plan.reflection.whyId}`, role: 'question', register: 'asked',
       facts: [...(pattern ? factLines(pattern) : []), `A possibility to ASK about, never to state: ${mech[plan.reflection.mechanism] ?? plan.reflection.mechanism}.`] });
@@ -79,6 +76,7 @@ You get a typed outline. For each section, write 2-5 sentences, in order. Rules:
 - Every entry you write is one whole sentence that makes sense by itself and ends with its full stop or question mark. Never split a sentence across two entries.
 - A STATED section may state its facts plainly. An ASKED section must be phrased as questions or open wonderings ("I wonder whether..."), never as a conclusion.
 - Lay out evidence and let the listener draw the conclusion; don't tell them what it means about them.
+- Speak about their life, not about data. Say what happened ("you've had a lot of late evenings"), never that something was recorded, logged or detected, or is "in the record" or "in your data", and never make a source the speaker ("your calendar says", "your inbox shows"). Call something a pattern or a habit only when a fact says it keeps happening.
 - Figurative language, transitions and warmth are welcome; they are craft, not claims.
 - If the last section is a question, end the episode on it, and leave space for it.
 Reply with JSON only: {"title":"<short episode title>","sections":[{"id":"<section id>","sentences":["...","..."]}]}`;

@@ -11,6 +11,7 @@ import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { walkEvidence, type ClaimKind } from '../brain/lineage';
 import type { UnderstandingContract } from '../understanding/read';
 import { FRAMEWORKS, invalid, type FrameworkId } from './validate';
+import { livedPattern, timesWords } from '../writer/spoken-check';
 
 export interface EvidenceLine { n: number; kind: ClaimKind; id: string; text: string; domainId: string | null }
 type Raw = { hypotheses?: Array<{ framework?: unknown; domain?: unknown; question?: unknown; rationale?: unknown; supports?: unknown }> };
@@ -27,7 +28,7 @@ Reply with JSON only: {"hypotheses":[{"framework":"<id>","domain":"<domain id or
 export function evidenceLines(c: UnderstandingContract): EvidenceLine[] {
   const lines: Array<Omit<EvidenceLine, 'n'>> = [
     ...c.answers.filter((a) => a.register === 'stated').map((a) => ({ kind: 'answer' as const, id: a.id, text: `${a.question} ${a.answer}`, domainId: a.domainId })),
-    ...c.patterns.map((p) => ({ kind: 'pattern' as const, id: p.id, text: `${p.label} (${p.instances} times)`, domainId: null })),
+    ...c.patterns.map((p) => ({ kind: 'pattern' as const, id: p.id, text: `${livedPattern(p.label)} (it has happened ${timesWords(p.instances)})`, domainId: null })),
   ];
   return lines.map((l, i) => ({ ...l, n: i + 1 }));
 }

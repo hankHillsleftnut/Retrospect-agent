@@ -86,7 +86,7 @@ test('restsOn carries readable text for every kind, and a guess whose evidence i
   const guesses = (await get(`/hypotheses/${userId}/pending`)).body.guesses as Guess[];
   assert.deepEqual(guesses.map((g) => g.id), [believed]);
   assert.deepEqual(guesses[0]!.restsOn, [
-    { kind: 'pattern', id: 'p1', text: 'Loses track of time in the workshop (4 times)' },
+    { kind: 'pattern', id: 'p1', text: 'Loses track of time in the workshop (it has happened a few times)' },
     { kind: 'answer', id: 'a1', text: 'What pulls them? Making furniture' },
   ]);
   assert.deepEqual(guesses[0]!.framework, { name: 'Flow', source: 'Csikszentmihalyi', wonders: 'where they are most absorbed' });
@@ -110,7 +110,7 @@ test('why answers in words, reports stored as offered, and is not found for anot
   assert.equal(res.body.status, 'offered');
   assert.deepEqual(res.body.framework, { name: 'made_up' }, 'an unknown framework keeps its id as the name');
   assert.deepEqual(res.body.restsOn, [
-    { kind: 'pattern', id: 'p1', text: 'Loses track of time in the workshop (4 times)' },
+    { kind: 'pattern', id: 'p1', text: 'Loses track of time in the workshop (it has happened a few times)' },
     { kind: 'answer', id: 'a1', text: 'What pulls them? Making furniture' },
   ]);
   assert.equal((await get(`/hypotheses/${alice}/${id}/why`)).status, 404);

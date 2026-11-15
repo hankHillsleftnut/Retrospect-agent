@@ -19,7 +19,8 @@ test('gate (goal 13): the outline is typed, in order, and every section carries 
   const o = outlineFromPlan(plan);
   assert.deepEqual(o.map((s) => [s.id, s.role, s.register]), [['pattern:gym', 'spine', 'stated'], ['shift:health:steps', 'item', 'stated'], ['why:w1', 'question', 'asked']]);
   assert.ok(o.every((s) => s.facts.length > 0));
-  assert.match(factLines(plan.items[0]!).join(' '), /6 times in the four weeks before, 1 in the last four/);
+  // F261: the trajectory in words, no counts.
+  assert.match(factLines(plan.items[0]!).join(' '), /less often lately than in the month before/);
 });
 
 test('sentences the guard rejects are cut and counted; the rest make the script', async () => {
@@ -89,10 +90,12 @@ test('change 14: an answer\'s facts say how sure in plain words: no percentage, 
   assert.equal(factLines(answerItem(0.45, 2) as never)[0], 'Asked "What do they do for work, concretely?", the evidence points to: They work as a product designer.');
 });
 
-test('change 14: a pattern too new to call is a sentence, not "(0 before, 3 recently)"', () => {
+test('change 14 + F261: a pattern too new to call is moments in words, not "(0 before, 3 recently)" or a count', () => {
   const lines = factLines({ id: 'pattern:p', kind: 'pattern', register: 'stated', facts: { label: 'skips the run', instances: 3, trajectory: 'not_enough_evidence', counts: { prior: 0, recent: 3 } }, evidence: [] } as never);
   assert.doesNotMatch(lines.join(' '), /\d+ before, \d+ recent/);
-  assert.match(lines[1]!, /3 times in the last four weeks and not at all in the four weeks before/);
+  assert.match(lines[0]!, /happened a few times lately: skips the run/);
+  assert.match(lines[1]!, /too few times to call it a habit/);
+  assert.doesNotMatch(lines.join(' '), /\d/);
 });
 
 const passGuard = async (_s: string, prompt: string) => ({ data: { sentences: prompt.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: true })) }, usage: { inputTokens: 1, outputTokens: 1 } });
