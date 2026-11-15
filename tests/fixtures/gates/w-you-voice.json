@@ -5,7 +5,8 @@
     "detect": "100% of the third_person lines are caught; 0 of the ok lines are caught (a line that says \"you\" and uses \"they\" for other people is ok)",
     "rewrite": "every rewrite case comes out exactly as expected, and nothing that already says \"you\" is changed",
     "prompts": "neither answer-writing prompt asks for third person; both ask for \"you\"",
-    "baseline_on_main": "both prompts ask for third person and \"they\"; nothing checks or rewrites; 14 of 14 third-person lines would reach the page as written"
+    "baseline_on_main": "both prompts ask for third person and \"they\"; nothing checks or rewrites; 14 of 14 third-person lines would reach the page as written",
+    "other_people": "added 2026-11-15 (#170, CodeRabbit): a they-form that may mean other people is never turned into \"you\"; after the line names other people, or where it is plainly a group, it stays as written"
   },
   "cases": [
     {
@@ -265,6 +266,48 @@
       "kind": "rewrite",
       "text": "Therapy helps them; the theory is theirs to test.",
       "expect": "Therapy helps you; the theory is yours to test."
+    },
+    {
+      "id": "c17",
+      "kind": "rewrite",
+      "text": "Their parents live nearby. They are both retired.",
+      "expect": "Your parents live nearby. They are both retired."
+    },
+    {
+      "id": "c18",
+      "kind": "rewrite",
+      "text": "Their co-founders handle sales; they report every Friday.",
+      "expect": "Your co-founders handle sales; they report every Friday."
+    },
+    {
+      "id": "c19",
+      "kind": "rewrite",
+      "text": "Sam and Priya visit on Sundays; they bring lunch.",
+      "expect": "Sam and Priya visit on Sundays; they bring lunch."
+    },
+    {
+      "id": "c20",
+      "kind": "rewrite",
+      "text": "Their manager left in March, and they were not replaced.",
+      "expect": "Your manager left in March, and they were not replaced."
+    },
+    {
+      "id": "c21",
+      "kind": "rewrite",
+      "text": "Both of them live in Pune.",
+      "expect": "Both of them live in Pune."
+    },
+    {
+      "id": "c22",
+      "kind": "rewrite",
+      "text": "Their friends moved away, but they still call every week.",
+      "expect": "Your friends moved away, but they still call every week."
+    },
+    {
+      "id": "c23",
+      "kind": "rewrite",
+      "text": "They and their sister both work from home.",
+      "expect": "You and your sister both work from home."
     }
   ]
 }

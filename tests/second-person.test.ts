@@ -16,8 +16,8 @@ type Case = { id: string; kind: 'detect' | 'rewrite'; text: string; expect: stri
 const cases = (JSON.parse(readFileSync(join(__dirname, 'fixtures', 'gates', 'w-you-voice.json'), 'utf8')) as { cases: Case[] }).cases;
 const detect = cases.filter((c) => c.kind === 'detect'), rewrite = cases.filter((c) => c.kind === 'rewrite');
 
-test('the gate set is the size it was declared at: 14 third-person lines, 13 fine lines, 16 rewrites', () => {
-  assert.deepEqual([detect.filter((c) => c.expect === 'third_person').length, detect.filter((c) => c.expect === 'ok').length, rewrite.length], [14, 13, 16]);
+test('the gate set is the size it was declared at: 14 third-person lines, 13 fine lines, 23 rewrites (7 keep other people third person, #170)', () => {
+  assert.deepEqual([detect.filter((c) => c.expect === 'third_person').length, detect.filter((c) => c.expect === 'ok').length, rewrite.length], [14, 13, 23]);
 });
 
 test('gate: every third-person reference to the person is caught; no line that says "you" is (bars: 100%, 0)', () => {

@@ -10,6 +10,13 @@
  * "you work"), so the rewrite needs no grammar; "he", "she" and "the user" do
  * not, so those are detected and left as written.
  *
+ * "They" can also mean other people ("Their parents live nearby. They are
+ * both retired."). Only a they-form that can mean nobody but the person is
+ * rewritten: once the line has named other people, every they-form after
+ * that is left as written, and so is one that is plainly a group ("they are
+ * both", "both of them"). Wrongly left third person is a voice slip; wrongly
+ * turned into "you" changes a fact (#170).
+ *
  * Pure. Judged by tests/fixtures/gates/w-you-voice.json.
  */
 
@@ -39,10 +46,37 @@ function likeCase(word: string, to: string): string {
 }
 
 /**
+/**
+ * Other people a later "they" could point back to: people by role or relation, groups, organisations.
+ * Matched in the text before a they-form, singular or plural ("their manager left; they were not replaced").
+ */
+const OTHER_PEOPLE = new RegExp(`\\b(${[
+  'parents?', 'mom', 'moms', 'mum', 'mums', 'dad', 'dads', 'mother', 'mothers', 'father', 'fathers', 'sisters?', 'brothers?', 'siblings?',
+  'sons?', 'daughters?', 'kids?', 'child', 'children', 'family', 'families', 'grand(parent|mother|father|ma|pa)s?', 'aunts?', 'uncles?',
+  'cousins?', 'nieces?', 'nephews?', 'in-laws', 'wife', 'wives', 'husbands?', 'spouses?', 'partners?', 'boyfriends?', 'girlfriends?',
+  'fianc[eé]e?s?', 'friends?', '(room|flat|house|team|class|band)mates?', 'neighbou?rs?', 'colleagues?', 'co-?workers?', 'co-?founders?',
+  'founders?', 'team', 'teams', 'boss', 'bosses', 'managers?', 'clients?', 'customers?', 'users', 'investors?', 'employees?', 'staff',
+  'people', 'folks', 'others', 'everyone', 'everybody', 'someone', 'somebody', 'anyone', 'doctors?', 'therapists?', 'coach', 'coaches',
+  'teachers?', 'mentors?', 'landlords?', 'guests?', 'students?', 'readers?', 'audiences?', 'company', 'companies', 'firms?', 'employers?',
+  'startups?', 'studios', 'schools', 'bands', 'clubs', 'groups',
+].join('|')})\\b`, 'i');
+/** Two names joined: "Sam and Priya visit on Sundays; they bring lunch." */
+const NAMED_PAIR = /\b[A-Z][a-z]+ (and|&) [A-Z][a-z]+\b/;
+/** A they-form that is plainly more than one person: "they are both", "them all", "both of them". */
+const GROUP_AFTER = /^\s+((are|were|have|had|will)\s+)?(both|each|all)\b|^'(re|ve|ll)\s+(both|each|all)\b/i;
+const GROUP_BEFORE = /\b(both|each|all|either|neither|none|two|three|four) of\s+$/i;
+
+/**
  * The same line, said to the person. Only when nothing in it says "you"
- * already: there, "they" means other people and is left alone.
+ * already: there, "they" means other people and is left alone. Where the
+ * line names other people, a they-form after them may be theirs, so it stays.
  */
 export function toSecondPerson(text: string): string {
   if (SECOND_PERSON.test(text)) return text;
-  return text.replace(THEY_FORMS, (w) => likeCase(w, YOU_FORM[w.toLowerCase()]!));
+  return text.replace(THEY_FORMS, (w: string, _form: string, at: number) => {
+    const before = text.slice(0, at), after = text.slice(at + w.length);
+    if (OTHER_PEOPLE.test(before) || NAMED_PAIR.test(before)) return w;
+    if (GROUP_AFTER.test(after) || GROUP_BEFORE.test(before)) return w;
+    return likeCase(w, YOU_FORM[w.toLowerCase()]!);
+  });
 }
