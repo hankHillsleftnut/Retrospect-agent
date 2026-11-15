@@ -217,6 +217,45 @@ test('H1b: the entry being answered deleted mid-reply: nothing saved either; a l
   assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 1);
 });
 
+test('M4 (probe B): M1 cited as a search item and forgotten mid-writer: no companion turn is saved, with or without brain 160', async () => {
+  for (const before160 of [false, true]) {
+    const user = await insertUser(db);
+    const e1 = await storedEntry(user, 'M1 secret words');
+    const e2 = await storedEntry(user, 'M2 about the secret words');
+    const fake = supabaseOnPglite(db);
+    const dbClient = (before160
+      ? { from: fake.from, rpc: async (fn: string, args: Record<string, unknown>) => (fn === 'conversation_reply_save' ? { data: null, error: { code: '42883' } } : fake.rpc(fn, args)) }
+      : fake) as unknown as typeof supabase;
+    const r = await converse(user, 'M2 about the secret words', { now, contract, db: dbClient, rawContentId: e2, thread: { id: THREAD, beforePosition: 2 }, threadContext: async () => [],
+      search: async () => [{ kind: 'item', id: e1, snippet: 'M1 secret words', happened_at: null, score: 1 }],
+      model: async () => { await db.query(`DELETE FROM raw_content WHERE id = $1`, [e1]); return { data: { intent: 'chat', sentences: ['You said M1 secret [1].'] }, usage: u }; },
+      guard: okGuard });
+    assert.equal(r.reply, '', before160 ? 'fallback check covers item' : 'the atomic save refuses it');
+    assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 0);
+  }
+});
+
+test('M4: conversation_reply_save checks every cited kind under the forget lock, then saves in the same transaction', async () => {
+  const user = await insertUser(db);
+  const e = await storedEntry(user, 'live words');
+  const save = async (used: unknown[], raw: string | null = e) => (await db.query<{ r: { saved: boolean; id?: string } }>(
+    `SELECT conversation_reply_save($1, 'a reply', $2::jsonb, $3, now()) AS r`, [user, JSON.stringify(used), raw])).rows[0]!.r;
+  const gone = '40000000-0000-4000-8000-0000000000ff';
+  for (const kind of ['entry', 'item', 'fact', 'answer', 'pattern']) assert.equal((await save([{ kind, id: gone }])).saved, false, `a gone ${kind}`);
+  assert.equal((await save([{ kind: 'turn', id: 'x' }])).saved, false, 'a turn citation no forget can match');
+  assert.equal((await save([], gone)).saved, false, 'the answered entry is gone');
+  const ok = await save([{ kind: 'item', id: e.toUpperCase() }]);
+  assert.equal(ok.saved, true);
+  const row = (await db.query<{ role: string; raw_content_id: string }>(`SELECT role, raw_content_id FROM conversation_turns WHERE id = $1`, [ok.id])).rows[0]!;
+  assert.deepEqual([row.role, row.raw_content_id], ['companion', e]);
+  const other = await insertUser(db);
+  assert.equal((await db.query<{ r: { saved: boolean } }>(`SELECT conversation_reply_save($1, 'x', $2::jsonb, NULL, now()) AS r`, [other, JSON.stringify([{ kind: 'entry', id: e }])])).rows[0]!.r.saved, false, 'someone else\'s entry');
+  for (const role of ['anon', 'authenticated']) {
+    await db.exec(`SET ROLE ${role}`);
+    try { await assert.rejects(db.query(`SELECT conversation_reply_save($1, 'x', '[]'::jsonb, NULL, now())`, [user]), /permission denied/); } finally { await db.exec('RESET ROLE'); }
+  }
+});
+
 test('L7: the reply has a total deadline; a writer or guard that runs past it saves nothing', async () => {
   const user = await insertUser(db);
   const e = await storedEntry(user, 'Slow day');

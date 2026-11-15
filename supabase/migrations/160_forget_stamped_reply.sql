@@ -2,22 +2,35 @@
 -- 160: forget_entry also deletes a companion turn stamped with the entry (app T-threads, review L10)
 --
 -- Re-declares forget_entry (same signature) as 159's body (the LAST declaration,
--- every step kept) plus one rule in step 3: a companion turn whose
--- raw_content_id is the forgotten entry goes. Since BR1 (app migration 041) the
--- reply to a journal message is stamped with the entry it answers. 159 deletes
--- companions by order ("the next after the person turn") and by `used`; a
--- stamped companion neither rule catches would keep its text, with
--- raw_content_id set to NULL by 150's foreign key. Now it goes.
--- No new object, no data rewritten, no model call. Answer unchanged.
--- Order: 157, 158, 159, 160. Rollback: re-run 159's CREATE OR REPLACE.
+-- every step kept) plus two rules in step 3:
+--   * a companion turn whose raw_content_id is the forgotten entry goes. Since
+--     BR1 (app migration 041) the reply to a journal message is stamped with the
+--     entry it answers. 159 deletes companions by order and by `used`; a stamped
+--     companion neither rule catches would keep its text (150's FK only NULLs it).
+--   * (review 3, H2) Retro's thread replies in the app's journal_messages (app
+--     migration 041) that cite ANY id this forget deletes (the entry, and the
+--     facts, patterns, whys and answers deleted with it) go, in this transaction,
+--     and the message each answered reads as silent. The app's
+--     journal_replies_forget only knows the entry id. Guarded: on a database
+--     without 041 the statement is never planned.
+-- And adds conversation_reply_save (review 3, M4): the reply's companion turn is
+-- saved under forget_entry's own advisory lock, after checking in the same
+-- transaction that everything it cites still exists. Either a forget has
+-- committed (the check sees it, nothing saved) or it waits and its sweep finds
+-- the saved turn by `used`.
+-- No data rewritten, no model call. forget_entry's answer unchanged.
+-- Order: 157, 158, 159, 160. Rollback: re-run 159's CREATE OR REPLACE, then
+--   DROP FUNCTION IF EXISTS conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ);
 -- Files only: never applied by an agent.
 -- ============================================================================
+
+SET lock_timeout = '3s';
 
 CREATE OR REPLACE FUNCTION forget_entry(p_user UUID, p_raw UUID, p_delete JSONB, p_weaken JSONB)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     d_facts    UUID[] := ARRAY(SELECT jsonb_array_elements_text(COALESCE(p_delete->'facts',    '[]'::JSONB))::UUID);
@@ -202,6 +215,22 @@ BEGIN
        AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY(v_gone));
     GET DIAGNOSTICS v_n = ROW_COUNT; n_turns := n_turns + v_n;
 
+    -- (160, review 3 H2) Retro's thread replies (app 041's journal_messages) that
+    -- cite anything this forget deletes: a fact learned from the entry can be
+    -- repeated in a reply as surely as the entry's words. The message each one
+    -- answered reads as silent. Dynamic: the table is the app's and may be absent.
+    IF to_regclass('public.journal_messages') IS NOT NULL THEN
+        EXECUTE $q$
+            WITH gone AS (
+                DELETE FROM journal_messages t
+                 WHERE t.user_id = $1 AND t.role = 'retro' AND jsonb_typeof(t.used) = 'array'
+                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.used) u WHERE lower(u->>'id') = ANY($2))
+                RETURNING t.reply_to
+            )
+            UPDATE journal_messages m SET reply_state = 'silent' FROM gone g WHERE m.id = g.reply_to
+        $q$ USING p_user, v_gone;
+    END IF;
+
     -- 4. Identity inferences: the entry leaves their support array; one left
     --    with no support at all goes (102's array has no key to cascade).
     WITH touched AS (
@@ -310,3 +339,56 @@ $$;
 
 REVOKE ALL ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) TO service_role;
+
+-- The reply's companion turn (src/conversation/reply.ts), saved only if everything
+-- it rests on still exists, atomically with forget_entry (review 3, M4).
+-- Lock order matches forget_entry's (the entry row, then the advisory lock), so
+-- the two never deadlock: the answered entry is share-locked first (the insert's
+-- foreign key would take that lock anyway), then forget_entry's per-person lock.
+-- Cited kinds checked: entry/item/raw_content (raw_content), fact (assertions),
+-- answer (question_answers), pattern (behavior_patterns). A 'turn'/'said_today'
+-- citation (an id no forget matches) is refused. Anything else is not checked.
+--   { saved: true, id } | { saved: false }
+CREATE OR REPLACE FUNCTION conversation_reply_save(p_user UUID, p_text TEXT, p_used JSONB, p_raw UUID, p_created_at TIMESTAMPTZ)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_used JSONB := CASE WHEN jsonb_typeof(p_used) = 'array' THEN p_used ELSE '[]'::JSONB END;
+    v_id UUID;
+BEGIN
+    IF p_user IS NULL OR p_text IS NULL OR btrim(p_text) = '' THEN
+        RETURN jsonb_build_object('saved', FALSE);
+    END IF;
+    IF p_raw IS NOT NULL THEN
+        PERFORM 1 FROM raw_content WHERE id = p_raw AND user_id = p_user FOR KEY SHARE;
+        IF NOT FOUND THEN RETURN jsonb_build_object('saved', FALSE); END IF;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('forget_entry:' || p_user::text, 0));
+    IF EXISTS (
+        SELECT 1 FROM jsonb_array_elements(v_used) u
+         WHERE (u->>'kind') IN ('turn', 'said_today')
+            OR ((u->>'kind') IN ('entry', 'item', 'raw_content')
+                AND NOT EXISTS (SELECT 1 FROM raw_content r WHERE r.user_id = p_user AND r.id::text = lower(u->>'id')))
+            OR ((u->>'kind') = 'fact'
+                AND NOT EXISTS (SELECT 1 FROM assertions a WHERE a.user_id = p_user AND a.id::text = lower(u->>'id')))
+            OR ((u->>'kind') = 'answer'
+                AND NOT EXISTS (SELECT 1 FROM question_answers a WHERE a.user_id = p_user AND a.id::text = lower(u->>'id')))
+            OR ((u->>'kind') = 'pattern'
+                AND NOT EXISTS (SELECT 1 FROM behavior_patterns b WHERE b.user_id = p_user AND b.id::text = lower(u->>'id')))
+    ) THEN
+        RETURN jsonb_build_object('saved', FALSE);
+    END IF;
+    INSERT INTO conversation_turns (user_id, role, text, used, raw_content_id, created_at)
+    VALUES (p_user, 'companion', p_text, v_used, p_raw, COALESCE(p_created_at, now()))
+    RETURNING id INTO v_id;
+    RETURN jsonb_build_object('saved', TRUE, 'id', v_id);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ) TO service_role;
+
+RESET lock_timeout;

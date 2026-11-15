@@ -43,7 +43,10 @@ test('fyi: it says nothing, and saves nothing of its own', async () => {
 
 test('bounded, and restating or stock comfort is cut; its own words never become their material', async () => {
   const user = await insertUser(db);
-  const r = await converse(user, 'I skipped my run again because I stayed up late Friday', { now, contract, search: async () => [], guard: allSupported, model: async () => ({ data: { intent: 'chat', sentences: [
+  // The cited pattern is a live row of theirs: a reply citing a claim that no longer exists is not saved (review 3 M4).
+  const p1 = (await db.query<{ id: string }>(`INSERT INTO behavior_patterns (user_id, slug, label, status, grouping_key) VALUES ($1, 'saturday-run', 'Skips the Saturday run after a late Friday', 'live', 'saturday-run') RETURNING id`, [user])).rows[0]!.id;
+  const live = { ...contract, patterns: contract.patterns.map((x) => ({ ...x, id: p1 })) } as typeof contract;
+  const r = await converse(user, 'I skipped my run again because I stayed up late Friday', { now, contract: live, search: async () => [], guard: allSupported, model: async () => ({ data: { intent: 'chat', sentences: [
     'It sounds like you skipped your run because you stayed up late Friday.',
     'Be kind to yourself.',
     'That makes three Saturdays after a late Friday [1].',
@@ -52,7 +55,8 @@ test('bounded, and restating or stock comfort is cut; its own words never become
   ] }, usage: u }) });
   assert.equal(r.reply, 'That makes three Saturdays after a late Friday. Want me to keep Sunday mornings open instead?');
   assert.deepEqual(r.cut.map((c) => c.reason.slice(0, 20)), ['restates their own w', 'stock comfort, not a', 'over the 2-sentence ']);
-  assert.deepEqual(r.used, [{ kind: 'pattern', id: 'p1' }]);
+  assert.deepEqual(r.used, [{ kind: 'pattern', id: p1 }]);
+  assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 1, 'saved through the atomic save');
   const raw = await db.query<{ content: string }>(`SELECT content FROM raw_content WHERE user_id = $1`, [user]);
   assert.deepEqual(raw.rows.map((x) => x.content), ['I skipped my run again because I stayed up late Friday'], 'only their words are their material');
 });

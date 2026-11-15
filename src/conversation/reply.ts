@@ -75,6 +75,10 @@ export function rpcThreadContext(db: typeof supabase): ThreadContextReader {
   };
 }
 
+/** Citation kinds whose id is a raw_content row (a search hit of kind 'item' is a raw entry; review 3 M4). */
+const RAW_KINDS = new Set(['entry', 'item', 'raw_content']);
+/** PostgREST / Postgres: the function isn't on this database (brain 160 not applied). */
+const MISSING_FUNCTION = new Set(['PGRST202', '42883']);
 const asks = (t: string) => /\?\s*$/.test(t.trim()) || /^(what|when|where|why|how|who|which|did|do|does|is|are|was|were|can|could|should|have|has)\b/i.test(t.trim());
 const CITE = /\[(\d+)\]/g;
 
@@ -217,9 +221,9 @@ export async function converse(userId: string, text: string, options: { now?: Da
     };
   }
 
-  /** The entries this reply rests on (what it cites, and the one it answers) that are no longer this person's live rows. */
+  /** Fallback before brain 160: the raw entries this reply rests on (cited as entry or a search item, and the one it answers) that are no longer this person's live rows. */
   async function goneEntries(r: ConverseResult): Promise<boolean> {
-    const ids = [...new Set([...r.used.filter((u) => u.kind === 'entry').map((u) => u.id.toLowerCase()), ...(options.rawContentId && raw ? [raw.id.toLowerCase()] : [])])];
+    const ids = [...new Set([...r.used.filter((u) => RAW_KINDS.has(u.kind)).map((u) => u.id.toLowerCase()), ...(options.rawContentId && raw ? [raw.id.toLowerCase()] : [])])];
     if (!ids.length) return false;
     const { data: live, error } = await db.from(Tables.RAW_CONTENT).select('id').eq('user_id', userId).in('id', ids);
     if (error) return true;
@@ -232,13 +236,19 @@ export async function converse(userId: string, text: string, options: { now?: Da
     if (!r.reply) return r;
     // Past the deadline the backend may already have called this turn silent: nothing is saved (review L7).
     if (Date.now() >= deadlineAt) { console.warn('[conversation] reply finished past its deadline; nothing saved'); return { ...r, reply: '', used: [] }; }
-    // An entry it quotes may have been deleted while it was being written (review H1b): the reply
-    // would repeat words the person took back. Checked before saving, and again after (a forget
-    // that lands in between deletes by `used` only if it runs after this insert).
+    // An entry or claim it quotes may have been deleted while it was being written (reviews H1b, 3 M4):
+    // the reply would repeat words the person took back. Its own words are kept for working memory
+    // only, never read as facts about the person. With a backend entry (BR1) the reply is stamped with
+    // the entry it answers, so a lost answer is found by that id, never by order (review M1).
+    // Saved through brain 160's conversation_reply_save: the check and the insert in one transaction
+    // under forget_entry's own lock, so a forget either came first (nothing saved) or sweeps this turn.
     const dropped = { ...r, reply: '', used: [] as ConverseResult['used'] };
+    const stamp = options.rawContentId && raw ? raw.id : null;
+    const atomic = await db.rpc('conversation_reply_save', { p_user: userId, p_text: r.reply, p_used: r.used, p_raw: stamp, p_created_at: new Date(now.getTime() + 1).toISOString() });
+    if (!atomic.error) return (atomic.data as { saved?: unknown } | null)?.saved === true ? r : dropped;
+    if (!MISSING_FUNCTION.has(String((atomic.error as { code?: unknown }).code ?? ''))) { console.warn('[conversation] reply save failed; nothing saved'); return dropped; }
+    // Before 160 is applied: check, insert, check again (a narrow gap remains; review 3 M4).
     if (await goneEntries(r)) return dropped;
-    // Its own words are kept for working memory only, never read as facts about the person.
-    // With a backend entry (BR1) the reply is stamped with the entry it answers, so a lost answer is found by that id, never by order (review M1).
     const { data: saved } = await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, ...(options.rawContentId && raw ? { raw_content_id: raw.id } : {}), created_at: new Date(now.getTime() + 1).toISOString() }).select('id').maybeSingle();
     if (await goneEntries(r)) {
       const savedId = (saved as { id?: string } | null)?.id;

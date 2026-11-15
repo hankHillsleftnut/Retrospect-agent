@@ -203,6 +203,29 @@ test('(a, 160) a companion turn stamped with the entry goes, even when neither t
   assert.ok(report.deleted.turns >= 2);
 });
 
+test('(a, 160 H2) Retro\'s thread replies (the app\'s journal_messages) citing the entry or any claim deleted with it go; the message reads silent', async () => {
+  // The app's table (app migration 041), as far as the sweep reads it.
+  await db.exec(`CREATE TABLE IF NOT EXISTS journal_messages (id UUID PRIMARY KEY, user_id UUID NOT NULL, role TEXT NOT NULL, used JSONB NOT NULL DEFAULT '[]', reply_to UUID, reply_state TEXT, text TEXT)`);
+  const p = await person();
+  const e = await p.item('I feel bad about Sam');
+  const e2 = await p.item('I walked to work');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'feels bad about Sam' }]);
+  const f2 = await p.fact([{ raw_content_id: e2, excerpt: 'walked to work' }]);
+  const msg = (n: number) => `50000000-0000-4000-8000-00000000000${n}`;
+  for (const n of [1, 2, 3, 4]) await db.query(`INSERT INTO journal_messages (id, user_id, role, reply_state) VALUES ($1, $2, 'person', 'done')`, [msg(n), p.user]);
+  const reply = (n: number, used: unknown[]) => db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'You feel bad about Sam.')`, [p.user, JSON.stringify(used), msg(n)]);
+  await reply(1, [{ kind: 'fact', id: f1 }]);              // probe A: a fact learned from the entry
+  await reply(2, [{ kind: 'entry', id: e.toUpperCase() }]);
+  await reply(3, [{ kind: 'fact', id: f2 }]);              // a surviving fact
+  await reply(4, []);
+  await forget(p.user, e);
+  const left = (await db.query<{ reply_to: string }>(`SELECT reply_to FROM journal_messages WHERE role = 'retro' AND user_id = $1 ORDER BY reply_to`, [p.user])).rows.map((r) => r.reply_to);
+  assert.deepEqual(left, [msg(3), msg(4)], 'the replies citing F1 or the entry are gone; the others stay');
+  const states = (await db.query<{ id: string; reply_state: string }>(`SELECT id, reply_state FROM journal_messages WHERE role = 'person' AND user_id = $1 ORDER BY id`, [p.user])).rows.map((r) => r.reply_state);
+  assert.deepEqual(states, ['silent', 'silent', 'done', 'done']);
+  await db.exec(`DROP TABLE journal_messages`);
+});
+
 test('(a) a retired claim whose words came only from the entry goes too, and what rested on it', async () => {
   const p = await person();
   const e = await p.item('a thing I said once');
