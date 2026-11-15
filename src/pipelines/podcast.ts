@@ -18,6 +18,7 @@ import { runPodcastAgent } from '../agents/podcast-agent';
 import { runPodcastV2 } from './podcast-v2';
 import type { EpisodePlan } from '../planner/plan';
 import { Trace, TraceTrigger, costLines, type CostLine } from './trace';
+import { assertFitToSpeak, fitToSpeak, scriptIssues } from '../writer/spoken-check';
 import { formatUnderstanding, loadUnderstanding } from '../questions/understanding';
 import type {
   DbGoal,
@@ -402,6 +403,16 @@ export const defaultPodcastDeps: PodcastDeps = {
   tts: textToSpeechOrPlain,
 };
 
+/** The script as it may be spoken: untouched when clean, repaired when not, refused when nothing is left. */
+export function speakable(written: string): string {
+  if (scriptIssues(written).length === 0) return written;
+  const { script, removed } = fitToSpeak(written);
+  console.warn(`[podcast] script repaired before audio: removed=${removed.length}`);
+  if (!script.trim()) throw new Error('The script had nothing fit to speak.');
+  assertFitToSpeak(script);
+  return script;
+}
+
 export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = defaultPodcastDeps): Promise<PodcastResult> {
   // W6.4: the planner + writer + fact check, per person, off by default.
   if (plannerV2For(options.userId)) {
@@ -509,7 +520,7 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
     const episodeNumber = (priorEpisodeCount ?? 0) + 1;
 
     // PASS C — Cook C
-    const script = await deps.script({
+    const written = await deps.script({
       outline: outlineV2,
       preferences: ctx.preferences,
       unprocessedFeedback: ctx.unprocessedFeedback.map(({ date, text }) => ({ date, text })),
@@ -519,6 +530,10 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
       knownBlock,
       trace,
     });
+    // Change 14: this writer isn't checked line by line, so its script is repaired here: sentences that
+    // read out internals ("45% sure, from 2 independent sources") and a last sentence that never
+    // finishes are dropped. A clean script is left exactly as written. Counts only in the log.
+    const script = speakable(written);
 
     // Title / description / mood
     const titleDescRes = await deps.titleDesc(

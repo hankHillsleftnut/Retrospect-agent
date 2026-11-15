@@ -39,7 +39,7 @@ test('a person we know nothing about: everything silent except how to speak to t
   assert.equal(u.silent.length, 7);
   const block = formatUnderstanding(u);
   assert.match(block, /no part of their life is understood well enough/);
-  assert.match(block, /How they are \(0% understood; needs 80%\)/);
+  assert.match(block, /^  - How they are$/m);
 });
 
 test('a domain that clears its bar is spoken; one that does not stays silent', async () => {
@@ -55,7 +55,9 @@ test('a domain that clears its bar is spoken; one that does not stays silent', a
   assert.ok(u.silent.some((s) => s.domainId === 'how'), '"how they are" needs far more than one quote');
 
   const block = formatUnderstanding(u);
-  assert.match(block, /What do they do for work, concretely\? A product designer\. \(confidence 0\.33, 1 independent source\)/);
+  // Change 14: how sure reaches the writer as words, never "confidence 0.33, 1 independent source".
+  assert.match(block, /What do they do for work, concretely\? A product designer\. \(a loose guess; it has come up once\)/);
+  assert.doesNotMatch(block, /confidence \d|independent source|% understood/);
   assert.doesNotMatch(block, /Stretched thin/, 'never leaks an answer from a silent domain');
 });
 

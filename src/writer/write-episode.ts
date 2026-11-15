@@ -15,22 +15,31 @@ import { config } from '../config';
 import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { guardSentences, type GuardModel } from './claim-guard';
 import { styleIssue } from './style';
+import { spokenIssue, surenessWords } from './spoken-check';
 import type { EpisodePlan, PlanItem } from '../planner/plan';
 
 export interface OutlineSection { id: string; role: 'spine' | 'item' | 'question'; register: 'stated' | 'asked'; facts: string[] }
 
-/** A plan item's facts as plain lines: the only ground its sentences may stand on. Pure. */
+const times = (n: number) => (Number(n) === 1 ? 'once' : `${n} times`);
+
+/**
+ * A plan item's facts as plain lines: the only ground its sentences may stand on. Pure.
+ * How sure the brain is reaches the writer as words from one ladder
+ * (spoken-check.ts), never as a confidence number or a count of sources: a
+ * writer handed "45%, 2 independent sources" reads it out (change 14).
+ */
 export function factLines(item: PlanItem): string[] {
   const f = item.facts as Record<string, any>;
   switch (item.kind) {
     case 'pattern': {
       const lines = [`A recurring pattern: ${f.label} (${f.instances} times recorded).`];
       if (f.counts && (f.trajectory === 'weakening' || f.trajectory === 'strengthening')) lines.push(`It is ${f.trajectory}: ${f.counts.prior} times in the four weeks before, ${f.counts.recent} in the last four.`);
-      else if (f.counts) lines.push(`Not enough evidence yet to say whether it is changing (${f.counts.prior} before, ${f.counts.recent} recently).`);
+      // A sentence, never "(0 before, 3 recently)": the writer repeats what it is handed (change 14, F78).
+      else if (f.counts) lines.push(`It came up ${times(f.counts.recent)} in the last four weeks and ${f.counts.prior ? times(f.counts.prior) : 'not at all'} in the four weeks before; that is too little to say whether it is changing.`);
       return lines;
     }
     case 'answer':
-      return [`Asked "${f.question}", the evidence points to: ${f.answer}.`, f.confirmedByYou ? 'They confirmed this themselves.' : `How sure: ${Math.round(Number(f.confidence) * 100)}%, from ${f.sources} independent source(s).`];
+      return [`Asked "${f.question}", the evidence points to: ${String(f.answer).trim().replace(/[.!?]+$/, '')}.`, surenessWords(f.confidence, f.sources, !!f.confirmedByYou).line];
     case 'shift':
       return [`This week, ${f.what} were ${f.direction === 'up' ? 'up' : 'down'}: median ${f.thisWeek} a day against ${f.usual} in the four weeks before (${f.days} recorded days).`];
     case 'said_vs_did':
@@ -66,6 +75,8 @@ Voice: second person ("you"); the host is "I". Warm, direct, specific, never cli
 
 You get a typed outline. For each section, write 2-5 sentences, in order. Rules:
 - Say nothing about the listener that isn't in that section's FACTS. Numbers, dates and counts exactly as given. No feelings, motives or relationships unless a fact states them.
+- When a fact says how sure to sound ("a guess", "fairly sure", "it has come up a few times"), say it in plain words like those, the way a friend would, never as a percentage, a score or a count of sources. Nothing about how you work: no sections, facts, evidence or checks.
+- Every entry you write is one whole sentence that makes sense by itself and ends with its full stop or question mark. Never split a sentence across two entries.
 - A STATED section may state its facts plainly. An ASKED section must be phrased as questions or open wonderings ("I wonder whether..."), never as a conclusion.
 - Lay out evidence and let the listener draw the conclusion; don't tell them what it means about them.
 - Figurative language, transitions and warmth are welcome; they are craft, not claims.
@@ -141,7 +152,8 @@ export async function writeEpisode(plan: EpisodePlan, options: { asOf: string; s
     let target = sections[sections.length - 1];
     if (!target || target.id !== f.sec.id) { target = { id: f.sec.id, register: f.sec.register, kept: [], cut: [] }; sections.push(target); }
     // Goal 9: stock comfort and performed empathy are cut like unsupported claims.
-    const style = styleIssue(f.text);
+    // Change 14: so is a line that reads out the brain's own numbers, or stops mid-sentence.
+    const style = styleIssue(f.text) ?? spokenIssue(f.text);
     if (results[i]!.verdict === 'supported' && !style) target.kept.push(f.text);
     else target.cut.push({ sentence: f.text, reason: style ?? results[i]!.reason });
   });
