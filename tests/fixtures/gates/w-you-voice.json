@@ -6,7 +6,7 @@
     "rewrite": "every rewrite case comes out exactly as expected, and nothing that already says \"you\" is changed",
     "prompts": "neither answer-writing prompt asks for third person; both ask for \"you\"",
     "baseline_on_main": "both prompts ask for third person and \"they\"; nothing checks or rewrites; 14 of 14 third-person lines would reach the page as written",
-    "other_people": "added 2026-11-15 (#170, CodeRabbit): a they-form that may mean other people is never turned into \"you\"; after the line names other people, or where it is plainly a group, it stays as written"
+    "other_people": "2026-11-15 (#170, CodeRabbit; round 2 after the independent review): a line is rewritten only when every they-form can mean nobody but the person (an allow-shape, not a list of other-people words); any other line is returned exactly as written. Cases that moved from rewritten to unchanged keep the old expectation under \"was\"."
   },
   "cases": [
     {
@@ -181,25 +181,33 @@
       "id": "c2",
       "kind": "rewrite",
       "text": "Their mornings start late, and they skip breakfast.",
-      "expect": "Your mornings start late, and you skip breakfast."
+      "expect": "Their mornings start late, and they skip breakfast.",
+      "was": "Your mornings start late, and you skip breakfast.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c3",
       "kind": "rewrite",
       "text": "A product designer; they've been doing it for six years.",
-      "expect": "A product designer; you've been doing it for six years."
+      "expect": "A product designer; they've been doing it for six years.",
+      "was": "A product designer; you've been doing it for six years.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c4",
       "kind": "rewrite",
       "text": "Building Retrospect, which they're responsible for end to end.",
-      "expect": "Building Retrospect, which you're responsible for end to end."
+      "expect": "Building Retrospect, which they're responsible for end to end.",
+      "was": "Building Retrospect, which you're responsible for end to end.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c5",
       "kind": "rewrite",
       "text": "Stretched thin; work takes most of them.",
-      "expect": "Stretched thin; work takes most of you."
+      "expect": "Stretched thin; work takes most of them.",
+      "was": "Stretched thin; work takes most of you.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c6",
@@ -217,7 +225,9 @@
       "id": "c8",
       "kind": "rewrite",
       "text": "The plan is theirs, and they'd rather keep it that way.",
-      "expect": "The plan is yours, and you'd rather keep it that way."
+      "expect": "The plan is theirs, and they'd rather keep it that way.",
+      "was": "The plan is yours, and you'd rather keep it that way.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c9",
@@ -259,25 +269,33 @@
       "id": "c15",
       "kind": "rewrite",
       "text": "They'll decide once their lease ends. They were clear about that.",
-      "expect": "You'll decide once your lease ends. You were clear about that."
+      "expect": "They'll decide once their lease ends. They were clear about that.",
+      "was": "You'll decide once your lease ends. You were clear about that.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c16",
       "kind": "rewrite",
       "text": "Therapy helps them; the theory is theirs to test.",
-      "expect": "Therapy helps you; the theory is yours to test."
+      "expect": "Therapy helps them; the theory is theirs to test.",
+      "was": "Therapy helps you; the theory is yours to test.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c17",
       "kind": "rewrite",
       "text": "Their parents live nearby. They are both retired.",
-      "expect": "Your parents live nearby. They are both retired."
+      "expect": "Their parents live nearby. They are both retired.",
+      "was": "Your parents live nearby. They are both retired.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c18",
       "kind": "rewrite",
       "text": "Their co-founders handle sales; they report every Friday.",
-      "expect": "Your co-founders handle sales; they report every Friday."
+      "expect": "Their co-founders handle sales; they report every Friday.",
+      "was": "Your co-founders handle sales; they report every Friday.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c19",
@@ -289,7 +307,9 @@
       "id": "c20",
       "kind": "rewrite",
       "text": "Their manager left in March, and they were not replaced.",
-      "expect": "Your manager left in March, and they were not replaced."
+      "expect": "Their manager left in March, and they were not replaced.",
+      "was": "Your manager left in March, and they were not replaced.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c21",
@@ -301,13 +321,104 @@
       "id": "c22",
       "kind": "rewrite",
       "text": "Their friends moved away, but they still call every week.",
-      "expect": "Your friends moved away, but they still call every week."
+      "expect": "Their friends moved away, but they still call every week.",
+      "was": "Your friends moved away, but they still call every week.",
+      "why": "fail safe (#170 round 2): a word before a they-form could be someone else, so the whole line stays as written and is still flagged"
     },
     {
       "id": "c23",
       "kind": "rewrite",
       "text": "They and their sister both work from home.",
       "expect": "You and your sister both work from home."
+    },
+    {
+      "id": "c24",
+      "kind": "rewrite",
+      "text": "They work with two designers; they report to them weekly.",
+      "expect": "They work with two designers; they report to them weekly.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c25",
+      "kind": "rewrite",
+      "text": "Their accountant files late and they charge too much.",
+      "expect": "Their accountant files late and they charge too much.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c26",
+      "kind": "rewrite",
+      "text": "Sam visits on Sundays; they bring lunch.",
+      "expect": "Sam visits on Sundays; they bring lunch.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c27",
+      "kind": "rewrite",
+      "text": "Their ex moved to Lisbon and they still text.",
+      "expect": "Their ex moved to Lisbon and they still text.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c28",
+      "kind": "rewrite",
+      "text": "Their recruiter called twice; they want an answer by Friday.",
+      "expect": "Their recruiter called twice; they want an answer by Friday.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c29",
+      "kind": "rewrite",
+      "text": "Their landlady raised the rent; they gave two months notice.",
+      "expect": "Their landlady raised the rent; they gave two months notice.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c30",
+      "kind": "rewrite",
+      "text": "The interviewers liked their portfolio and they asked for a second round.",
+      "expect": "The interviewers liked their portfolio and they asked for a second round.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c31",
+      "kind": "rewrite",
+      "text": "Priya and Sam came over; they stayed late.",
+      "expect": "Priya and Sam came over; they stayed late.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c32",
+      "kind": "rewrite",
+      "text": "They have designers; they report weekly.",
+      "expect": "They have designers; they report weekly.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c33",
+      "kind": "rewrite",
+      "text": "It is a team; they report weekly.",
+      "expect": "It is a team; they report weekly.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c34",
+      "kind": "rewrite",
+      "text": "They report to them weekly.",
+      "expect": "They report to them weekly.",
+      "why": "independent review probe (#170): another person could be \"they\""
+    },
+    {
+      "id": "c35",
+      "kind": "rewrite",
+      "text": "They are training for a half marathon.",
+      "expect": "You are training for a half marathon."
+    },
+    {
+      "id": "c36",
+      "kind": "rewrite",
+      "text": "They work as a product designer, and their studio is small.",
+      "expect": "You work as a product designer, and your studio is small."
     }
   ]
 }

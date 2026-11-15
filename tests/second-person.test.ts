@@ -16,8 +16,8 @@ type Case = { id: string; kind: 'detect' | 'rewrite'; text: string; expect: stri
 const cases = (JSON.parse(readFileSync(join(__dirname, 'fixtures', 'gates', 'w-you-voice.json'), 'utf8')) as { cases: Case[] }).cases;
 const detect = cases.filter((c) => c.kind === 'detect'), rewrite = cases.filter((c) => c.kind === 'rewrite');
 
-test('the gate set is the size it was declared at: 14 third-person lines, 13 fine lines, 23 rewrites (7 keep other people third person, #170)', () => {
-  assert.deepEqual([detect.filter((c) => c.expect === 'third_person').length, detect.filter((c) => c.expect === 'ok').length, rewrite.length], [14, 13, 23]);
+test('the gate set is the size it was declared at: 14 third-person lines, 13 fine lines, 36 rewrite cases (26 left exactly as written, fail safe, #170)', () => {
+  assert.deepEqual([detect.filter((c) => c.expect === 'third_person').length, detect.filter((c) => c.expect === 'ok').length, rewrite.length, rewrite.filter((c) => c.expect === c.text).length], [14, 13, 36, 26]);
 });
 
 test('gate: every third-person reference to the person is caught; no line that says "you" is (bars: 100%, 0)', () => {
@@ -29,10 +29,21 @@ test('gate: they-forms are rewritten to you-forms exactly; a line that already s
   for (const c of rewrite) assert.equal(toSecondPerson(c.text), c.expect, c.id);
 });
 
-test('a rewritten they-line no longer reads as third person', () => {
-  for (const c of detect.filter((x) => x.expect === 'third_person' && /\bthe(y|m|ir|irs|mselves)\b/i.test(x.text))) {
-    assert.equal(thirdPersonIssue(toSecondPerson(c.text)), null, c.id);
+test('all or nothing: a they-line is either fully said to them, or left exactly as written and still flagged (#170)', () => {
+  for (const c of [...detect.filter((x) => x.expect === 'third_person'), ...rewrite.filter((x) => !/\b(you|your)\b/i.test(x.text))]) {
+    const out = toSecondPerson(c.text);
+    if (out === c.text) { if (/\bthe(y|m|ir|irs|mselves)\b/i.test(c.text)) assert.ok(thirdPersonIssue(out), c.id); }
+    else { assert.doesNotMatch(out, /\bthe(y|m|ir|irs|mselves|mself)\b/i, c.id); assert.equal(thirdPersonIssue(out), null, c.id); }
   }
+});
+
+test('#170 review probes: a "they" that could be someone else never becomes "you", so no fact changes', () => {
+  for (const t of [
+    'They work with two designers; they report to them weekly.',
+    'Sam visits on Sundays; they bring lunch.',
+    'Their recruiter called twice; they want an answer by Friday.',
+    'The interviewers liked their portfolio and they asked for a second round.',
+  ]) assert.equal(toSecondPerson(t), t);
 });
 
 // ── The writers ──────────────────────────────────────────────────────────────
