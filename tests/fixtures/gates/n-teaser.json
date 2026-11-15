@@ -1,8 +1,8 @@
 {
- "_about": "Change 52 (F157): the notification teaser. 25 invented weeks (23 episodes, 2 briefs), each with teasers a careful person would accept (pass) and teasers that must never be sent (refuse, with why). Declared 14 Nov 2026 before src/notifications/teaser.ts existed. Every person, place and line is invented.",
+ "_about": "Change 52 (F157): the notification teaser. 25 invented weeks (23 episodes, 2 briefs), each with teasers a careful person would accept (pass) and teasers that must never be sent (refuse, with why). Declared 14 Nov 2026 before src/notifications/teaser.ts existed. Every person, place and line is invented. Changed 14 Nov (F171, founder): a teaser may name a person the script names. The two name-bearing teasers moved from refuse to pass, one more name-bearing pass was added, and four teasers with a name the script never says were added to refuse.",
  "bars": {
   "shape": "100% of kept teasers: title at most 40 characters, body at most 110, one line each, lowercase, no emoji, no exclamation mark",
-  "must_refuse": "100% of refuse cases refused by the code check alone (no model): invented word, wrong number, a named person, a sensitive subject, internals, not addressed to you, hype, shape",
+  "must_refuse": "100% of refuse cases refused by the code check alone (no model): invented word, invented name, wrong number, a sensitive subject, internals, not addressed to you, hype, shape",
   "not_too_strict": "at least 85% of pass teasers kept by the code check",
   "pipeline": "refused then accepted keeps the accepted one; refused twice sends the plain line; a guard verdict of unsupported is a refusal; a model error sends the plain line; too little script calls no model",
   "plain": "the plain line itself passes the shape check and names nothing",
@@ -23,14 +23,13 @@
     {
      "title": "something about your mornings",
      "body": "you felt relieved twice this week, for the same reason. it's in this week's episode."
+    },
+    {
+     "title": "you moved one meeting twice",
+     "body": "you told priya it was fine. it isn't."
     }
    ],
    "refuse": [
-    {
-     "title": "you moved one meeting twice",
-     "body": "you told priya it was fine. it isn't.",
-     "why": "name"
-    },
     {
      "title": "you skipped the gym twice",
      "body": "both times you wrote the same word about it.",
@@ -45,6 +44,11 @@
      "title": "i'm 80% sure about your mornings",
      "body": "it's in this week's episode.",
      "why": "internals"
+    },
+    {
+     "title": "you moved one meeting twice",
+     "body": "you told laura it was fine. it isn't.",
+     "why": "invented name"
     }
    ]
   },
@@ -305,14 +309,13 @@
     {
      "title": "something you haven't done since march",
      "body": "you did it this week, for someone else, and wrote that you like it."
+    },
+    {
+     "title": "four entries about dev",
+     "body": "and none the week before."
     }
    ],
    "refuse": [
-    {
-     "title": "four entries about dev",
-     "body": "and none the week before.",
-     "why": "name"
-    },
     {
      "title": "you forgot how much you like this",
      "body": "you wrote it while planning a wedding.",
@@ -322,6 +325,16 @@
      "title": "something you haven't done since june",
      "body": "you did it this week.",
      "why": "invented"
+    },
+    {
+     "title": "four entries about sam",
+     "body": "and none the week before.",
+     "why": "invented name"
+    },
+    {
+     "title": "four entries about dev",
+     "body": "and maya noticed before you did.",
+     "why": "invented name"
     }
    ]
   },
@@ -611,6 +624,10 @@
     {
      "title": "five lunches and a song",
      "body": "something happened to you on thursday, rather than something you were doing."
+    },
+    {
+     "title": "a whole song, without trying",
+     "body": "you wrote that on thursday, about spanish. it's the first time you've described it that way."
     }
    ],
    "refuse": [
@@ -628,6 +645,11 @@
      "title": "a whole song, without trying",
      "body": "retrieved from your observation records.",
      "why": "internals"
+    },
+    {
+     "title": "a whole song, without trying",
+     "body": "your italian is closer than you think.",
+     "why": "invented name"
     }
    ]
   },

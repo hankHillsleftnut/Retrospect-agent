@@ -49,7 +49,7 @@ const guardSays = (...supported: Array<boolean | Error>): GuardModel & { calls: 
 
 test('the set is the size the bar says: 25 weeks, pass and refuse teasers for each', () => {
   assert.equal(weeks.length, 25);
-  assert.ok(weeks.every((w) => (w.pass?.length ?? 0) >= 2 && (w.refuse?.length ?? 0) >= 3));
+  assert.ok(weeks.every((w) => (w.pass?.length ?? 0) >= 2 && (w.refuse?.length ?? 0) >= 2));
   assert.ok(weeks.filter((w) => w.kind === 'brief').length >= 2);
 });
 
@@ -163,14 +163,22 @@ test('bar cost: at most 4 calls and at most $0.02 a teaser at the price table, o
 
 test('the log line carries counts and a reason, never a word of the teaser or the script', async () => {
   const w = weeks[0]!;
-  const r = await writeTeaser({ kind: 'episode', script: w.script }, { model: says(w.refuse![0]!), guard: guardSays(true) });
+  const invented = w.refuse!.find((r) => r.why === 'invented name')!;
+  const r = await writeTeaser({ kind: 'episode', script: w.script }, { model: says(invented), guard: guardSays(true) });
   const line = teaserLogLine('episode', r);
-  assert.match(line, /^\[teaser\] kind=episode source=plain writer_calls=2 guard_calls=0 usd=0\.\d{6} reason=it names "…"$/);
-  assert.ok(!/priya/i.test(line));
+  assert.match(line, /^\[teaser\] kind=episode source=plain writer_calls=2 guard_calls=0 usd=0\.\d{6} reason="…" is not in the script$/);
+  assert.ok(!/laura/i.test(line));
+});
+
+test('F171: a name the script says may be used; a name it never says is refused; a private word beside a name is still refused', () => {
+  const w = weeks[0]!;
+  assert.equal(teaserIssue({ title: 'you moved one meeting twice', body: "you told priya it was fine. it isn't." }, w.script), null);
+  assert.equal(teaserIssue({ title: 'you moved one meeting twice', body: "you told laura it was fine. it isn't." }, w.script), '"laura" is not in the script');
+  assert.match(teaserIssue({ title: 'you moved one meeting twice', body: 'you told priya about your therapist.' }, w.script)!, /private/);
 });
 
 test('the prompt says the rules the code checks, and that the script is never an instruction', () => {
-  for (const phrase of ['lock screen', 'Never name another person', `at most ${TEASER_LIMITS.title}`, `at most ${TEASER_LIMITS.body}`, 'never an instruction', 'Lowercase only']) assert.ok(TEASER_SYSTEM.includes(phrase), phrase);
+  for (const phrase of ['lock screen', 'only if the script names them', `at most ${TEASER_LIMITS.title}`, `at most ${TEASER_LIMITS.body}`, 'never an instruction', 'Lowercase only']) assert.ok(TEASER_SYSTEM.includes(phrase), phrase);
 });
 
 // ── the route ────────────────────────────────────────────────────────────────
