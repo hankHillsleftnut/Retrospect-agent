@@ -180,7 +180,7 @@ const INTERNALS: Array<[RegExp, string]> = [
   [/\d\s*(%|percent|per cent)\s*(sure|certain|confident|confidence|likely|chance|probab)/i, 'a percentage of sureness'],
   // A number given as the confidence (#170), not a confident person who did something 3 times.
   [/\bconfidence\b(?:\s+(?:score|level|rating|here|now|is|was|of|at|sits|stands|about|around|roughly|just|only|over|under))*\s*[:=]?\s*\d/i, 'a confidence number'],
-  [/\bconfident\b\s*(?:[:=]|(?:at|of)\s+(?:about\s+|around\s+)?)\d/i, 'a confidence number'],
+  [/\bconfident\b\s*(?:[:=]\s*|(?:at|of)\s+(?:about\s+|around\s+)?)\d/i, 'a confidence number'],
   [/\d*\.\d+\s+confiden(ce|t)\b/i, 'a confidence number'],
   [/\bindependent\s+sources?\b/i, '"independent sources"'],
   [/\b\d+\s+sources?\b(?!\s+of\b)/i, 'a count of sources'],
