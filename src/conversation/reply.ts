@@ -36,6 +36,11 @@ type Model = (system: string, prompt: string) => Promise<{ data: Raw; usage: Cla
 export interface ContextLine { n: number; kind: string; id: string; text: string }
 export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[] }
 
+/** The entry the backend already stored is not this person's: nothing is written, nothing is asked. */
+export class NotTheirEntryError extends Error {
+  constructor() { super('rawContentId is not this person\'s entry'); this.name = 'NotTheirEntryError'; }
+}
+
 const asks = (t: string) => /\?\s*$/.test(t.trim()) || /^(what|when|where|why|how|who|which|did|do|does|is|are|was|were|can|could|should|have|has)\b/i.test(t.trim());
 const CITE = /\[(\d+)\]/g;
 
@@ -53,15 +58,25 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
   const zero = { inputTokens: 0, outputTokens: 0 };
 
-  // Their words are theirs: saved like anything they send, so the brain reads them.
-  const { data: raw } = await db.from(Tables.RAW_CONTENT).insert({ user_id: userId, content_type: 'conversation', content: text, authorship: 'self', trust_class: 'own_words' }).select('id').single();
-  await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: (raw as { id: string } | null)?.id ?? null, created_at: now.toISOString() });
+  // Their words are theirs: saved like anything they send, so the brain reads them. When the backend
+  // already stored them (a journal message, BR1), that entry is used and nothing is saved twice, so
+  // forgetting the entry (forget_entry) takes these turns and the reply too (1P review H1, f288).
+  let raw: { id: string } | null = null;
+  if (options.rawContentId) {
+    const { data: own } = await db.from(Tables.RAW_CONTENT).select('id').eq('id', options.rawContentId).eq('user_id', userId).maybeSingle();
+    if (!own) throw new NotTheirEntryError();
+    raw = own as { id: string };
+  } else {
+    const { data: inserted } = await db.from(Tables.RAW_CONTENT).insert({ user_id: userId, content_type: 'conversation', content: text, authorship: 'self', trust_class: 'own_words' }).select('id').single();
+    raw = inserted as { id: string } | null;
+  }
+  await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: raw?.id ?? null, created_at: now.toISOString() });
 
   const since = new Date(now.getTime() - WORKING_MEMORY_HOURS * 3600e3).toISOString();
   const { data: turnRows } = await db.from('conversation_turns').select('role,text,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
@@ -69,7 +84,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const theyAsked = asks(text);
   const contract = options.contract ?? await readUnderstanding(userId, db);
   // Their message was just saved; it is not context about itself.
-  const thisRaw = (raw as { id: string } | null)?.id;
+  const thisRaw = raw?.id;
   const hits = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
   // What they said earlier today is their own words, so it can be cited like anything else.
   const ctx = [...buildContext(contract, hits, theyAsked)];
@@ -115,8 +130,15 @@ export async function converse(userId: string, text: string, options: { now?: Da
       usage: { inputTokens: writer.inputTokens + guard.inputTokens, outputTokens: writer.outputTokens + guard.outputTokens },
       cost: usageLines([{ model: config.anthropic.writerModel, usage: writer }, { model: config.anthropic.guardModel, usage: guard }]),
     };
-    // Its own words are kept for working memory only, never read as facts about the person.
-    if (r.reply) await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, created_at: new Date(now.getTime() + 1).toISOString() });
+    // Its own words are kept for working memory only, never read as facts about the person. With a backend
+    // entry (BR1) the reply is stamped with the entry it answers, so forgetting the entry finds it by that id.
+    if (r.reply) {
+      const stamp = options.rawContentId && raw ? { raw_content_id: raw.id } : {};
+      const { error } = await db.from('conversation_turns').insert({ user_id: userId, role: 'companion', text: r.reply, used: r.used, ...stamp, created_at: new Date(now.getTime() + 1).toISOString() });
+      // The entry was forgotten while the reply was written (the stamp's foreign key refuses it): nothing is
+      // kept and nothing is said, so no copy of a deleted entry's reply leaves here.
+      if (error && options.rawContentId) return { ...r, reply: '', used: [], cut: [] };
+    }
     return r;
   }
 }
