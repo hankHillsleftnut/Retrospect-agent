@@ -42,9 +42,11 @@ export async function loadReadyItem(userId: string, kind: TeaserKind, id: string
     const row = data as { script: string | null; duration_seconds: number | null } | null;
     return row ? { script: row.script ?? '', minutes: minutesOf(row.duration_seconds) } : null;
   }
-  const { data, error } = await db.from(Tables.DAILY_BRIEFS).select('kind,through_line,spine_movement,items,audio_duration_seconds').eq('id', id).eq('user_id', userId).maybeSingle();
+  const { data, error } = await db.from(Tables.DAILY_BRIEFS).select('kind,through_line,spine_movement,items,audio_duration_seconds,audio_status').eq('id', id).eq('user_id', userId).maybeSingle();
   if (error) throw new Error(`brief read failed (${error.code ?? 'unknown'})`);
-  const row = data as (Parameters<typeof briefPartsOf>[0] & { audio_duration_seconds: number | null }) | null;
+  const row = data as (Parameters<typeof briefPartsOf>[0] & { audio_duration_seconds: number | null; audio_status: string | null }) | null;
+  // Ready means there is audio to open: a quiet brief or one still being spoken has nothing to announce.
+  if (row && (row.kind !== 'brief' || row.audio_status !== 'ready')) return null;
   return row ? { script: briefPartsOf(row).join('\n\n'), minutes: minutesOf(row.audio_duration_seconds) } : null;
 }
 
@@ -155,7 +157,7 @@ export function makeNotificationsRouter(deps: Partial<NotificationsDeps> = {}): 
       if (!item) return res.status(404).json({ error: 'not found' });
       const spend = await d.checkSpend(userId);
       if (!spend.allowed) {
-        d.log(`[teaser] kind=${kind} source=plain writer_calls=0 guard_calls=0 usd=0.000000 reason=spend cap`);
+        d.log(`[teaser] kind=${kind} source=plain writer_calls=0 privacy_calls=0 guard_calls=0 usd=0.000000 reason=spend cap`);
         return res.json({ ...plainTeaser(kind, item.minutes), source: 'plain' });
       }
       const r = await d.writeTeaser({ kind, script: item.script, minutes: item.minutes, asOf: new Date().toISOString().slice(0, 10) });

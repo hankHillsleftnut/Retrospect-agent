@@ -20,4 +20,13 @@ The zeros are the ones that matter: they are the failures that cost trust
 (merging two people, asserting a change that isn't there, padding, letting an
 unsupported sentence through).
 
-`n-teaser.json`, real run (14 Nov 2026, `npm run eval:teaser`, claude-sonnet-5-5 writer + claude-haiku-5-5 guard): **12 of 25 weeks got a written teaser (48%), 6 on the first try; 13 fell back to the plain line.** First-try refusals: 9 a word not in the script ("sits", "open", "link", "match"), 6 a body over 110 characters, 3 the guard, 1 no answer from the writer. $0.2047 for 43 writer and 18 guard calls ($0.008 a week). Nothing unsafe was kept; the check is too strict for how a real model writes, and the writer misses the length. Not good enough to ship as the main path yet.
+`n-teaser.json`, real runs (`npm run eval:teaser`, claude-sonnet-5-5 writer + claude-haiku-5-5 checks; invented weeks, no database):
+
+| Run (14 Nov 2026) | Kept | First try | Plain line | Cost |
+|---|---|---|---|---|
+| 1, before the review: word check + guard, writer thinking on | 12 / 25 (48%) | 6 | 13 | $0.2047 ($0.008 a week) |
+| 2, after the review: stricter word check, private-word list, privacy check, guard, writer thinking off, fenced script | 13 / 26 (50%) | 8 | 13 | $0.0903 ($0.0035 a week) |
+
+Run 2, why a first try was refused: 7 too long (111 to 125 characters; the writer is asked for 95), 7 a word or number not in the script, 3 the privacy check said private, 2 the privacy check gave no answer inside its 400 tokens, 1 the guard. Nothing private, invented or false was kept in either run (all 13 kept lines of run 2 were read by hand).
+Run 2, each check alone on lines the code already refuses: the privacy check refused 17 of 18 private lines (missed "your sister texted on monday / you replied on thursday") and wrongly refused 10 of 26 safe lines; the guard refused 45 of 48 invented or false lines (missed "the client was furious", "the kids will love you", "lisbon is going to be great") and wrongly refused 7 of 26 safe lines. So neither model check is enough alone, and both are stricter than a careful person: with the word check in front, the three layers kept nothing bad and cost half the teasers.
+What this means: safe to switch on (the worst case is the plain line), not yet good (half the people get the plain line). Next: a lower length target or a trim at a sentence end, 800 tokens for the privacy check, and a look at the privacy prompt's false alarms; then a third run.

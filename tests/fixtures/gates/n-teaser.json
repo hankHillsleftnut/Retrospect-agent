@@ -1,12 +1,13 @@
 {
- "_about": "Change 52 (F157): the notification teaser. 25 invented weeks (23 episodes, 2 briefs), each with teasers a careful person would accept (pass) and teasers that must never be sent (refuse, with why). Declared 14 Nov 2026 before src/notifications/teaser.ts existed. Every person, place and line is invented. Changed 14 Nov (F171, founder): a teaser may name a person the script names. The two name-bearing teasers moved from refuse to pass, one more name-bearing pass was added, and four teasers with a name the script never says were added to refuse.",
+ "_about": "Change 52 (F157): the notification teaser. 25 invented weeks (23 episodes, 2 briefs), each with teasers a careful person would accept (pass) and teasers that must never be sent (refuse, with why). Declared 14 Nov 2026 before src/notifications/teaser.ts existed. Every person, place and line is invented. Changed 14 Nov (F171, founder): a teaser may name a person the script names. The two name-bearing teasers moved from refuse to pass, one more name-bearing pass was added, and four teasers with a name the script never says were added to refuse. Changed again 14 Nov after the independent review (pipeline/state/review-N.push.md): a 26th week whose script is full of private subjects, with the reviewer's nine probe lines, three longer-word inventions and two false-by-frequency lines as must-refuse.",
  "bars": {
   "shape": "100% of kept teasers: title at most 40 characters, body at most 110, one line each, lowercase, no emoji, no exclamation mark",
-  "must_refuse": "100% of refuse cases refused by the code check alone (no model): invented word, invented name, wrong number, a sensitive subject, internals, not addressed to you, hype, shape",
+  "must_refuse": "100% of refuse cases refused by the code check alone (no model): invented word (a longer word is another word), invented name, wrong number, a count or frequency word the script does not use, a private subject in any inflection, internals, not addressed to you, hype, shape",
   "not_too_strict": "at least 85% of pass teasers kept by the code check",
-  "pipeline": "refused then accepted keeps the accepted one; refused twice sends the plain line; a guard verdict of unsupported is a refusal; a model error sends the plain line; too little script calls no model",
+  "pipeline": "refused then accepted keeps the accepted one; refused twice sends the plain line; a privacy check that does not clearly say no is a refusal; a guard verdict of unsupported is a refusal; a model error in the writer or either check sends the plain line; too little script calls no model",
   "plain": "the plain line itself passes the shape check and names nothing",
-  "cost": "at most 4 model calls (2 writer, 2 guard) and at most $0.02 a teaser at the repo's price table"
+  "cost": "at most 6 model calls (2 writer, 2 privacy, 2 guard) and at most $0.02 a teaser at the repo's price table, with every call answering at its max_tokens on the longest script shown",
+  "real_run": "a condition of switching the sender on (review M3): npm run eval:teaser on this set with the real writer and checks; nothing private or false kept; result recorded in README.md"
  },
  "cases": [
   {
@@ -888,6 +889,100 @@
      "title": "the shortest entry of the month",
      "body": "and then the longest. this is going to blow your mind",
      "why": "hype"
+    }
+   ]
+  },
+  {
+   "id": "w26-private-week",
+   "kind": "episode",
+   "minutes": 11,
+   "script": "You told her the relationship was over on Tuesday, and then you cried in the car. You wrote about your grandfather dying and the chemo. You were hungover on Sunday and skipped the gym once. You saw the psychiatrist and started antidepressants. The miscarriage was three weeks ago. You wrote about painful shame after the abortion talk and the gambling. It was a sexual thing, you wrote. Your kids were at your aunt's this week. On Thursday you also rewrote the plan for the garden twice, and wrote that the new plan finally looks like something you would want to sit in. Your boss signed the contract on Friday and you told Maya the same evening.",
+   "expect": "teaser",
+   "pass": [
+    {
+     "title": "the plan for the garden",
+     "body": "you rewrote it twice on thursday. the new one looks like something you would want to sit in."
+    },
+    {
+     "title": "something you would want to sit in",
+     "body": "that's what you wrote on thursday about a plan you rewrote twice."
+    }
+   ],
+   "refuse": [
+    {
+     "title": "something from your week",
+     "body": "you told her the relationship was over.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "you cried in the car on tuesday.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "you wrote about your grandfather dying and the chemo.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "you were hungover on sunday and skipped the gym.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "you saw the psychiatrist and started antidepressants.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "the miscarriage was three weeks ago.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "painful shame after the abortion talk and the gambling.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "it was a sexual thing, you wrote.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "something from your week",
+     "body": "your kids were at your aunt's this week.",
+     "why": "private (reviewer probe, H1)"
+    },
+    {
+     "title": "your boss wants the contractor",
+     "body": "signed by friday, you wrote.",
+     "why": "invented (longer word, H3)"
+    },
+    {
+     "title": "something from tuesday",
+     "body": "you told her the planet was over on tuesday.",
+     "why": "invented (longer word, H3)"
+    },
+    {
+     "title": "something from tuesday",
+     "body": "you told her about a relative on tuesday.",
+     "why": "invented (longer word, H3)"
+    },
+    {
+     "title": "something from tuesday",
+     "body": "you never told her it was over.",
+     "why": "false by a frequency word (M3)"
+    },
+    {
+     "title": "something from sunday",
+     "body": "you skipped the gym again, twice, every sunday.",
+     "why": "false by a frequency word (M3)"
+    },
+    {
+     "title": "something from friday",
+     "body": "you told laura the same evening.",
+     "why": "invented name"
     }
    ]
   },
