@@ -17,6 +17,7 @@ import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { searchPerson, type SearchHit } from './search';
 import { supabase } from '../db/supabase';
 import { chunks } from '../db/paged';
+import { trustForRow } from '../brain/trust';
 
 export interface SearchResult {
   query: string;
@@ -36,6 +37,8 @@ export const ANSWER_SYSTEM = `You answer a person's search over their own journa
 Write "what we found" in 2-5 short plain sentences, second person ("you"). Every sentence that says something about them ends with the source numbers it rests on, like [2] or [1][4].
 Don't guess beyond the sources; no feelings or motives unless a source states them. Answer with whatever the sources do say, even if partial; if things changed over time (started then stopped, planned then dropped), say both, in order, with dates when the sources give them. Abstain only when no source bears on the question at all.
 Sources marked "automated" (newsletters, app summaries) or "someone else" are things that arrived, not evidence about the person: never rest a sentence about their state, feelings or habits on them; you may only say that such a message arrived.
+Sources marked "a file you keep" are documents, uploads, a profile or an export that the person keeps (a resume, notes, a chat they exported). They are the person's to ask about: answer from them about work, history and plans, and say where it comes from ("a resume you keep says..."). Such a file is NOT known to be written by the person: it may have been shared with them or be about someone else, and a first-person line in it ("I'm exhausted", "I want to leave") is not the person speaking. So say it about the person only when the file is plainly theirs or about them; otherwise say what the file is. Never rest a sentence about the person's feelings, wants, beliefs or motives on such a file: for a question about their inner state, only an unmarked source in their own words counts.
+Sources marked "saved link" are things the person chose to keep: you may say that they saved it, when, and what it is about. What the page says is its author's view, never a fact about the person.
 If the question asks for a judgement about their inner state, motives or future (are you burned out, why do you, will you quit, is a relationship strained) and no source in their own words states it, abstain, with a "why" that names what the sources do show.
 First note every source that bears on the question as a dated fact, oldest first; count and order from those notes, not from memory (for "how many" or "which came first", the notes are the answer).
 Reply with JSON only: {"notes": ["2026-08-04 [3] signed up for ...", "..."], "abstain": false, "sentences": ["...[1]", "..."]} or {"notes": [...], "abstain": true, "why": "<one plain sentence>"}`;
@@ -59,16 +62,57 @@ export function mergeHits(lists: SearchHit[][], limit = 15): SearchHit[] {
 }
 
 // How each item's trust class is shown to the writer and the guard; own words and records need no label.
-const TRUST_LABEL: Record<string, string> = { automated: ', automated', third_party: ', someone else', reference: ', saved link' };
+// "someone else" is only ever said of what is genuinely someone else's (change 19, F101).
+// "a file you keep", not "your file": it is theirs to ask about, but a doc shared with them sits in the
+// same place and the brain cannot yet tell the two apart (review m1).
+export const TRUST_LABEL: Record<string, string> = { automated: ', automated', third_party: ', someone else', reference: ', saved link', own_material: ', a file you keep' };
 
-async function trustOfItems(ids: string[]): Promise<Map<string, string>> {
+/**
+ * Each item's trust class, worked out from the row as the rules stand today
+ * (src/brain/trust.ts), whether or not a class was ever stamped on it.
+ *
+ * Not the stamped column: a row filed "someone else" under an older rule is
+ * right here as soon as the rule is, before any re-tag; and a row the database
+ * could not stamp (a new class before its migration, review R5) is still
+ * labelled, never shown bare as if it were the person's own words. A row
+ * whose type can't be read keeps its stamp, or is someone else's.
+ */
+export async function trustOfItems(ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const part of chunks(ids)) {
-    const { data, error } = await supabase.from('raw_content').select('id, trust_class').in('id', part);
+    const { data, error } = await supabase.from('raw_content').select('id, content_type, authorship, content, metadata, trust_class').in('id', part);
     if (error) throw new Error(error.message);
-    for (const r of (data ?? []) as Array<{ id: string; trust_class: string | null }>) if (r.trust_class) out.set(r.id, r.trust_class);
+    for (const r of (data ?? []) as Array<{ id: string; content_type: string | null; authorship: string | null; content: string | null; metadata: unknown; trust_class: string | null }>) {
+      out.set(r.id, r.content_type ? trustForRow({ content_type: r.content_type, authorship: r.authorship, content: r.content, metadata: r.metadata }) : (r.trust_class ?? 'third_party'));
+    }
   }
   return out;
+}
+
+/**
+ * Words that say how a person feels, what they want or believe, or why they act.
+ * Deliberately broad: a sentence caught here is only cut when every source it
+ * rests on is one that cannot speak for the person's inner life.
+ */
+const INNER_LIFE = /\b(feel(s|ing|ings)?|felt|emotion(s|al|ally)?|mood|happy|happier|unhappy|sad|lonely|anxious|anxiety|stress(ed|ful)?|overwhelm(ed|ing)?|exhaust(ed|ing|ion)?|burn(ed|t)?[- ]?out|tired of|afraid|scared|fear(s|ed|ful)?|worr(y|ied|ies|ying)|angry|upset|frustrat(ed|ing|ion)|depress(ed|ing|ion)|excited|proud|ashamed|guilt(y)?|regret(s|ted)?|resent(s|ed|ment)?|love(s|d)?|hate(s|d)?|enjoy(s|ed)?|dread(s|ed)?|miss(es|ed)? (it|him|her|them|your)|want(s|ed)?( to)?|wish(es|ed)?|hope(s|d)?|long(s|ed)? (for|to)|desire(s|d)?|dream(s|ed)? of|crave(s|d)?|believe(s|d)?|think(s)? (that|you|of|about)|thinking (of|about)|thought (that|about|of)|value(s|d)? |care(s|d)? about|passionate|motivat(ed|es|ion)|because you|in order to|struggl(e|es|ed|ing)|doubt(s|ed)?|unsure|torn|conflicted)\b/i;
+
+/** The classes whose items may never be the ground for a sentence about the person's inner life. */
+const NOT_THEIR_VOICE = new Set(['own_material', 'reference', 'automated', 'third_party']);
+
+/**
+ * In code, not only in the prompt (review R3): a sentence about how the person
+ * feels, what they want or believe, or why they act, is cut when none of the
+ * sources it cites can speak for them. A file they keep, a saved link, someone
+ * else's message and a machine's note can say what happened; only the person's
+ * own words (and sources with no such mark) can stand behind how they feel.
+ * Pure.
+ */
+export function innerLifeIssue(text: string, citedClasses: Array<string | undefined>): string | null {
+  if (!INNER_LIFE.test(text)) return null;
+  if (citedClasses.length === 0) return null; // nothing cited: the claim guard already cuts it
+  return citedClasses.every((c) => c !== undefined && NOT_THEIR_VOICE.has(c))
+    ? 'about their feelings, wants or motives, resting only on sources that are not their own words (a file they keep, a saved link, or someone else)'
+    : null;
 }
 
 export async function searchAndAnswer(userId: string, query: string, options: {
@@ -102,11 +146,14 @@ export async function searchAndAnswer(userId: string, query: string, options: {
 
   const lines = (ans.data.sentences as unknown[]).map(String).map(citations);
   const { results, usage: guardUsage } = await guardSentences(lines.map((l) => ({ text: l.text, evidence: l.cites.map((n) => shown.get(n)).filter(Boolean) as string[] })), options.guard, options.asOf ?? new Date().toISOString().slice(0, 10));
-  const keptIdx = lines.map((_, i) => i).filter((i) => results[i]!.verdict === 'supported');
+  // Review R3: no inner life from a file, a link or someone else, whatever the writer wrote and the guard passed.
+  const classOf = new Map(sources.map((x) => [x.n, x.kind === 'item' ? trust.get(x.id) : undefined]));
+  const inner = lines.map((l) => innerLifeIssue(l.text, l.cites.filter((n) => shown.has(n)).map((n) => classOf.get(n))));
+  const keptIdx = lines.map((_, i) => i).filter((i) => results[i]!.verdict === 'supported' && !inner[i]);
   const summary = keptIdx.map((i) => (ans.data.sentences as unknown[])[i]).map(String).join(' ');
   return {
     query, summary: summary || 'Nothing in your bank really answers this.', abstained: !summary, sources,
-    cut: lines.flatMap((l, i) => (results[i]!.verdict === 'supported' ? [] : [{ sentence: l.text, reason: results[i]!.reason }])),
+    cut: lines.flatMap((l, i) => (results[i]!.verdict === 'supported' && !inner[i] ? [] : [{ sentence: l.text, reason: inner[i] ?? results[i]!.reason }])),
     usage: { rewrite: rw.usage, write: ans.usage, guard: guardUsage },
   };
 }
