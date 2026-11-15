@@ -11,7 +11,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { TITLE_LIMITS, TITLE_SYSTEM, RETITLE_AT, firstWords, tidyTitle, titleCostLine, titleCostUsd, titleDue, titleIssue, titleSource, tooThin, writeTitle, type TitleModel } from '../src/titles/title';
+import { TITLE_LIMITS, TITLE_SYSTEM, RETITLE_AT, firstWords, tidyTitle, titleCostLine, titleCostUsd, titleDue, titleIssue, titleSource, tooThin, writeTitle, TITLE_MODEL_CALL, type TitleModel } from '../src/titles/title';
+import { claudeRequestOptions } from '../src/services/anthropic';
 import { makeTitlesRouter } from '../src/routes/titles';
 import { conversation } from '../src/http/groups/conversation';
 
@@ -210,4 +211,14 @@ test('the route: the cap comes before the model, the spend is recorded as journa
 
 test('the route is mounted with the conversation group at /titles', () => {
   assert.ok(conversation.mounts.some((m) => m.prefix === '/titles'));
+});
+
+test('review L2: the title model call gives up by itself, well inside the backend\'s 20 s, and is never retried by the SDK', () => {
+  const backendGivesUpMs = 20_000; // backend/src/entries/title.ts TITLE_TIMEOUT_MS
+  const mostCalls = 2;             // writeTitle: one try, one more when the title is refused
+  assert.equal(TITLE_MODEL_CALL.maxRetries, 0);
+  assert.ok(TITLE_MODEL_CALL.timeoutMs > 0 && TITLE_MODEL_CALL.timeoutMs * mostCalls < backendGivesUpMs, 'both calls end before the backend stops waiting');
+  assert.deepEqual(claudeRequestOptions(TITLE_MODEL_CALL), { timeout: TITLE_MODEL_CALL.timeoutMs, maxRetries: 0 }, 'the limits reach the SDK request');
+  assert.equal(claudeRequestOptions({ model: 'x', maxTokens: 10 }), undefined, 'every other caller keeps the SDK defaults');
+  assert.deepEqual(claudeRequestOptions({ maxRetries: 0 }), { maxRetries: 0 });
 });

@@ -202,7 +202,15 @@ export interface TitleResult {
   cost: CostLine[];
 }
 
-const defaultModel: TitleModel = (s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.titleModel, maxTokens: 400 });
+/**
+ * The title call's own limits (review L2). The backend stops waiting for a
+ * title at 20 s; a title is at most two model calls, so each gives up at 8 s
+ * and the SDK never tries again by itself. Without this a slow provider leaves
+ * calls running, and paid for, after nobody is waiting for them.
+ */
+export const TITLE_MODEL_CALL = { timeoutMs: 8_000, maxRetries: 0 } as const;
+
+const defaultModel: TitleModel = (s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.titleModel, maxTokens: 400, ...TITLE_MODEL_CALL });
 
 /**
  * Writes a title for the person's messages (oldest first). At most two model

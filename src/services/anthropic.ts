@@ -24,6 +24,22 @@ export interface ClaudeOptions {
   temperature?: number;
   maxTokens?: number;
   model?: string;
+  /** This call gives up after this long. Unset: the SDK's default (minutes). */
+  timeoutMs?: number;
+  /** How many times the SDK may try again by itself. Unset: the SDK's default (2). */
+  maxRetries?: number;
+}
+
+/**
+ * The per-request limits a caller asked for, in the SDK's words; undefined when
+ * it asked for none, so every other call keeps the SDK defaults.
+ */
+export function claudeRequestOptions(options: ClaudeOptions): { timeout?: number; maxRetries?: number } | undefined {
+  if (options.timeoutMs === undefined && options.maxRetries === undefined) return undefined;
+  return {
+    ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+    ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+  };
 }
 
 export interface ClaudeUsage {
@@ -51,7 +67,7 @@ export async function claudeCompletion(
   if (options.temperature !== undefined) {
     params.temperature = options.temperature;
   }
-  const res = await client().messages.create(params);
+  const res = await client().messages.create(params, claudeRequestOptions(options));
 
   // Claude returns content blocks. For our use case (no tools) all output is text.
   const text = res.content
