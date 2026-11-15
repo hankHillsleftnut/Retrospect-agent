@@ -16,7 +16,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
 import type { Server } from 'node:http';
-import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError } from '../src/conversation/reply';
+import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError, tombstoneBlock } from '../src/conversation/reply';
 import { threadHistory, parseThreadTurns, THREAD_BUDGET, type ThreadTurn } from '../src/conversation/history';
 import { makeConversationRouter } from '../src/routes/conversation';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -259,6 +259,28 @@ test('M4: conversation_reply_save checks every cited kind under the forget lock,
     await db.exec(`SET ROLE ${role}`);
     try { await assert.rejects(db.query(`SELECT conversation_reply_save($1, 'x', '[]'::jsonb, NULL, now())`, [user]), /permission denied/); } finally { await db.exec('RESET ROLE'); }
   }
+});
+
+test('F265: what they removed is a read-only signal: shown unnumbered, never cited or guard evidence, never repeated; read from the understanding document', async () => {
+  const user = await insertUser(db);
+  const entry = await storedEntry(user, 'How am I doing with Sam?');
+  const gist = 'guilty about Sam'; // a substring match: a paraphrase is not caught (the redaction's limit too)
+  await db.query(`INSERT INTO user_understanding (user_id, version, document, inference_ids_at_version, generation_notes) VALUES ($1, 1, $2::jsonb, '{}', 'v1')`,
+    [user, JSON.stringify({ forgotten: [{ at: '2026-11-14T10:00:00.000Z', reason: 'user_deleted_entry', claims: [gist, 'Sam'] }] })]);
+  let prompt = '';
+  const evidence: string[] = [];
+  const r = await converse(user, 'How am I doing with Sam?', { now, contract, rawContentId: entry, search: async () => [],
+    model: async (_s, p) => { prompt = p; return { data: { intent: 'question', sentences: ['You feel guilty about Sam [1].', 'It sounds like a lot this week.'] }, usage: u }; },
+    guard: async (_s, p) => { evidence.push(p); return okGuard(_s, p); } });
+  const context = prompt.split('CONTEXT\n')[1]!.split('\n\nTHEY REMOVED')[0]!;
+  assert.ok(!context.includes(gist), 'not numbered context');
+  assert.match(prompt, /THEY REMOVED \(a signal[^\n]*\n- \(user_deleted_entry, 2026-11-14\) something you once concluded: "guilty about Sam"\n- and 1 shorter item\(s\) they removed/);
+  assert.ok(!prompt.includes('"Sam"'), 'a bare name is counted, not shown');
+  assert.ok(evidence.every((e) => !e.includes('once concluded') && !e.includes('THEY REMOVED')), 'never guard evidence');
+  assert.ok(!r.reply.toLowerCase().includes('guilty'), 'a sentence repeating it is cut');
+  assert.ok(r.cut.some((c) => /repeats something they removed/.test(c.reason)));
+  assert.ok(r.used.every((x) => x.id !== gist));
+  assert.deepEqual(tombstoneBlock([]), { block: '', gists: [] });
 });
 
 test('L7: the reply has a total deadline; a writer or guard that runs past it saves nothing', async () => {

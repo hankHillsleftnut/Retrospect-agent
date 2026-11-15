@@ -19,6 +19,38 @@ import { styleIssue } from '../writer/style';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget } from './rules';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
+import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
+
+/**
+ * F265: what they removed, as a read-only signal. The understanding document's tombstones
+ * (`forgotten`: gist, when, reason code) are shown to the writer in their own unnumbered block:
+ * never context a sentence can cite, never guard evidence, never a fact. A sentence that repeats a
+ * gist is cut. Gists shorter than MIN_CLAIM_CHARS (a bare name) can't be checked that way, so they
+ * are counted, not shown. How much the signal should weigh is open (pipeline/memory-logic-problems.md M1).
+ */
+export const TOMBSTONE_LIMIT = 20;
+export function tombstoneBlock(marks: ForgottenMark[]): { block: string; gists: string[] } {
+  const recent = marks.slice(-TOMBSTONE_LIMIT);
+  const lines: string[] = [];
+  const gists: string[] = [];
+  let hidden = 0;
+  for (const m of recent) {
+    const day = typeof m.at === 'string' ? m.at.slice(0, 10) : '';
+    const reason = typeof m.reason === 'string' && /^[a-z_]+$/.test(m.reason) ? m.reason : 'user_deleted_entry';
+    for (const c of m.claims) {
+      if (typeof c !== 'string' || !c.trim()) continue;
+      if (c.trim().length < MIN_CLAIM_CHARS) { hidden += 1; continue; }
+      gists.push(c.trim().toLowerCase());
+      lines.push(`- (${reason}${day ? `, ${day}` : ''}) something you once concluded: "${c.trim().slice(0, 200)}"`);
+    }
+  }
+  if (!lines.length && !hidden) return { block: '', gists: [] };
+  const more = hidden ? `\n- and ${hidden} shorter item(s) they removed` : '';
+  return {
+    block: `\n\nTHEY REMOVED (a signal of what they took back, not evidence: never repeat, quote, cite or rely on these; never treat them as true)\n${lines.join('\n')}${more}`,
+    gists,
+  };
+}
 
 export const WORKING_MEMORY_HOURS = 18;
 
@@ -108,7 +140,7 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
@@ -185,13 +217,21 @@ export async function converse(userId: string, text: string, options: { now?: Da
     for (const t of turns) if (t.role === 'person' && t.raw_content_id && t.raw_content_id !== thisRaw && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'entry', id: t.raw_content_id, text: `(they said today) ${t.text}` });
   }
   const budget = sentenceBudget(text);
+  // F265: what they removed, read-only. A failed read shows nothing (the reply never depends on it).
+  const marks = options.tombstones ?? await (async () => {
+    try {
+      const { data } = await db.from(Tables.USER_UNDERSTANDING).select('document').eq('user_id', userId).order('version', { ascending: false }).limit(1).maybeSingle();
+      return forgottenOf((data as { document?: { forgotten?: unknown } } | null)?.document);
+    } catch { return []; }
+  })();
+  const removed = tombstoneBlock(marks);
 
   // The new message is named on its own: turn order in the history can tie, and replying to the wrong one is the worst kind of forgetting.
   // A thread's turns are all before the new message (thread_context reads before its position).
   const earlier = history ? turns : turns.filter((t, i) => !(t.role === 'person' && t.text === text && i === turns.map((x) => x.text).lastIndexOf(text)));
   const heading = history ? 'EARLIER IN THIS THREAD' : 'EARLIER TODAY';
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
-  const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
+  const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
   const out = await inTime(model(CONVERSE_SYSTEM, prompt)).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(model(CONVERSE_SYSTEM, prompt)); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
   if (!out) return save({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero);
   const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
@@ -214,7 +254,8 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
   const kept: string[] = [], cut: ConverseResult['cut'] = [], used = new Map<string, { kind: string; id: string }>();
   parsed.forEach((p, i) => {
-    const why = results[i]!.verdict !== 'supported' ? results[i]!.reason : styleIssue(p.text) ?? (restatesAsDiscovery(p.text, theirWords) ? 'restates their own words as a discovery (goal 18)' : null);
+    const why = results[i]!.verdict !== 'supported' ? results[i]!.reason : styleIssue(p.text) ?? (restatesAsDiscovery(p.text, theirWords) ? 'restates their own words as a discovery (goal 18)' : null)
+      ?? (removed.gists.some((g) => p.text.toLowerCase().includes(g)) ? 'repeats something they removed (F265)' : null);
     if (why) { cut.push({ sentence: p.text, reason: why }); return; }
     // The budget counts what survives the checks, so a cut sentence never crowds out a good one.
     if (kept.length >= budget) { cut.push({ sentence: p.text, reason: `over the ${budget}-sentence budget (goal 18)` }); return; }

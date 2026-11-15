@@ -67,12 +67,27 @@ test('(a) a forget writes a new document version carrying the mark; v1 is untouc
   const { forgotten, ...rest } = v2!.document as Record<string, unknown> & { forgotten: Array<{ at: string; reason: string; claims: string[] }> };
   assert.deepEqual(rest, DOC);
   assert.equal(forgotten.length, 1);
-  assert.equal(forgotten[0]!.reason, FORGOTTEN_REASON);
+  assert.equal(forgotten[0]!.reason, 'user_deleted_entry', 'the tombstone carries a reason code (F265), the default for a deleted entry');
   assert.ok(!Number.isNaN(Date.parse(forgotten[0]!.at)));
   assert.deepEqual(forgotten[0]!.claims, [CLAIM_INF, CLAIM_FACT]);
   assert.deepEqual(v2!.inference_ids_at_version, [p.keep]);
   assert.equal(v2!.generation_notes, 'forget: 2 claim(s) marked');
   assert.ok(logs.some((l) => l.includes(`user=${p.user}`) && l.includes('marked=1')));
+});
+
+test('(F265) the tombstone carries the reason the caller passes; an unknown reason is refused and nothing changes', async () => {
+  const p = await person();
+  const r = await asServiceRole(() => forgetEntry(p.user, p.raw, deps, 'user_said_wrong'));
+  assert.equal(r.forgotten, true);
+  const latest = (await versions(p.user)).at(-1)!.document as { forgotten: Array<{ reason: string; claims: string[] }> };
+  assert.equal(latest.forgotten.at(-1)!.reason, 'user_said_wrong');
+  assert.ok(!JSON.stringify(latest.forgotten).includes('my entry'), 'no entry text beyond the one-line gist');
+  const q = await person();
+  await db.exec('SET ROLE service_role');
+  try {
+    await assert.rejects(db.query(`SELECT forget_entry($1, $2, '{}'::jsonb, '{}'::jsonb, 'because')`, [q.user, q.raw]), /unknown reason/);
+  } finally { await db.exec('RESET ROLE'); }
+  assert.equal((await db.query(`SELECT 1 FROM raw_content WHERE id = $1`, [q.raw])).rows.length, 1, 'nothing was forgotten');
 });
 
 test('(b) no document: nothing written; nothing to mark: no new version', async () => {

@@ -44,7 +44,7 @@ export const KEPT_ON_FORGET: Record<string, string> = {
   spend_ledger: 'money spent, by kind and model: counts only, no content and no entry id',
   material_arrivals: 'a per-person arrival counter with no row per entry',
   // Prose the scope's rule does not cover (no raw_content column, so the sweep cannot see them). user_understanding is marked (BR.forget-mark); goal_candidates is a founder question in the PR.
-  user_understanding: "marked, not deleted: a new version carries `forgotten` (BR.forget-mark), which keeps the deleted claims' one-line words on purpose (founder, 2 Nov: included and somehow marked) so readers can skip them",
+  user_understanding: "marked, not deleted: a new version carries `forgotten` (BR.forget-mark), a tombstone with the deleted claims' one-line gist, when and why (F265 reason code), kept on purpose (founder, 2 Nov; F265 15 Nov: a signal of what was removed) so readers can skip them and the brain sees them read-only",
   goal_candidates: "a title, description and reasoning written by the ingest agent from observations; names no entry (supporting_observation_ids point at the legacy observations rows, which go; one accepted as a goal that goes is unlinked). Not covered by the scope's rule: founder question in the PR",
 };
 
@@ -70,7 +70,32 @@ export const HANDLED_ON_FORGET: readonly string[] = [
   // 158: the goal read is prose a model wrote from the person's evidence; its evidence_ids cannot prove the
   // entry's words are absent, so every read of the person goes (migration 158's step 6d). No raw_content column.
   'goal_reads',
+  // 160 (security sweep P2): the people a deleted fact named, when nothing else supports them (step 2c),
+  // and what rests on deleted rows through an evidence link: hypotheses, legacy insights and patterns (step 7b).
+  'entities', 'entity_aliases',
+  'hypotheses', 'insights', 'patterns',
 ];
+
+/**
+ * The tables whose rows are things retro learned (claims and what is built from them). The schema sweep
+ * follows their links, not only foreign keys to raw_content (security sweep P2): a table one of these
+ * references, or one that keeps a non-cascading reference to one of them, is derived and must be
+ * handled, kept by rule, or listed in LINKED_NOT_DERIVED.
+ */
+export const CLAIM_TABLES: readonly string[] = [
+  'assertions', 'behavior_patterns', 'behavior_pattern_whys', 'question_answers', 'identity_inferences',
+  'hypotheses', 'insights', 'patterns', 'entities',
+];
+
+/** Linked to a claim table but not built from anyone's words (or gone with its own source), each with its reason. */
+export const LINKED_NOT_DERIVED: Record<string, string> = {
+  users: 'the account itself: deleted only by account deletion',
+  canonical_questions: 'the fixed question bank, the same for everyone; no person\'s words',
+  evidence_kinds: 'a lookup of evidence kinds; no person\'s words',
+  source_items: 'an integration source item: deleted with its source (delete_integration_connection_data), never from a journal entry',
+  analysis_units: 'integration analysis units: deleted with their source item; a journal entry has none',
+  question_research_log: "a research run's outcome and cost: the answer link is SET NULL, and `detail` holds an error message or the dropped claims' handles and reasons, never the entry's words",
+};
 
 /**
  * References the schema sweep cannot see (jsonb, uuid[] or an un-keyed id), each handled by hand in
@@ -83,6 +108,7 @@ export const HANDLED_ON_FORGET: readonly string[] = [
 export const SWEPT_BY_HAND: readonly string[] = [
   'conversation_turns.used', 'daily_summaries.source_ids', 'identity_inferences.supporting_raw_content_ids',
   'pipeline_runs.raw_content_ids', 'pipeline_run_traces.inputs_snapshot', 'goals.origin_key',
+  'hypotheses.supports', 'insights.supporting_observation_ids', 'patterns.supporting_insight_ids',
 ];
 
 export interface ClaimIds { facts: string[]; patterns: string[]; whys: string[]; answers: string[] }
@@ -173,7 +199,11 @@ interface Applied {
 /** forget_entry's answer when the plan no longer matches the rows (serialization_failure): re-plan and call again. */
 const STALE_PLAN = '40001';
 
-export async function forgetEntry(rawUserId: string, rawRawId: string, deps: ForgetDeps = defaultForgetDeps()): Promise<ForgetReport> {
+/** Why something was removed: the tombstone's reason (F265). Codes only, never free text. */
+export const FORGET_REASONS = ['user_deleted_entry', 'user_said_wrong', 'source_disconnected', 'account_reset'] as const;
+export type ForgetReason = (typeof FORGET_REASONS)[number];
+
+export async function forgetEntry(rawUserId: string, rawRawId: string, deps: ForgetDeps = defaultForgetDeps(), reason: ForgetReason = 'user_deleted_entry'): Promise<ForgetReport> {
   // Folders are named with the lower-case id (delete-everything.ts); the database accepts either.
   // The lineage's ids are lower-case too, and planForget matches them by exact string: an upper-case
   // entry id (Swift's uuidString) would plan nothing while the database still deleted the row.
@@ -205,7 +235,7 @@ export async function forgetEntry(rawUserId: string, rawRawId: string, deps: For
   let r!: Applied;
   for (let attempt = 0; ; attempt++) {
     plan = planForget(rawId, await currentEdges(userId, deps.db as typeof supabase), await inactiveClaims(userId, deps.db as typeof supabase));
-    const { data, error: applyError } = await deps.db.rpc('forget_entry', { p_user: userId, p_raw: rawId, p_delete: plan.delete, p_weaken: plan.weaken });
+    const { data, error: applyError } = await deps.db.rpc('forget_entry', { p_user: userId, p_raw: rawId, p_delete: plan.delete, p_weaken: plan.weaken, p_reason: reason });
     if (applyError?.code === STALE_PLAN && attempt === 0) { deps.log(`[forget-entry] user=${userId} plan stale, re-planning`); continue; }
     // No message: it can carry a row's text. The route answers 500 and nothing was written.
     if (applyError) throw new Error(`forgetEntry: ${applyError.code ?? 'failed'}`);

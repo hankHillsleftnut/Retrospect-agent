@@ -19,19 +19,34 @@
 -- committed (the check sees it, nothing saved) or it waits and its sweep finds
 -- the saved turn by `used`.
 -- No data rewritten, no model call. forget_entry's answer unchanged.
+-- (security sweep 15 Nov, P2) forget_entry also deletes the people (entities and journal
+-- aliases) and the hypotheses, legacy insights and legacy patterns built only from the entry,
+-- and weakens those other live rows still support (steps 2c, 7b); their ids join the swept set.
 -- (review 4) forget_entry's swept set is every key its DELETEs RETURN, not a hand
 -- list, and the sweeps run last (step 8): a saved link deleted with the entry now
 -- takes the replies that cited it. delete_integration_connection_data (158's body)
 -- gets the same sweeps. conversation_reply_save refuses any citation kind it can't check.
--- Order: 157, 158, 159, 160. Rollback: re-run 159's CREATE OR REPLACE and 158's
+-- (F265) The forgotten mark is a tombstone: { at, reason, claims } where reason is one of
+-- user_deleted_entry (the default), user_said_wrong, source_disconnected, account_reset
+-- (forget_entry's new p_reason), and claims also carry the gist of the people and
+-- hypotheses that went.
+-- Order: 157, 158, 159, 160. Rollback: DROP FUNCTION forget_entry(UUID, UUID, JSONB, JSONB, TEXT),
+--   re-run 159's CREATE OR REPLACE (the 4-argument form) and 158's
 --   delete_integration_connection_data, then
 --   DROP FUNCTION IF EXISTS conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ);
+--   WARNING (review 5): never roll 160 back while app migration 041 (journal threads) is live.
+--   Without 160 a delete leaves Retro's thread replies that cited a fact, answer, pattern,
+--   saved link or integration item (reviews 3 H2, 4 H3, 4 M5), and companion turns are saved
+--   without the atomic check. Turn threads off (or roll 041 back) first.
 -- Files only: never applied by an agent.
 -- ============================================================================
 
 SET lock_timeout = '3s';
 
-CREATE OR REPLACE FUNCTION forget_entry(p_user UUID, p_raw UUID, p_delete JSONB, p_weaken JSONB)
+-- (F265) forget_entry takes the reason for the tombstone; the 4-argument form goes so a call
+-- is never ambiguous. A caller that names no reason gets 'user_deleted_entry'.
+DROP FUNCTION IF EXISTS forget_entry(UUID, UUID, JSONB, JSONB);
+CREATE OR REPLACE FUNCTION forget_entry(p_user UUID, p_raw UUID, p_delete JSONB, p_weaken JSONB, p_reason TEXT DEFAULT 'user_deleted_entry')
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -52,12 +67,18 @@ DECLARE
     n_summaries INT := 0; n_legacy INT := 0; n_edges INT := 0; n_traces INT := 0; n_goals INT := 0; n_reads INT := 0; v_n INT;
     v_gone TEXT[];
     v_ids TEXT[];
+    v_ents UUID[] := '{}'; v_orphans UUID[] := '{}';
+    c_ent TEXT[] := '{}'; c_hyp TEXT[] := '{}';
     v_type TEXT;
     c_inf TEXT[] := '{}'; c_fact TEXT[] := '{}'; c_goal TEXT[] := '{}'; v_claims TEXT[] := '{}';
     n_marked INT := 0; v_u user_understanding%ROWTYPE;
 BEGIN
     IF p_user IS NULL OR p_raw IS NULL THEN
         RAISE EXCEPTION 'forget_entry: p_user and p_raw are required' USING ERRCODE = '22023';
+    END IF;
+    -- (F265) Why it was removed: the tombstone's reason. One of four codes, never free text.
+    IF p_reason IS NULL OR p_reason NOT IN ('user_deleted_entry', 'user_said_wrong', 'source_disconnected', 'account_reset') THEN
+        RAISE EXCEPTION 'forget_entry: unknown reason' USING ERRCODE = '22023';
     END IF;
 
     -- This person's row, locked for the rest of the transaction. Absent, already
@@ -110,6 +131,18 @@ BEGIN
     -- the one-line words of each fact step 2 will delete.
     SELECT COALESCE(array_agg(COALESCE(NULLIF(object_value->>'raw', ''), NULLIF(object_value->>'normalized', ''), NULLIF(object_value->>'text', '')) ORDER BY created_at, id), '{}')
       INTO c_fact FROM assertions WHERE user_id = p_user AND id = ANY(d_facts);
+
+    -- (160, security sweep P2) The people the deleted facts named, read BEFORE the facts go:
+    -- the subject or object entity of each, and a 'mentioned_person' fact's person (named by its
+    -- journal:name alias, write-journal-facts.ts). Step 2c deletes those left with no support.
+    SELECT COALESCE(array_agg(DISTINCT x), '{}') INTO v_ents FROM (
+        SELECT a.subject_entity_id AS x FROM assertions a WHERE a.user_id = p_user AND a.id = ANY(d_facts)
+        UNION SELECT a.object_entity_id FROM assertions a WHERE a.user_id = p_user AND a.id = ANY(d_facts) AND a.object_entity_id IS NOT NULL
+        UNION SELECT ea.entity_id FROM assertions a
+                JOIN entity_aliases ea ON ea.user_id = p_user AND ea.namespace = 'journal:name'
+                                      AND ea.alias = lower(btrim(a.object_value->>'text'))
+               WHERE a.user_id = p_user AND a.id = ANY(d_facts) AND a.predicate = 'mentioned_person'
+    ) s;
 
     -- Every key deleted below is collected here (RETURNING), for step 8's sweeps.
     v_gone := ARRAY[lower(p_raw::text)];
@@ -209,6 +242,29 @@ BEGIN
         $q$ INTO n_goals, v_ids USING p_user, d_facts, v_type;
         v_gone := v_gone || v_ids;
     END IF;
+
+    -- 2c. (160, security sweep P2) People built only from this entry. An entity the deleted facts
+    --     named goes with its journal aliases when nothing else supports it: no remaining fact
+    --     names it (as subject or object, or as a 'mentioned_person' by its journal alias), and it
+    --     has no alias from anywhere else (another namespace or an integration source item).
+    --     The person's own identity entity never goes. One still supported by another live entry stays.
+    v_orphans := ARRAY(
+        SELECT e.id FROM entities e
+         WHERE e.user_id = p_user AND e.id = ANY(v_ents) AND e.entity_type <> 'identity'
+           AND NOT EXISTS (SELECT 1 FROM assertions a WHERE a.user_id = p_user AND (a.subject_entity_id = e.id OR a.object_entity_id = e.id))
+           AND NOT EXISTS (SELECT 1 FROM assertions a JOIN entity_aliases ea ON ea.entity_id = e.id AND ea.namespace = 'journal:name'
+                            WHERE a.user_id = p_user AND a.predicate = 'mentioned_person' AND lower(btrim(a.object_value->>'text')) = ea.alias)
+           AND NOT EXISTS (SELECT 1 FROM entity_aliases ea WHERE ea.entity_id = e.id AND (ea.namespace <> 'journal:name' OR ea.source_item_id IS NOT NULL)));
+    SELECT COALESCE(array_agg(canonical_name ORDER BY created_at, id), '{}') INTO c_ent
+      FROM entities WHERE user_id = p_user AND id = ANY(v_orphans);
+    WITH d AS (DELETE FROM entity_aliases WHERE user_id = p_user AND entity_id = ANY(v_orphans)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    WITH d AS (DELETE FROM entities WHERE user_id = p_user AND id = ANY(v_orphans)
+     RETURNING id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
 
     -- 3. The words: the person's turn(s) for this entry, the companion
     --    reply that answered each (the next companion row before the next
@@ -329,13 +385,57 @@ BEGIN
     SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO n_reads, v_ids FROM d;
     v_gone := v_gone || v_ids;
 
-    -- 6c. (159, BR.forget-mark) Mark, do not rewrite, the understanding document:
-    --     a new version = the latest + `forgotten` (one mark naming the deleted
-    --     claims), the deleted inferences out of inference_ids_at_version. No
-    --     model call. Nothing to mark or no document: nothing written.
+    -- 7. The entry itself: its words, embedding, dedup key, everything on the
+    --    row. Remaining evidence rows for it cascade (108, 121, 142).
+    DELETE FROM raw_content WHERE id = p_raw AND user_id = p_user;
+
+    -- 7b. (160, security sweep P2) What was built on the claims and rows deleted above, found by
+    --     its evidence links (ids in jsonb / uuid[] columns, which no foreign key shows): a
+    --     hypothesis (149, `supports`), a legacy insight (`supporting_observation_ids`) and a legacy
+    --     pattern (`supporting_insight_ids`). One resting only on deleted rows goes; one that other
+    --     live rows still support keeps those and loses the deleted ones. In dependency order, so a
+    --     pattern sees the insights that just went.
+    SELECT COALESCE(array_agg(h.question ORDER BY h.created_at, h.id), '{}') INTO c_hyp FROM hypotheses h
+     WHERE h.user_id = p_user AND jsonb_typeof(h.supports) = 'array' AND jsonb_array_length(h.supports) > 0
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE NOT (lower(x->>'id') = ANY(v_gone)));
+    WITH d AS (DELETE FROM hypotheses h
+     WHERE h.user_id = p_user AND jsonb_typeof(h.supports) = 'array' AND jsonb_array_length(h.supports) > 0
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE NOT (lower(x->>'id') = ANY(v_gone)))
+     RETURNING h.id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    UPDATE hypotheses h
+       SET supports = (SELECT COALESCE(jsonb_agg(x), '[]'::JSONB) FROM jsonb_array_elements(h.supports) x WHERE NOT (lower(x->>'id') = ANY(v_gone)))
+     WHERE h.user_id = p_user AND jsonb_typeof(h.supports) = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE lower(x->>'id') = ANY(v_gone));
+    WITH d AS (DELETE FROM insights i
+     WHERE i.user_id = p_user AND cardinality(i.supporting_observation_ids) > 0
+       AND NOT EXISTS (SELECT 1 FROM unnest(i.supporting_observation_ids) o WHERE NOT (o::text = ANY(v_gone)))
+     RETURNING i.id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    UPDATE insights i
+       SET supporting_observation_ids = ARRAY(SELECT o FROM unnest(i.supporting_observation_ids) o WHERE NOT (o::text = ANY(v_gone)))
+     WHERE i.user_id = p_user AND EXISTS (SELECT 1 FROM unnest(i.supporting_observation_ids) o WHERE o::text = ANY(v_gone));
+    WITH d AS (DELETE FROM patterns pt
+     WHERE pt.user_id = p_user AND cardinality(pt.supporting_insight_ids) > 0
+       AND NOT EXISTS (SELECT 1 FROM unnest(pt.supporting_insight_ids) o WHERE NOT (o::text = ANY(v_gone)))
+     RETURNING pt.id::text AS k)
+    SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
+    v_gone := v_gone || v_ids;
+    UPDATE patterns pt
+       SET supporting_insight_ids = ARRAY(SELECT o FROM unnest(pt.supporting_insight_ids) o WHERE NOT (o::text = ANY(v_gone)))
+     WHERE pt.user_id = p_user AND EXISTS (SELECT 1 FROM unnest(pt.supporting_insight_ids) o WHERE o::text = ANY(v_gone));
+
+    -- 6c. (159, BR.forget-mark; F265 tombstone) Mark, do not rewrite, the understanding
+    --     document: a new version = the latest + `forgotten` (one tombstone: the
+    --     one-line gist of what went, when, and why: p_reason, one of four codes), the
+    --     deleted inferences out of inference_ids_at_version. No entry text beyond the
+    --     gist. Run after 7b (160) so the people and hypotheses that went are in the gist.
+    --     No model call. Nothing to mark or no document: nothing written.
     SELECT COALESCE(array_agg(c ORDER BY o), '{}') INTO v_claims FROM (
         SELECT left(t, 200) AS c, min(o) AS o FROM (
-            SELECT btrim(x) AS t, o FROM unnest(c_inf || c_fact || c_goal) WITH ORDINALITY AS u(x, o)
+            SELECT btrim(x) AS t, o FROM unnest(c_inf || c_fact || c_goal || c_ent || c_hyp) WITH ORDINALITY AS u(x, o)
         ) s WHERE t <> '' GROUP BY left(t, 200)
     ) d;
     v_claims := v_claims[1:50];
@@ -346,16 +446,12 @@ BEGIN
             VALUES (p_user, v_u.version + 1,
                 v_u.document || jsonb_build_object('forgotten', COALESCE(v_u.document->'forgotten', '[]'::JSONB) ||
                     jsonb_build_array(jsonb_build_object('at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                        'reason', 'the person deleted this; don''t use it or bring it up', 'claims', to_jsonb(v_claims)))),
+                        'reason', p_reason, 'claims', to_jsonb(v_claims)))),
                 ARRAY(SELECT x FROM unnest(COALESCE(v_u.inference_ids_at_version, '{}')) AS x WHERE x <> ALL(v_empty_inferences)),
                 'forget: ' || cardinality(v_claims) || ' claim(s) marked', NULL, NULL);
             n_marked := 1;
         END IF;
     END IF;
-
-    -- 7. The entry itself: its words, embedding, dedup key, everything on the
-    --    row. Remaining evidence rows for it cascade (108, 121, 142).
-    DELETE FROM raw_content WHERE id = p_raw AND user_id = p_user;
 
     -- 8. (160, review 4 H3) Replies that quoted anything this forget deleted.
     --    v_gone is not a hand list: it is every key every DELETE above
@@ -392,8 +488,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB) TO service_role;
+REVOKE ALL ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION forget_entry(UUID, UUID, JSONB, JSONB, TEXT) TO service_role;
 
 -- (review 4 M5) "The other forget": deleting an integration source's data. Re-declared
 -- from 158's body (the last declaration; 108 then 158), with the same two reply sweeps
@@ -420,6 +516,14 @@ BEGIN
 
     INSERT INTO integration_audit_events (user_id, connection_id, actor_type, event_type, event_data)
     VALUES (p_user_id, p_connection_id, 'worker', 'connection_data_deleted', '{}');
+
+    -- (review 5 L16) The source's entries are locked first, in id order, before any row that
+    -- hangs off them: forget_entry(E) locks E first too, so a forget of one of these items and
+    -- this delete queue on E instead of each holding what the other needs.
+    PERFORM 1 FROM raw_content
+     WHERE user_id = p_user_id
+       AND source_item_id IN (SELECT id FROM source_items WHERE connection_id = p_connection_id)
+     ORDER BY id FOR UPDATE;
 
     WITH d AS (DELETE FROM entity_aliases
     WHERE user_id = p_user_id
@@ -512,10 +616,11 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_used JSONB := CASE WHEN jsonb_typeof(p_used) = 'array' THEN p_used ELSE '[]'::JSONB END;
+    v_used JSONB := COALESCE(p_used, '[]'::JSONB);
     v_id UUID;
 BEGIN
-    IF p_user IS NULL OR p_text IS NULL OR btrim(p_text) = '' THEN
+    -- A `used` that isn't a list can't be checked: nothing saved (review 5 nit).
+    IF p_user IS NULL OR p_text IS NULL OR btrim(p_text) = '' OR jsonb_typeof(v_used) <> 'array' THEN
         RETURN jsonb_build_object('saved', FALSE);
     END IF;
     IF p_raw IS NOT NULL THEN

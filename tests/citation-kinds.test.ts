@@ -9,7 +9,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CITATION_KINDS } from '../src/conversation/reply';
 
@@ -36,6 +36,15 @@ test('every kind the brain can cite has an existence check in conversation_reply
   for (const kind of allowed) assert.ok(CHECKED[kind], `allow-listed ${kind} is checked`);
 });
 
+test('CITATION_KINDS is the shared contract fixture (and matches the app\'s copy when it is checked out alongside)', () => {
+  const mine = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'citation-kinds.json'), 'utf8')) as { kinds: string[] };
+  assert.deepEqual([...CITATION_KINDS].sort(), [...mine.kinds].sort(), 'a new citation kind changes tests/fixtures/citation-kinds.json AND the app\'s copy (its backend must map and check it)');
+  // The app repo, when it sits next to this one (the pipeline's worktrees, a dev machine). In CI it is absent and skipped.
+  const app = [process.env.RETROSPECT_APP_DIR, join(__dirname, '..', '..', 'w-T-threads'), join(__dirname, '..', '..', 'retrospect')]
+    .filter((d): d is string => !!d).map((d) => join(d, 'docs', 'team', 'contracts', 'fixtures', '02', 'citation-kinds.json')).find((f) => existsSync(f));
+  if (app) assert.deepEqual((JSON.parse(readFileSync(app, 'utf8')) as { kinds: string[] }).kinds.sort(), [...mine.kinds].sort(), `the app's copy (${app}) matches`);
+});
+
 test('the forgets sweep by what they deleted: every DELETE returns its key into the swept set', () => {
   for (const name of ['forget_entry', 'delete_integration_connection_data']) {
     const body = fn(name);
@@ -48,7 +57,13 @@ test('the forgets sweep by what they deleted: every DELETE returns its key into 
       const exempt = ['conversation_turns', 'journal_messages'].includes(d.table) && /used/.test(body.slice(d.at, d.at + 200))
         || (name === 'forget_entry' && d.table === 'raw_content')
         || (name === 'delete_integration_connection_data' && d.table === 'integration_connections');
-      assert.ok(returned || exempt, `${name}: DELETE FROM ${d.table} returns its key into v_gone`);
+      assert.ok(returned || exempt, `${name}: DELETE FROM ${d.table} returns its key`);
+      if (exempt) continue;
+      // ...and those keys reach the swept set before the next DELETE (review 5 L17): RETURNING alone proves nothing.
+      const next = deletes.find((x) => x.at > d.at);
+      const between = body.slice(d.at, next ? next.at : body.length);
+      assert.match(between, /INTO [^;]*v_ids[^;]*;[^]*?v_gone := v_gone \|\| v_ids;/, `${name}: DELETE FROM ${d.table}'s keys are added to v_gone`);
+      assert.ok(between.indexOf('v_gone := v_gone || v_ids;') < (between.search(/WITH d AS \(|, d AS \(/) > 0 ? between.search(/WITH d AS \(|, d AS \(/) : Infinity), `${name}: DELETE FROM ${d.table}'s keys are added before the next statement collects`);
     }
   }
 });
