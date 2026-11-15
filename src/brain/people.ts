@@ -9,6 +9,7 @@
  *   never merge two people on a first name alone.
  */
 
+import { journalNameKey } from './name-key';
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 
@@ -77,7 +78,7 @@ export async function noteAmbiguousName(options: {
   await supabase.from(Tables.ENTITY_RESOLUTION_CANDIDATES).upsert({
     user_id: options.userId,
     entity_id: options.entityId,
-    candidate_alias: options.name.trim().toLowerCase(),
+    candidate_alias: journalNameKey(options.name),
     namespace: 'journal:name',
     reason: 'single_token_name',
     confidence: 0.4,

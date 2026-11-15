@@ -16,7 +16,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
 import type { Server } from 'node:http';
-import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError, tombstoneBlock } from '../src/conversation/reply';
+import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError, tombstoneBlock, TOMBSTONE_LINES } from '../src/conversation/reply';
 import { threadHistory, parseThreadTurns, THREAD_BUDGET, type ThreadTurn } from '../src/conversation/history';
 import { makeConversationRouter } from '../src/routes/conversation';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -281,6 +281,18 @@ test('F265: what they removed is a read-only signal: shown unnumbered, never cit
   assert.ok(r.cut.some((c) => /repeats something they removed/.test(c.reason)));
   assert.ok(r.used.every((x) => x.id !== gist));
   assert.deepEqual(tombstoneBlock([]), { block: '', gists: [] });
+});
+
+test('review 6 L21: the removed block is capped by lines (newest first), not by marks of up to 50 gists each', () => {
+  const marks = Array.from({ length: 20 }, (_, i) => ({ at: `2026-11-${String(i + 1).padStart(2, '0')}T00:00:00Z`, reason: 'user_deleted_entry', claims: Array.from({ length: 50 }, (_, j) => `mark ${i} gist number ${j}`) }));
+  const { block, gists } = tombstoneBlock(marks);
+  const shown = block.split('\n').filter((l) => l.includes('once concluded'));
+  assert.equal(shown.length, TOMBSTONE_LINES);
+  assert.match(shown[0]!, /2026-11-20.*mark 19 gist number 0/, 'the newest first');
+  assert.ok(!block.includes('mark 0 gist'), 'the oldest are counted, not shown');
+  assert.match(block, new RegExp(`and ${1000 - TOMBSTONE_LINES} older item\\(s\\)`));
+  assert.ok(block.length < 10_000, 'bounded in size');
+  assert.equal(gists.length, 1000, 'every gist is still checked against the reply');
 });
 
 test('L7: the reply has a total deadline; a writer or guard that runs past it saves nothing', async () => {

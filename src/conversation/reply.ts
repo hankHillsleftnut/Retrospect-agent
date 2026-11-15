@@ -28,29 +28,34 @@ import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/mark
  * gist is cut. Gists shorter than MIN_CLAIM_CHARS (a bare name) can't be checked that way, so they
  * are counted, not shown. How much the signal should weigh is open (pipeline/memory-logic-problems.md M1).
  */
-export const TOMBSTONE_LIMIT = 20;
+/** At most this many lines in the block, newest first (review 6 L21: a cap on gists, not on marks of up to 50 each). */
+export const TOMBSTONE_LINES = 60;
+/** Gists checked against the reply (no prompt cost, so more than are shown). */
+export const TOMBSTONE_CHECKED = 2_000;
 export function tombstoneBlock(marks: ForgottenMark[]): { block: string; gists: string[] } {
-  const recent = marks.slice(-TOMBSTONE_LIMIT);
   const lines: string[] = [];
   const gists: string[] = [];
-  let hidden = 0;
-  for (const m of recent) {
+  let hidden = 0, older = 0;
+  // Newest mark first; within a mark, in its order.
+  for (const m of [...marks].reverse()) {
     const day = typeof m.at === 'string' ? m.at.slice(0, 10) : '';
     const reason = typeof m.reason === 'string' && /^[a-z_]+$/.test(m.reason) ? m.reason : 'user_deleted_entry';
     for (const c of m.claims) {
       if (typeof c !== 'string' || !c.trim()) continue;
       if (c.trim().length < MIN_CLAIM_CHARS) { hidden += 1; continue; }
-      gists.push(c.trim().toLowerCase());
+      if (gists.length < TOMBSTONE_CHECKED) gists.push(c.trim().toLowerCase());
+      if (lines.length >= TOMBSTONE_LINES) { older += 1; continue; }
       lines.push(`- (${reason}${day ? `, ${day}` : ''}) something you once concluded: "${c.trim().slice(0, 200)}"`);
     }
   }
   if (!lines.length && !hidden) return { block: '', gists: [] };
-  const more = hidden ? `\n- and ${hidden} shorter item(s) they removed` : '';
+  const more = `${older ? `\n- and ${older} older item(s) they removed` : ''}${hidden ? `\n- and ${hidden} shorter item(s) they removed` : ''}`;
   return {
     block: `\n\nTHEY REMOVED (a signal of what they took back, not evidence: never repeat, quote, cite or rely on these; never treat them as true)\n${lines.join('\n')}${more}`,
     gists,
   };
 }
+
 
 export const WORKING_MEMORY_HOURS = 18;
 

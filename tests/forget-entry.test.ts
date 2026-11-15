@@ -346,6 +346,53 @@ test('(a, 160 P2) the delete dialog\'s promise: "removes it and what retro learn
   assert.ok(!JSON.stringify(doc.forgotten).includes('Had coffee with Sam'), 'no entry text beyond the one-line gist');
 });
 
+test('(160 review 6 L19/G1, probe r6-2) a person kept only by a live mention stays, whatever whitespace the model put round the name', async () => {
+  const p = await person();
+  const e = await p.item('Priya called.');
+  const e2 = await p.item('Lunch with Priya.');
+  const priya = await one(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'person', 'Priya') RETURNING id`, [p.user]);
+  await db.query(`INSERT INTO entity_aliases (user_id, entity_id, namespace, alias) VALUES ($1, $2, 'journal:name', 'priya')`, [p.user, priya]);
+  const mention = (raw: string, text: string) => one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: p.user, subject_entity_id: p.self, predicate: 'mentioned_person',
+    object_value: { text, normalized: 'priya' }, origin_key: `k-${key()}`, evidence: [{ raw_content_id: raw, excerpt: 'x' }] })]);
+  await mention(e, 'Priya');
+  await mention(e2, 'Priya\n');            // the live mention, with a trailing newline (JS trim strips it; btrim did not)
+  await forget(p.user, e);
+  assert.equal(await count(`entities WHERE id = $1`, [priya]), 1, 'Priya stays: another live entry still mentions her');
+  assert.equal(await count(`entity_aliases WHERE entity_id = $1`, [priya]), 1);
+  // And with no live mention left, she goes.
+  const q = await person();
+  const e3 = await q.item('Priya called.');
+  const solo = await one(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'person', 'Priya') RETURNING id`, [q.user]);
+  await db.query(`INSERT INTO entity_aliases (user_id, entity_id, namespace, alias) VALUES ($1, $2, 'journal:name', 'priya')`, [q.user, solo]);
+  await one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: q.user, subject_entity_id: q.self, predicate: 'mentioned_person',
+    object_value: { text: '\tPriya ', normalized: 'priya' }, origin_key: `k-${key()}`, evidence: [{ raw_content_id: e3, excerpt: 'x' }] })]);
+  await forget(q.user, e3);
+  assert.equal(await count(`entities WHERE id = $1`, [solo]), 0, 'found through the same key, so she goes when only the deleted entry named her');
+});
+
+test('(160 review 6 L20, probe r6-3) a support with no id never counts as gone: unrelated hypotheses and insights stay, the malformed element is kept', async () => {
+  const p = await person();
+  const e = await p.item('anything');
+  await p.fact([{ raw_content_id: e, excerpt: 'anything' }]);
+  const h = await one(`INSERT INTO hypotheses (user_id, framework, question, supports) VALUES ($1, 'x', 'Unrelated question?', '[{"kind":"fact"}]'::jsonb) RETURNING id`, [p.user]);
+  const goal = await one(`INSERT INTO goals (user_id, title) VALUES ($1, 'g') RETURNING id`, [p.user]);
+  const o = await one(`INSERT INTO observations (user_id, goal_id, raw_content_id, content, reason_why, observation_date) VALUES ($1, $2, $3, 'x', 'y', now()) RETURNING id`, [p.user, goal, e]);
+  const i = await one(`INSERT INTO insights (user_id, goal_id, title, content, evidence_summary, supporting_observation_ids) VALUES ($1, $2, 't', 'c', 'e', ARRAY[NULL, $3]::uuid[]) RETURNING id`, [p.user, goal, o]);
+  await db.query(`INSERT INTO user_understanding (user_id, version, document, inference_ids_at_version, generation_notes) VALUES ($1, 1, '{}'::jsonb, '{}', 'v1')`, [p.user]);
+  await forget(p.user, e);
+  assert.deepEqual((await db.query<{ supports: unknown }>(`SELECT supports FROM hypotheses WHERE id = $1`, [h])).rows[0]?.supports, [{ kind: 'fact' }], 'the unrelated hypothesis stays, untouched');
+  assert.deepEqual((await db.query<{ ids: Array<string | null> }>(`SELECT supporting_observation_ids::text[] AS ids FROM insights WHERE id = $1`, [i])).rows[0]?.ids, [null], 'the NULL is not "gone": the insight stays, the deleted observation leaves it');
+  const doc = (await db.query<{ document: { forgotten?: Array<{ claims: string[] }> } }>(`SELECT document FROM user_understanding WHERE user_id = $1 ORDER BY version DESC LIMIT 1`, [p.user])).rows[0]!.document;
+  assert.ok(!JSON.stringify(doc).includes('Unrelated question?'), 'and its question is not written into the tombstone');
+});
+
+test('(160 review 6 G2) the source delete locks its entries before it deletes anything that hangs off them (L16)', async () => {
+  const { rows: [fn] } = await db.query<{ body: string }>(`SELECT pg_get_functiondef('delete_integration_connection_data'::regproc) AS body`);
+  const lock = fn!.body.search(/FROM raw_content[^;]*ORDER BY id FOR UPDATE/);
+  assert.ok(lock > 0, 'the entries are locked in id order');
+  assert.ok(lock < fn!.body.indexOf('DELETE FROM'), 'before the first delete');
+});
+
 test('(a) a retired claim whose words came only from the entry goes too, and what rested on it', async () => {
   const p = await person();
   const e = await p.item('a thing I said once');

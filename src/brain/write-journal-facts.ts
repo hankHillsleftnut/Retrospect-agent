@@ -11,6 +11,7 @@
  *   4. write the Fact with raw_content evidence and span offsets
  */
 
+import { journalNameKey } from './name-key';
 import { writeFact, resolveEntity } from '../pipelines/graph-v2';
 import { verifyExcerpt } from './verify-span';
 import { noteAmbiguousName, refreshSignificance } from './people';
@@ -124,7 +125,7 @@ export async function writeJournalFacts(options: {
         // Namespaced so a journal name never silently merges with an
         // email or calendar identity. First-name-only merging is exactly
         // how two different Alexes become one person (05, 01 test 4).
-        aliases: [{ namespace: 'journal:name', alias: candidate.subject.trim().toLowerCase() }],
+        aliases: [{ namespace: 'journal:name', alias: journalNameKey(candidate.subject) }],
       });
       personTouched = { id: subjectEntityId, name: candidate.subject.trim() };
     }
@@ -134,7 +135,7 @@ export async function writeJournalFacts(options: {
         userId: options.userId,
         entityType: 'person',
         canonicalName: candidate.object.trim(),
-        aliases: [{ namespace: 'journal:name', alias: candidate.object.trim().toLowerCase() }],
+        aliases: [{ namespace: 'journal:name', alias: journalNameKey(candidate.object) }],
       });
       personTouched = { id: mentionedId, name: candidate.object.trim() };
     }

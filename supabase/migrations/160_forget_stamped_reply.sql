@@ -33,7 +33,7 @@
 -- Order: 157, 158, 159, 160. Rollback: DROP FUNCTION forget_entry(UUID, UUID, JSONB, JSONB, TEXT),
 --   re-run 159's CREATE OR REPLACE (the 4-argument form) and 158's
 --   delete_integration_connection_data, then
---   DROP FUNCTION IF EXISTS conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ);
+--   DROP FUNCTION IF EXISTS conversation_reply_save(UUID, TEXT, JSONB, UUID, TIMESTAMPTZ), journal_name_key(TEXT);
 --   WARNING (review 5): never roll 160 back while app migration 041 (journal threads) is live.
 --   Without 160 a delete leaves Retro's thread replies that cited a fact, answer, pattern,
 --   saved link or integration item (reviews 3 H2, 4 H3, 4 M5), and companion turns are saved
@@ -42,6 +42,22 @@
 -- ============================================================================
 
 SET lock_timeout = '3s';
+
+-- (review 6 L19) The key a person's name is stored under as a `journal:name` alias: the same
+-- rule as the writer's journalNameKey (src/brain/name-key.ts, JS trim() then lower case). JS
+-- trim strips every Unicode whitespace character, so the set is spelled out here; a mismatch
+-- would fail to see a live mention and delete a person someone still writes about.
+CREATE OR REPLACE FUNCTION journal_name_key(p_text TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+SET search_path = public, pg_temp
+AS $f$
+    SELECT lower(regexp_replace(p_text,
+        '^[[:space:]\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[[:space:]\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$', '', 'g'))
+$f$;
+REVOKE ALL ON FUNCTION journal_name_key(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION journal_name_key(TEXT) TO service_role;
 
 -- (F265) forget_entry takes the reason for the tombstone; the 4-argument form goes so a call
 -- is never ambiguous. A caller that names no reason gets 'user_deleted_entry'.
@@ -140,7 +156,7 @@ BEGIN
         UNION SELECT a.object_entity_id FROM assertions a WHERE a.user_id = p_user AND a.id = ANY(d_facts) AND a.object_entity_id IS NOT NULL
         UNION SELECT ea.entity_id FROM assertions a
                 JOIN entity_aliases ea ON ea.user_id = p_user AND ea.namespace = 'journal:name'
-                                      AND ea.alias = lower(btrim(a.object_value->>'text'))
+                                      AND ea.alias = journal_name_key(a.object_value->>'text')
                WHERE a.user_id = p_user AND a.id = ANY(d_facts) AND a.predicate = 'mentioned_person'
     ) s;
 
@@ -253,7 +269,7 @@ BEGIN
          WHERE e.user_id = p_user AND e.id = ANY(v_ents) AND e.entity_type <> 'identity'
            AND NOT EXISTS (SELECT 1 FROM assertions a WHERE a.user_id = p_user AND (a.subject_entity_id = e.id OR a.object_entity_id = e.id))
            AND NOT EXISTS (SELECT 1 FROM assertions a JOIN entity_aliases ea ON ea.entity_id = e.id AND ea.namespace = 'journal:name'
-                            WHERE a.user_id = p_user AND a.predicate = 'mentioned_person' AND lower(btrim(a.object_value->>'text')) = ea.alias)
+                            WHERE a.user_id = p_user AND a.predicate = 'mentioned_person' AND journal_name_key(a.object_value->>'text') = ea.alias)
            AND NOT EXISTS (SELECT 1 FROM entity_aliases ea WHERE ea.entity_id = e.id AND (ea.namespace <> 'journal:name' OR ea.source_item_id IS NOT NULL)));
     SELECT COALESCE(array_agg(canonical_name ORDER BY created_at, id), '{}') INTO c_ent
       FROM entities WHERE user_id = p_user AND id = ANY(v_orphans);
@@ -397,35 +413,35 @@ BEGIN
     --     pattern sees the insights that just went.
     SELECT COALESCE(array_agg(h.question ORDER BY h.created_at, h.id), '{}') INTO c_hyp FROM hypotheses h
      WHERE h.user_id = p_user AND jsonb_typeof(h.supports) = 'array' AND jsonb_array_length(h.supports) > 0
-       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE NOT (lower(x->>'id') = ANY(v_gone)));
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE NOT (x->>'id' IS NOT NULL AND lower(x->>'id') = ANY(v_gone)));
     WITH d AS (DELETE FROM hypotheses h
      WHERE h.user_id = p_user AND jsonb_typeof(h.supports) = 'array' AND jsonb_array_length(h.supports) > 0
-       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE NOT (lower(x->>'id') = ANY(v_gone)))
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE NOT (x->>'id' IS NOT NULL AND lower(x->>'id') = ANY(v_gone)))
      RETURNING h.id::text AS k)
     SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
     v_gone := v_gone || v_ids;
     UPDATE hypotheses h
-       SET supports = (SELECT COALESCE(jsonb_agg(x), '[]'::JSONB) FROM jsonb_array_elements(h.supports) x WHERE NOT (lower(x->>'id') = ANY(v_gone)))
+       SET supports = (SELECT COALESCE(jsonb_agg(x), '[]'::JSONB) FROM jsonb_array_elements(h.supports) x WHERE NOT (x->>'id' IS NOT NULL AND lower(x->>'id') = ANY(v_gone)))
      WHERE h.user_id = p_user AND jsonb_typeof(h.supports) = 'array'
-       AND EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE lower(x->>'id') = ANY(v_gone));
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(h.supports) x WHERE x->>'id' IS NOT NULL AND lower(x->>'id') = ANY(v_gone));
     WITH d AS (DELETE FROM insights i
      WHERE i.user_id = p_user AND cardinality(i.supporting_observation_ids) > 0
-       AND NOT EXISTS (SELECT 1 FROM unnest(i.supporting_observation_ids) o WHERE NOT (o::text = ANY(v_gone)))
+       AND NOT EXISTS (SELECT 1 FROM unnest(i.supporting_observation_ids) o WHERE NOT (o IS NOT NULL AND o::text = ANY(v_gone)))
      RETURNING i.id::text AS k)
     SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
     v_gone := v_gone || v_ids;
     UPDATE insights i
-       SET supporting_observation_ids = ARRAY(SELECT o FROM unnest(i.supporting_observation_ids) o WHERE NOT (o::text = ANY(v_gone)))
-     WHERE i.user_id = p_user AND EXISTS (SELECT 1 FROM unnest(i.supporting_observation_ids) o WHERE o::text = ANY(v_gone));
+       SET supporting_observation_ids = ARRAY(SELECT o FROM unnest(i.supporting_observation_ids) o WHERE NOT (o IS NOT NULL AND o::text = ANY(v_gone)))
+     WHERE i.user_id = p_user AND EXISTS (SELECT 1 FROM unnest(i.supporting_observation_ids) o WHERE o IS NOT NULL AND o::text = ANY(v_gone));
     WITH d AS (DELETE FROM patterns pt
      WHERE pt.user_id = p_user AND cardinality(pt.supporting_insight_ids) > 0
-       AND NOT EXISTS (SELECT 1 FROM unnest(pt.supporting_insight_ids) o WHERE NOT (o::text = ANY(v_gone)))
+       AND NOT EXISTS (SELECT 1 FROM unnest(pt.supporting_insight_ids) o WHERE NOT (o IS NOT NULL AND o::text = ANY(v_gone)))
      RETURNING pt.id::text AS k)
     SELECT count(*)::int, COALESCE(array_agg(k), '{}') INTO v_n, v_ids FROM d;
     v_gone := v_gone || v_ids;
     UPDATE patterns pt
-       SET supporting_insight_ids = ARRAY(SELECT o FROM unnest(pt.supporting_insight_ids) o WHERE NOT (o::text = ANY(v_gone)))
-     WHERE pt.user_id = p_user AND EXISTS (SELECT 1 FROM unnest(pt.supporting_insight_ids) o WHERE o::text = ANY(v_gone));
+       SET supporting_insight_ids = ARRAY(SELECT o FROM unnest(pt.supporting_insight_ids) o WHERE NOT (o IS NOT NULL AND o::text = ANY(v_gone)))
+     WHERE pt.user_id = p_user AND EXISTS (SELECT 1 FROM unnest(pt.supporting_insight_ids) o WHERE o IS NOT NULL AND o::text = ANY(v_gone));
 
     -- 6c. (159, BR.forget-mark; F265 tombstone) Mark, do not rewrite, the understanding
     --     document: a new version = the latest + `forgotten` (one tombstone: the
