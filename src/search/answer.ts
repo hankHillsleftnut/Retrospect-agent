@@ -80,10 +80,23 @@ export const TRUST_LABEL: Record<string, string> = { automated: ', automated', t
 export async function trustOfItems(ids: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const part of chunks(ids)) {
-    const { data, error } = await supabase.from('raw_content').select('id, content_type, authorship, content, metadata, trust_class').in('id', part);
+    const { data, error } = await supabase.from('raw_content').select('id, content_type, authorship, metadata, trust_class').in('id', part);
     if (error) throw new Error(error.message);
-    for (const r of (data ?? []) as Array<{ id: string; content_type: string | null; authorship: string | null; content: string | null; metadata: unknown; trust_class: string | null }>) {
-      out.set(r.id, r.content_type ? trustForRow({ content_type: r.content_type, authorship: r.authorship, content: r.content, metadata: r.metadata }) : (r.trust_class ?? 'third_party'));
+    const rows = (data ?? []) as Array<{ id: string; content_type: string | null; authorship: string | null; metadata: unknown; trust_class: string | null }>;
+    // As in the re-tag, only mail without a stored sender needs text for its From line.
+    // An empty sender also falls back to the text in trustForRow.
+    const needsText = rows.filter((r) => {
+      const from = (r.metadata as { from?: unknown } | null)?.from;
+      return r.content_type === 'gmail' && (typeof from !== 'string' || !from);
+    });
+    const text = new Map<string, string | null>();
+    for (const mailIds of chunks(needsText.map((r) => r.id))) {
+      const { data, error } = await supabase.from('raw_content').select('id,content').in('id', mailIds);
+      if (error) throw new Error(error.message);
+      for (const r of (data ?? []) as Array<{ id: string; content: string | null }>) text.set(r.id, r.content);
+    }
+    for (const r of rows) {
+      out.set(r.id, r.content_type ? trustForRow({ content_type: r.content_type, authorship: r.authorship, content: text.get(r.id) ?? null, metadata: r.metadata }) : (r.trust_class ?? 'third_party'));
     }
   }
   return out;
