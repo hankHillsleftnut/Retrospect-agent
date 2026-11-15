@@ -20,7 +20,7 @@
 -- for third_party, so no answer's evidence weight changes because of the name.
 --
 -- Additive. Order: after 159 (160 and 161 are reserved for another bite in
--- pipeline/migrations.md). Safe to run twice. Rollback: re-file own_material rows (the re-tag
+-- pipeline/migrations.md), then 164 validates the old rows. Safe to run twice. Rollback: re-file own_material rows (the re-tag
 -- writes a list of what it changed), then restore the five-value check.
 
 DO $$
@@ -40,13 +40,14 @@ BEGIN
     END LOOP;
 END $$;
 
--- Added NOT VALID, then validated: adding it outright would re-check every row of the busiest
--- table while holding a lock that blocks all reads and writes. VALIDATE holds a lighter lock
--- that lets reads and writes go on.
+-- Added NOT VALID: adding it outright would re-check every row of the busiest table while
+-- holding a lock that blocks all reads and writes. It still checks every new or changed row.
+-- The old rows are checked by 164, in its own transaction (#170): the migrate script runs a
+-- whole file as one transaction, so a VALIDATE here would scan the table under this file's
+-- ACCESS EXCLUSIVE lock. In 164 it takes only SHARE UPDATE EXCLUSIVE, so reads and writes go on.
 ALTER TABLE raw_content ADD CONSTRAINT raw_content_trust_class_check
     CHECK (trust_class IS NULL OR trust_class IN ('own_words', 'own_material', 'record', 'third_party', 'automated', 'reference'))
     NOT VALID;
-ALTER TABLE raw_content VALIDATE CONSTRAINT raw_content_trust_class_check;
 
 COMMENT ON COLUMN raw_content.trust_class IS
     'How much this item may say about the person (src/brain/trust.ts). Only own_words may support claims about their inner life; own_material is theirs but not known to be their words.';
