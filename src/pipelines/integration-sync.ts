@@ -247,7 +247,8 @@ export async function processIntegrationBatch(
       consecutive_failures: (priorSyncState?.consecutive_failures ?? 0) + 1,
       updated_at: failedAt,
     }, { onConflict: 'connection_id' });
-    await supabase.from(Tables.INTEGRATION_CONNECTIONS).update({ status: 'error' }).eq('id', connection.id);
+    // A failed run never turns a stopped source into an errored one either (PR #171 review).
+    await supabase.from(Tables.INTEGRATION_CONNECTIONS).update({ status: 'error' }).eq('id', connection.id).neq('status', 'disconnected');
     throw err;
   }
 }

@@ -16,6 +16,7 @@ import { revokeConnectionGrant, type RevokeDeps } from '../src/integrations/revo
 import { storeRefreshedCredentials } from '../src/connectors/oauth-http';
 import { processIntegrationBatch } from '../src/pipelines/integration-sync';
 import { executeJob } from '../src/jobs/integration-worker';
+import { scheduleDueConnections } from '../src/jobs/integration-scheduler';
 import type { IntegrationJob } from '../src/types';
 
 let db: PGlite;
@@ -209,4 +210,91 @@ test('PR #171 review: a queued delete of the data survives the disconnect, and t
   const job = (type: string) => ({ id: jobId, user_id: user, connection_id: connection, job_type: type, payload: {} }) as unknown as IntegrationJob;
   await assert.rejects(executeJob(job('incremental_sync')), /Connection is disconnected/);
   await executeJob(job('delete_connection_data'));
+});
+
+/** A query builder with some methods replaced; the rest still run on the real builder. */
+function withOverride(builder: Record<string, unknown>, replaced: Record<string, unknown>): Record<string, unknown> {
+  return new Proxy(builder, { get: (target, key: string) => {
+    if (key in replaced) return replaced[key];
+    const value = target[key];
+    return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+  } });
+}
+
+test('PR #171 review 2: a sync that fails after the disconnect leaves the source disconnected, not errored', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const batch = { userId: user, providerId: 'google_docs', collectionMode: 'oauth_api' as const, runType: 'incremental_sync' as const, cursorBefore: {}, cursorAfter: { page: 2 }, items: [] };
+  const from = supabase.from;
+  let landed = false;
+  Object.assign(supabase, { from: (table: string) => {
+    const builder = (from as unknown as (t: string) => Record<string, unknown>)(table);
+    // The run's sync state can't be saved: the batch fails fatally and takes its catch path.
+    if (table === 'integration_sync_states') return withOverride(builder, { upsert: async () => ({ data: null, error: { message: 'forced failure' } }) });
+    if (table !== 'integration_sync_runs' || landed) return builder;
+    landed = true;
+    const insert = builder.insert as (...a: unknown[]) => unknown;
+    return { ...builder, insert: (...a: unknown[]) => {
+      const chain = insert.apply(builder, a) as { select: (c: string) => { single: () => Promise<unknown> } };
+      return { select: (c: string) => ({ single: async () => {
+        await disconnectConnection(user, connection, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
+        return chain.select(c).single();
+      } }) };
+    } };
+  } });
+  try {
+    await assert.rejects(processIntegrationBatch(batch as never), /forced failure/);
+  } finally {
+    Object.assign(supabase, { from });
+  }
+  assert.equal(landed, true);
+  const { rows } = await db.query<{ status: string }>(`SELECT status FROM integration_connections WHERE id = $1`, [connection]);
+  assert.equal(rows[0]!.status, 'disconnected');
+});
+
+test('PR #171 review 2: the scheduler\'s dead-letter sweep leaves a disconnected source disconnected; a live one still reads error', async () => {
+  const user = await insertUser(db);
+  const stopped = await connectedSource(user);
+  const live = await connectedSource(user, 'notion');
+  await disconnectConnection(user, stopped, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
+  await db.query(`INSERT INTO integration_jobs (user_id, connection_id, job_type, status) VALUES ($1, $2, 'oauth_sync', 'dead_letter'), ($1, $3, 'oauth_sync', 'dead_letter')`, [user, stopped, live]);
+  // Nothing is due while this runs: only the sweep at the end is under test.
+  // The due-connections read joins sync states, which the test database's query shim can't do: it
+  // answers "nothing due", so only the dead-letter sweep at the end is under test.
+  const from = supabase.from;
+  Object.assign(supabase, { from: (table: string) => {
+    const builder = (from as unknown as (t: string) => Record<string, unknown>)(table);
+    if (table !== 'integration_connections') return builder;
+    const select = builder.select as (c: string) => unknown;
+    return withOverride(builder, { select: (c: string) => (c.includes('(') ? { eq: async () => ({ data: [], error: null }) } : select.call(builder, c)) });
+  } });
+  try {
+    await scheduleDueConnections();
+  } finally {
+    Object.assign(supabase, { from });
+  }
+  const status = async (id: string) => (await db.query<{ status: string }>(`SELECT status FROM integration_connections WHERE id = $1`, [id])).rows[0]!.status;
+  assert.equal(await status(stopped), 'disconnected');
+  assert.equal(await status(live), 'error');
+});
+
+test('PR #171 review 2: a token that can\'t be removed after a mid-write disconnect is retried, then surfaced', async () => {
+  const context = { userId: 'u', connectionId: 'c', providerId: 'google_docs', cursor: {}, payload: {} };
+  const statuses = ['connected', 'disconnected'];
+  let tries = 0;
+  const once = await storeRefreshedCredentials(context, { access_token: 'a' }, undefined, {
+    status: async () => statuses.shift() ?? 'disconnected', store: async () => undefined,
+    forget: async () => { tries += 1; if (tries === 1) throw new Error('database blip'); } });
+  assert.deepEqual([once, tries], [false, 2], 'the second try removed it');
+  const errors: string[] = [];
+  const error = console.error;
+  console.error = (line: string) => { errors.push(line); };
+  try {
+    const again = ['connected', 'disconnected'];
+    await assert.rejects(storeRefreshedCredentials(context, { access_token: 'a' }, undefined, {
+      status: async () => again.shift() ?? 'disconnected', store: async () => undefined, forget: async () => { throw new Error('database down'); } }), /database down/);
+  } finally {
+    console.error = error;
+  }
+  assert.match(errors.join('\n'), /integration_disconnect_token_left/);
 });

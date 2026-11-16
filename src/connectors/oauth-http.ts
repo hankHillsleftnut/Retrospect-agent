@@ -130,7 +130,18 @@ export async function storeRefreshedCredentials(
   await deps.store({ userId: context.userId, connectionId: context.connectionId, credentials, expiresAt });
   const after = await deps.status(context.connectionId);
   if (after === null || after === 'disconnected') {
-    await deps.forget(context.userId, context.connectionId);
+    // The delete is tried twice; if the token still can't be removed it is said so it can be found,
+    // and the error surfaces (the job fails) rather than the row being left silently.
+    try {
+      await deps.forget(context.userId, context.connectionId);
+    } catch {
+      try {
+        await deps.forget(context.userId, context.connectionId);
+      } catch (err) {
+        console.error(JSON.stringify({ event: 'integration_disconnect_token_left', connectionId: context.connectionId }));
+        throw err;
+      }
+    }
     return false;
   }
   return true;
