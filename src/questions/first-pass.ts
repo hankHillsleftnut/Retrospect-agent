@@ -155,7 +155,7 @@ export function vetFirstPass(questions: Question[], pool: PoolItem[], reply: { a
     return {
       questionId: q.id,
       status: 'guessed',
-      // Said to the person, whatever the model wrote (change 20, F99).
+      // Preserve the model's pronouns; changing them can change a cited fact.
       guess: { questionId: q.id, answer: toSecondPerson(text).slice(0, MAX_ANSWER_CHARS), evidence: kept },
       dropped,
     };

@@ -46,3 +46,12 @@ test('context rules: unasked, nothing silent, flagged, extreme or saved; never a
   assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'third_party' }, true), false);
   assert.equal(mayReveal({ kind: 'pattern', id: 'p' }, false), true);
 });
+
+test('#170: an item whose trust is unknown fails closed, asked or not', () => {
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: null }, false), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: null }, true), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i' }, true), false, 'no trust at all is unknown too');
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'something_new' }, true), false, 'a class no rule knows');
+  assert.equal(mayReveal({ kind: 'fact', id: 'f', trust: 'something_new' }, true), false);
+  assert.equal(mayReveal({ kind: 'item', id: 'i', trust: 'own_words' }, false), true);
+});

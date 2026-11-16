@@ -57,6 +57,23 @@ test('bounded, and restating or stock comfort is cut; its own words never become
   assert.deepEqual(raw.rows.map((x) => x.content), ['I skipped my run again because I stayed up late Friday'], 'only their words are their material');
 });
 
+test('#170: a file they keep stays out of the reply unless they ask; search gives no trust, so it is looked up', async () => {
+  const user = await insertUser(db);
+  const kept = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'resume', 'Resume: led the Lisbon office move') RETURNING id`, [user])).rows[0]!.id;
+  const hit = { kind: 'item' as const, id: kept, snippet: 'Resume: led the Lisbon office move', happened_at: null, score: 1 };
+  const promptFor = async (text: string) => {
+    let prompt = '';
+    await converse(user, text, { now, contract, search: async () => [hit], guard: allSupported, model: async (_s, p) => { prompt = p; return { data: { intent: 'chat', sentences: [] }, usage: u }; } });
+    return prompt;
+  };
+  assert.doesNotMatch(await promptFor('Thinking about the Lisbon office move today'), /led the Lisbon office move/, 'not volunteered');
+  assert.match(await promptFor('What did my resume say about Lisbon?'), /led the Lisbon office move/, 'given when asked');
+  // A lookup that fails leaves trust unknown, and unknown stays out even when asked.
+  let prompt = '';
+  await converse(user, 'What did my resume say about Lisbon?', { now, contract, search: async () => [hit], trustOf: async () => { throw new Error('down'); }, guard: allSupported, model: async (_s, p) => { prompt = p; return { data: { intent: 'chat', sentences: [] }, usage: u }; } });
+  assert.doesNotMatch(prompt, /led the Lisbon office move/);
+});
+
 test('"that\'s wrong" goes to the corrections path', async () => {
   const user = await insertUser(db);
   let corrected = '';

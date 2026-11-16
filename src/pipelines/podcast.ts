@@ -534,6 +534,8 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
     // read out internals ("45% sure, from 2 independent sources") and a last sentence that never
     // finishes are dropped. A clean script is left exactly as written. Counts only in the log.
     const script = speakable(written);
+    // The trace keeps what was spoken and saved, not the writer's raw draft (#170).
+    trace.setFinalScript(script);
 
     // Title / description / mood
     const titleDescRes = await deps.titleDesc(

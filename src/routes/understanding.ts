@@ -30,7 +30,7 @@ export function makeUnderstandingRouter(deps: Partial<UnderstandingDeps> = {}): 
     if (!userId.success) return res.status(400).json({ error: 'invalid userId' });
     try {
       const c = await d.readUnderstanding(userId.data.toLowerCase());
-      // What the app shows is said to the person: answers written before change 20 say "they" (F99).
+      // Preserve stored wording, including legacy pronouns; conversion could change a cited fact.
       const answers = c.answers.map((a) => ({ ...a, question: toSecondPerson(a.question), answer: toSecondPerson(a.answer) }));
       const outside = answers.filter((a) => thirdPersonIssue(a.answer)).length;
       console.log(`[understanding] answers=${c.answers.length} silent=${c.silent.length}${outside ? ` third_person=${outside}` : ''}`);
@@ -81,7 +81,7 @@ export function makeClaimsRouter(deps: Partial<UnderstandingDeps> = {}): Router 
       const out = await d.readClaim(userId.data.toLowerCase(), kind as NodeKind, id.data.toLowerCase());
       if (!out) return res.status(404).json({ error: 'not found' });
       console.log(`[claims] evidence=${out.evidence.length} total=${out.total}`);
-      // An answer is the brain's sentence about them, so it is said to them. A fact is their own words: untouched.
+      // Preserve stored answer and question wording through the compatibility helper; facts pass through directly.
       if (out.claim.kind !== 'answer') return res.json(out);
       const claim = { ...out.claim, text: toSecondPerson(out.claim.text), ...(out.claim.question ? { question: toSecondPerson(out.claim.question) } : {}) };
       return res.json({ ...out, claim });

@@ -95,6 +95,14 @@ test('a stored row is read the same way: role, labels and sender come from its m
   assert.equal(trustForRow({ content_type: 'gmail', authorship: 'unknown', content: 'Email: x\nFrom: Asha <asha@example.com>', metadata: {} }), 'third_party');
 });
 
+test("a chat turn the row says another person wrote is someone else's, not theirs; the assistant's stays automated (#170)", () => {
+  assert.equal(classifyTrust({ content_type: 'chatgpt', role: 'user', authorship: 'other' }).trustClass, 'third_party');
+  assert.equal(trustForRow({ content_type: 'chatgpt', authorship: 'other', content: 'Plan\nuser: pasted', metadata: { role: 'user' } }), 'third_party');
+  assert.equal(classifyTrust({ content_type: 'chatgpt', role: 'assistant', authorship: 'other' }).trustClass, 'automated');
+  assert.equal(classifyTrust({ content_type: 'chatgpt', role: 'user', authorship: 'unknown' }).trustClass, 'own_material');
+  assert.equal(classifyTrust({ content_type: 'chatgpt', authorship: 'other' }).trustClass, 'automated');
+});
+
 // ── No content type without a decision ───────────────────────────────────────
 
 test('every content type the app accepts or the brain writes has a case in the gate', () => {

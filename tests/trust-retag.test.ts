@@ -5,7 +5,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
@@ -307,4 +307,29 @@ test('search labels a row by today\'s rules before the re-tag has run, and label
   assert.equal(TRUST_LABEL[trust.get(b.unread)!], ', a file you keep');
   assert.equal(TRUST_LABEL[trust.get(neverStampedDoc)!], ', a file you keep');
   assert.equal(TRUST_LABEL[trust.get(neverStampedSlack)!], ', someone else');
+});
+
+test('#170: 162 adds the check NOT VALID and never validates; 164 validates alone, under a lock that lets reads and writes go on', async () => {
+  const dir = join(__dirname, '..', 'supabase', 'migrations');
+  const sql162 = readFileSync(join(dir, '162_trust_own_material.sql'), 'utf8').replace(/--.*$/gm, '');
+  const sql164 = readFileSync(join(dir, '164_validate_trust_own_material.sql'), 'utf8');
+  assert.doesNotMatch(sql162, /VALIDATE/i, 'a VALIDATE in 162 would scan under its ACCESS EXCLUSIVE lock');
+  assert.match(sql162, /NOT VALID/);
+  // A database built from every migration ends with the check validated.
+  const validated = async () => (await db.query<{ v: boolean }>(`SELECT convalidated v FROM pg_constraint WHERE conname = 'raw_content_trust_class_check'`)).rows[0]!.v;
+  assert.equal(await validated(), true);
+  // As the migrate script runs it: 164 in a transaction of its own, after 162 left the check NOT VALID.
+  await db.query(`ALTER TABLE raw_content DROP CONSTRAINT raw_content_trust_class_check`);
+  await db.query(`ALTER TABLE raw_content ADD CONSTRAINT raw_content_trust_class_check CHECK (trust_class IS NULL OR trust_class IN ('own_words', 'own_material', 'record', 'third_party', 'automated', 'reference')) NOT VALID`);
+  assert.equal(await validated(), false);
+  await db.query('BEGIN');
+  await db.exec(sql164);
+  const modes = (await db.query<{ mode: string }>(`SELECT mode FROM pg_locks WHERE relation = 'public.raw_content'::regclass AND pid = pg_backend_pid()`)).rows.map((r) => r.mode);
+  await db.query('COMMIT');
+  assert.ok(modes.includes('ShareUpdateExclusiveLock'), modes.join(','));
+  assert.ok(!modes.includes('AccessExclusiveLock'), modes.join(','));
+  assert.equal(await validated(), true);
+  // Run twice, it does nothing.
+  await db.exec(sql164);
+  assert.equal(await validated(), true);
 });

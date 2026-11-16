@@ -165,7 +165,7 @@ export async function makeBriefAudio(userId: string, briefId: string, deps: Brie
   const record = deps.recordSpend ?? recordSpend;
 
   const { data: row } = await db.from(Tables.DAILY_BRIEFS)
-    .select('id,user_id,kind,through_line,spine_movement,items,audio_status')
+    .select('id,user_id,kind,through_line,spine_movement,items,audio_status,audio_updated_at')
     .eq('id', briefId).eq('user_id', userId).maybeSingle();
   if (!row) return { outcome: 'not_found' };
   const brief = row as BriefRowForAudio;
@@ -176,8 +176,12 @@ export async function makeBriefAudio(userId: string, briefId: string, deps: Brie
   // Change 14: checked before the claim, so nothing is spoken or paid for. The brief still reads as text.
   if (!briefFitToSpeak(brief, texts)) {
     console.warn(`[brief-audio] failed reason=script parts=${texts.length} spoken=0`);
-    await db.from(Tables.DAILY_BRIEFS).update({ audio_status: 'failed', audio_updated_at: now().toISOString() })
+    // Bound to the revision read with these words: a brief re-made since then has new words and a
+    // new stamp (saveBrief), and must not be marked failed for words it no longer has (#170).
+    const read = (row as { audio_updated_at?: string | null }).audio_updated_at ?? null;
+    const failing = db.from(Tables.DAILY_BRIEFS).update({ audio_status: 'failed', audio_updated_at: now().toISOString() })
       .eq('id', briefId).eq('user_id', userId).in('audio_status', ['none', 'failed']);
+    await (read === null ? failing.is('audio_updated_at', null) : failing.eq('audio_updated_at', read));
     return { outcome: 'failed', reason: 'script' };
   }
 

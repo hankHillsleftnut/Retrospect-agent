@@ -115,3 +115,8 @@ test('real-shaped: the episode he heard is repaired to the lines about his life'
   assert.equal(script, 'You had three late nights this week.\n\nWhat would make Thursday end earlier?');
   assert.equal(removed.length, 2);
 });
+
+test('#170: "kept showing up" is only database-speak in a database context', () => {
+  for (const l of ['You kept showing up at the gym.', 'You keep showing up early on Mondays.', 'Priya kept turning up late to standup.']) assert.equal(databaseSpeakIssue(l), null, l);
+  for (const l of ['Late nights keep showing up in the data.', 'Your runs kept popping up in our records.', 'Your calendar keeps showing up in the record.', 'Meetings keep showing up in your calendar after nine.']) assert.ok(databaseSpeakIssue(l), l);
+});

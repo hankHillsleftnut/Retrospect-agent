@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 import type { PoolItem, Question } from '../src/questions/first-pass';
 import { readUpTo } from '../src/questions/run-research';
 import {
@@ -7,6 +8,7 @@ import {
   type CurrentAnswer, type QuestionState,
 } from '../src/questions/research';
 import { runResearch } from '../src/questions/run-research';
+import { parseJsonReply } from '../src/services/anthropic';
 
 const q = (id: number, extra: Partial<Question> = {}): Question => ({
   id, domainId: 'want', text: `question ${id}`, requiresOwnWords: false, hypothesisOnly: false, ...extra,
@@ -106,7 +108,7 @@ test('updated evidence keeps what the answer had and adds what is new', () => {
 
 // ── The whole run ───────────────────────────────────────────────────────────
 
-function fakeDb(tables: Record<string, any[]>) {
+function fakeDb(tables: Record<string, any[]>, insertError: string | null = null) {
   const rpc: any[] = [];
   const inserts: { table: string; row: any }[] = [];
   const db = {
@@ -114,7 +116,7 @@ function fakeDb(tables: Record<string, any[]>) {
       const chain: any = new Proxy({}, {
         get(_t, prop) {
           if (prop === 'then') return (res: any) => Promise.resolve({ data: tables[table] ?? [], error: null }).then(res);
-          if (prop === 'insert') return (row: any) => { inserts.push({ table, row }); return Promise.resolve({ error: null }); };
+          if (prop === 'insert') return (row: any) => { inserts.push({ table, row }); return Promise.resolve({ error: insertError ? { message: insertError } : null }); };
           return () => chain;
         },
       });
@@ -169,6 +171,30 @@ test('a failed look is logged without moving past the material, so it is retried
   assert.equal(result.researched[0]!.outcome, 'failed');
   assert.equal(rpc.length, 0);
   assert.equal(inserts[0]!.row.material_until, new Date(0).toISOString());
+});
+
+test('research failures never copy model output into reports, stored logs or warnings', async (t) => {
+  const sentinel = 'PRIVATE_RESEARCH_SENTINEL_M4';
+  const usage = { inputTokens: 7, outputTokens: 3 };
+  const warn = t.mock.method(console, 'warn', () => {});
+  const failures = [
+    () => parseJsonReply<Record<string, unknown>>(`${'x'.repeat(250)}${sentinel}`, usage),
+    () => { throw new Error(`Model failed: ${sentinel}`); },
+  ];
+  for (const fail of failures) {
+    const { db, rpc, inserts } = fakeDb({
+      canonical_questions: [{ id: 6, domain_id: 'want', text: 'q', requires_own_words: true, hypothesis_only: false }],
+      question_domains: [{ id: 'want', label: 'x', confidence_floor: 0.6 }],
+      raw_content: [{ id: 'raw-1', content_type: 'journal_entry', content: NEW_FOR, created_at: '2026-10-17T00:00:00Z' }],
+    }, `Could not insert row: ${sentinel}`);
+    const result = await runResearch('u1', { db, model: async () => ({ data: fail(), usage }) });
+    assert.equal(result.researched[0]!.outcome, 'failed');
+    assert.equal(rpc.length, 0);
+    assert.equal(inserts[0]!.row.material_until, new Date(0).toISOString());
+    assert.doesNotMatch(JSON.stringify({ result, inserts }), /PRIVATE_RESEARCH_SENTINEL_M4/);
+  }
+  assert.equal(warn.mock.callCount(), failures.length);
+  assert.doesNotMatch(inspect(warn.mock.calls.map((call) => call.arguments), { depth: null }), /PRIVATE_RESEARCH_SENTINEL_M4/);
 });
 
 // ── Routing new items by source (19 October 2026) ───────────────────────────
