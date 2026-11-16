@@ -9,6 +9,7 @@ import type { ProcessIntegrationBatchInput, ProcessIntegrationBatchResult } from
 import { decorateWithSourceIntelligence } from '../integrations/source-intelligence';
 
 const STALE_PROCESSING_MS = 20 * 60 * 1000;
+const DISCONNECTED = 'Connection is disconnected';
 
 export async function processIntegrationBatch(
   input: ProcessIntegrationBatchInput
@@ -16,16 +17,18 @@ export async function processIntegrationBatch(
   const now = new Date().toISOString();
   const { data: existingConnection, error: existingConnectionError } = await supabase
     .from(Tables.INTEGRATION_CONNECTIONS)
-    .select('id')
+    .select('id,status')
     .eq('user_id', input.userId)
     .eq('provider_id', input.providerId)
     .maybeSingle();
   if (existingConnectionError) throw new Error(`Load integration connection failed: ${existingConnectionError.message}`);
+  // A disconnected source takes nothing in (F266), and a batch never reconnects it: `disconnected_at` is
+  // left alone here and every status write below skips a disconnected row (PR #171 review).
+  if (existingConnection?.status === 'disconnected') throw new Error(DISCONNECTED);
   const connectionResult = existingConnection
     ? await supabase.from(Tables.INTEGRATION_CONNECTIONS).update({
         collection_mode: input.collectionMode,
-        disconnected_at: null,
-      }).eq('id', existingConnection.id).select('id').single()
+      }).eq('id', existingConnection.id).neq('status', 'disconnected').select('id').maybeSingle()
     : await supabase.from(Tables.INTEGRATION_CONNECTIONS).insert({
       user_id: input.userId,
       provider_id: input.providerId,
@@ -34,6 +37,7 @@ export async function processIntegrationBatch(
       disconnected_at: null,
     }).select('id').single();
   const { data: connection, error: connectionError } = connectionResult;
+  if (existingConnection && !connectionError && !connection) throw new Error(DISCONNECTED);
   if (connectionError || !connection) {
     throw new Error(`Create integration connection failed: ${connectionError?.message ?? 'no row'}`);
   }
@@ -193,7 +197,7 @@ export async function processIntegrationBatch(
     await supabase.from(Tables.INTEGRATION_CONNECTIONS).update({
       status: failures.length === 0 ? 'connected' : 'error',
       last_verified_at: failures.length === 0 ? completedAt : null,
-    }).eq('id', connection.id);
+    }).eq('id', connection.id).neq('status', 'disconnected'); // a disconnect that landed mid-run stays
     const { error: syncStateError } = await supabase.from(Tables.INTEGRATION_SYNC_STATES).upsert({
       connection_id: connection.id,
       cursor: failures.length === 0 ? input.cursorAfter : (priorSyncState?.cursor ?? input.cursorBefore),
@@ -243,7 +247,8 @@ export async function processIntegrationBatch(
       consecutive_failures: (priorSyncState?.consecutive_failures ?? 0) + 1,
       updated_at: failedAt,
     }, { onConflict: 'connection_id' });
-    await supabase.from(Tables.INTEGRATION_CONNECTIONS).update({ status: 'error' }).eq('id', connection.id);
+    // A failed run never turns a stopped source into an errored one either (PR #171 review).
+    await supabase.from(Tables.INTEGRATION_CONNECTIONS).update({ status: 'error' }).eq('id', connection.id).neq('status', 'disconnected');
     throw err;
   }
 }

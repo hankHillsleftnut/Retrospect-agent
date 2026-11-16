@@ -66,7 +66,10 @@ export async function scheduleDueConnections(): Promise<void> {
   if (deadConnections.length > 0) {
     await supabase.from(Tables.INTEGRATION_CONNECTIONS)
       .update({ status: 'error' })
-      .in('id', deadConnections);
+      .in('id', deadConnections)
+      // A stopped source stays stopped: its leftover jobs dead-letter as a matter of course, and as
+      // `error` it would count as a live Google sibling and be syncable by hand again (PR #171 review).
+      .neq('status', 'disconnected');
   }
 }
 

@@ -835,3 +835,22 @@ test('147: a "contradicted" marker copy of a fact is never a search result', asy
   const { rows } = await db.query<{ kind: string }>(`SELECT kind FROM search_person($1, 'hustle culture')`, [s.user]);
   assert.equal(rows.filter((r) => r.kind === 'fact').length, 0);
 });
+
+// ── Migration 163 (security sweep 15 Nov, V2) ───────────────────────────────
+
+test('163: ingest_integration_source_item (SECURITY DEFINER, caller-supplied user id) runs for service_role only', async () => {
+  const { rows } = await db.query<{ sig: string; anon: boolean; authed: boolean; pub: boolean; service: boolean; config: string[] | null }>(
+    `SELECT p.oid::regprocedure::text AS sig,
+            has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+            has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authed,
+            EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS pub,
+            has_function_privilege('service_role', p.oid, 'EXECUTE') AS service,
+            p.proconfig AS config
+     FROM pg_proc p WHERE p.proname = 'ingest_integration_source_item'`,
+  );
+  assert.ok(rows.length >= 1, 'the function exists');
+  for (const row of rows) {
+    assert.deepEqual({ anon: row.anon, authed: row.authed, pub: row.pub, service: row.service }, { anon: false, authed: false, pub: false, service: true }, row.sig);
+    assert.ok(row.config?.includes('search_path=public, pg_temp'), `${row.sig}: search_path pinned with pg_temp (${row.config})`);
+  }
+});

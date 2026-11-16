@@ -1,5 +1,6 @@
 /**
- * Revoke the OAuth grants a person gave, when they delete their account.
+ * Revoke the OAuth grants a person gave, when they delete their account, and one connection's grant when
+ * they disconnect it (revokeConnectionGrant, from integrations/disconnect.ts: P4, F266).
  *
  * The backend deletes the account; only the agent can read the encrypted tokens,
  * so it asks here first. Google's grant is one token behind every Google
@@ -17,7 +18,8 @@ import { PROVIDER_REVIEW, type ReviewProviderId } from './provider-rules';
 const GOOGLE_PROVIDERS = new Set(['google', 'google_docs', 'gmail', 'youtube', 'google_calendar']);
 
 export interface RevokeDeps {
-  listConnections: (userId: string) => Promise<Array<{ id: string; provider_id: string }>>;
+  /** Every OAuth connection of the person; `status` lets a disconnect tell a live Google connection from a stopped one. */
+  listConnections: (userId: string) => Promise<Array<{ id: string; provider_id: string; status?: string }>>;
   loadCredentials: (userId: string, connectionId: string) => Promise<Record<string, unknown>>;
   revokeGoogleToken: (token: string) => Promise<boolean>;
   // Optional for compatibility with existing Google-only callers and test stubs.
@@ -86,9 +88,9 @@ async function revokeProviderToken(providerId: string, token: string): Promise<b
 export const defaultRevokeDeps: RevokeDeps = {
   listConnections: async (userId) => {
     const { data, error } = await supabase.from(Tables.INTEGRATION_CONNECTIONS)
-      .select('id,provider_id').eq('user_id', userId).eq('collection_mode', 'oauth_api');
+      .select('id,provider_id,status').eq('user_id', userId).eq('collection_mode', 'oauth_api');
     if (error) throw new Error(error.message);
-    return (data ?? []) as Array<{ id: string; provider_id: string }>;
+    return (data ?? []) as Array<{ id: string; provider_id: string; status?: string }>;
   },
   loadCredentials: loadIntegrationCredentials,
   revokeProviderToken,
@@ -113,8 +115,10 @@ export async function revokeConnectionGrant(userId: string, connectionId: string
   const connections = await deps.listConnections(userId);
   const target = connections.filter((c) => c.id === connectionId);
   // One Google grant backs every Google connection; revoking it for one disconnect would end the others.
+  // Only a live one counts: one already disconnected no longer uses the grant, or the last of several
+  // disconnects would never revoke it.
   const sharesGoogleGrant = target.some((c) => GOOGLE_PROVIDERS.has(c.provider_id))
-    && connections.some((c) => c.id !== connectionId && GOOGLE_PROVIDERS.has(c.provider_id));
+    && connections.some((c) => c.id !== connectionId && c.status !== 'disconnected' && GOOGLE_PROVIDERS.has(c.provider_id));
   if (sharesGoogleGrant) return { revoked: 0, failed: 0, skipped: 0 };
   return revokeGrants(userId, target, deps);
 }

@@ -64,9 +64,12 @@ async function markProviderDeletions(connectionId: string, providerObjectIds: st
   if (error) throw new Error(`Mark provider deletions failed: ${error.message}`);
 }
 
-async function executeJob(job: IntegrationJob): Promise<void> {
+/** Exported for tests. */
+export async function executeJob(job: IntegrationJob): Promise<void> {
   const connection = await loadConnection(job.connection_id);
-  if (connection.status === 'disconnected') throw new Error('Connection is disconnected');
+  // Deleting a source's data is the one job a disconnected source still runs (F266: disconnect keeps the
+  // data, deleting it is a separate, explicit step that must work afterwards too).
+  if (connection.status === 'disconnected' && job.job_type !== 'delete_connection_data') throw new Error('Connection is disconnected');
 
   if (job.job_type === 'device_batch') {
     await processIntegrationBatch(job.payload as unknown as ProcessIntegrationBatchInput);

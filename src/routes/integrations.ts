@@ -4,6 +4,7 @@ import { processIntegrationBatch } from '../pipelines/integration-sync';
 import { runIntegrationTests } from '../pipelines/integration-tests';
 import { enqueueIntegrationJob, ensureConnection } from '../services/integration-queue';
 import { revokeAccountGrants } from '../integrations/revoke';
+import { disconnectConnection } from '../integrations/disconnect';
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { storeIntegrationCredentials } from '../services/credential-vault';
@@ -190,6 +191,25 @@ integrationsRouter.post('/connections/:connectionId/delete-data', async (req, re
     return res.status(202).json({ jobId: job.id, status: job.status });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+/**
+ * POST /integrations/connections/:connectionId/disconnect
+ * Body: { userId } -- stop the source (P4, F266): no more syncs, queued ones cancelled, the grant revoked
+ * and the stored token deleted. Keeps every item and everything learned from them.
+ */
+integrationsRouter.post('/connections/:connectionId/disconnect', async (req, res) => {
+  const userId = z.string().uuid().safeParse(req.body?.userId);
+  if (!userId.success) return res.status(400).json({ error: 'invalid userId' });
+  if (!z.string().uuid().safeParse(req.params.connectionId).success) return res.status(404).json({ error: 'not found' });
+  try {
+    const result = await disconnectConnection(userId.data, req.params.connectionId);
+    if (result.outcome === 'not_found') return res.status(404).json({ error: 'not found' });
+    return res.json({ disconnected: true, cancelledJobs: result.cancelledJobs, revoked: result.revoke?.revoked ?? 0 });
+  } catch (err) {
+    console.error('[integrations] disconnect failed:', err instanceof Error ? err.message : String(err));
+    return res.status(500).json({ error: 'disconnect failed' });
   }
 });
 
