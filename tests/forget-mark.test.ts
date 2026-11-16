@@ -67,7 +67,7 @@ test('(a) a forget writes a new document version carrying the mark; v1 is untouc
   const { forgotten, ...rest } = v2!.document as Record<string, unknown> & { forgotten: Array<{ at: string; reason: string; claims: string[] }> };
   assert.deepEqual(rest, DOC);
   assert.equal(forgotten.length, 1);
-  assert.equal(forgotten[0]!.reason, FORGOTTEN_REASON);
+  assert.equal(forgotten[0]!.reason, 'user_deleted_entry');
   assert.ok(!Number.isNaN(Date.parse(forgotten[0]!.at)));
   assert.deepEqual(forgotten[0]!.claims, [CLAIM_INF, CLAIM_FACT]);
   assert.deepEqual(v2!.inference_ids_at_version, [p.keep]);
