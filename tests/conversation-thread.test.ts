@@ -365,3 +365,93 @@ test('nothing else in the brain reads journal threads: Retro\'s words there can 
   const readers = files.filter((f) => /journal_messages|thread_context/.test(readFileSync(f, 'utf8'))).map((f) => f.split('/src/')[1]).sort();
   assert.deepEqual(readers, ['conversation/history.ts', 'conversation/reply.ts']);
 });
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const CLIENT_TURN = '40000000-0000-4000-8000-000000000001';
+const personTurn = async (user: string, raw: string) => (await db.query<{ reply_state: string | null; reply_turn_id: string | null }>(
+  `SELECT reply_state, reply_turn_id FROM conversation_turns WHERE user_id = $1 AND raw_content_id = $2 AND role = 'person'`, [user, raw])).rows[0]!;
+
+test('merge with main (brain 165): a thread reply with a request key is saved and marks the person\'s turn complete; a deadline miss marks it complete with no reply', async () => {
+  const user = await insertUser(db);
+  const entry = await storedEntry(user, 'Should I take Friday off?');
+  const said = await converse(user, 'Should I take Friday off?', {
+    now, contract, rawContentId: entry, clientTurnId: CLIENT_TURN, thread: { id: THREAD, beforePosition: 3 }, threadContext: async () => turns, search: async () => [],
+    model: async () => ({ data: { intent: 'question', sentences: ['Okay.'] }, usage: u }), guard: okGuard });
+  assert.equal(said.reply, 'Okay.');
+  const done = await personTurn(user, entry);
+  assert.equal(done.reply_state, 'complete');
+  assert.ok(done.reply_turn_id, 'the saved reply is linked to the turn it answers');
+
+  const slow = await storedEntry(user, 'Slow day');
+  const hung = await converse(user, 'Slow day', { now, contract, rawContentId: slow, clientTurnId: '40000000-0000-4000-8000-000000000002', search: async () => [], deadlineMs: 50,
+    model: () => new Promise(() => undefined), guard: okGuard });
+  assert.equal(hung.reply, '');
+  assert.deepEqual(await personTurn(user, slow), { reply_state: 'complete', reply_turn_id: null }, 'silence is a finished outcome, not an unfinished save');
+});
+
+test('PR #172 review: a deadline miss still counts what the model calls cost, on time and after the answer', async () => {
+  const user = await insertUser(db);
+  const e = await storedEntry(user, 'Slow day');
+  const r = await converse(user, 'Slow day', { now, contract, rawContentId: e, search: async () => [], deadlineMs: 50,
+    model: async () => ({ data: { intent: 'chat', sentences: ['Okay.'] }, usage: { inputTokens: 7, outputTokens: 3 } }),
+    guard: async (s, p) => { await wait(120); return { ...(await okGuard(s, p)), usage: { inputTokens: 5, outputTokens: 2 } }; } });
+  assert.equal(r.reply, '');
+  assert.deepEqual(r.usage, { inputTokens: 7, outputTokens: 3 }, 'the writer finished before the deadline: its tokens are on the answer');
+  assert.equal(r.cost.length, 1);
+  const late = await r.lateCost!;
+  assert.equal(late.length, 1, 'the guard finished after the answer: its tokens arrive late, once');
+  assert.deepEqual([late[0]!.inputTokens, late[0]!.outputTokens], [5, 2]);
+
+  // The route records both.
+  const recorded: unknown[][] = [];
+  const app = express();
+  app.use(express.json());
+  app.use('/conversation', makeConversationRouter({
+    checkSpend: async () => ({ allowed: true }) as never,
+    recordSpend: async (_u, _k, cost) => { recorded.push(cost as unknown[]); return undefined as never; },
+    converse: async () => ({ intent: 'chat', reply: '', cut: [], used: [], usage: u, cost: r.cost, lateCost: Promise.resolve(late) }),
+  }));
+  const server: Server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  try {
+    const port = (server.address() as { port: number }).port;
+    const res = await fetch(`http://127.0.0.1:${port}/conversation`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: user, text: 'Slow day' }) });
+    assert.equal('lateCost' in ((await res.json()) as object), false, 'never part of the answer');
+    await wait(20);
+    assert.deepEqual(recorded, [r.cost, late]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('PR #172 review: a correction is never raced against the deadline: applied and echoed, or never started', async () => {
+  const user = await insertUser(db);
+  const applied = { outcome: 'applied' as const, target: { n: 1, kind: 'pattern' as const, id: 'p1', text: 'x' }, retired: 1, echo: 'Got it. I\'ll stop saying that.', usage: u };
+  const correction = async () => ({ data: { intent: 'correction', sentences: [] }, usage: u });
+
+  // It runs past the deadline once started: the change happened, so the echo is saved and returned.
+  const e1 = await storedEntry(user, 'That is wrong about me.');
+  let ran = 0;
+  const late = await converse(user, 'That is wrong about me.', { now, contract, rawContentId: e1, search: async () => [], deadlineMs: 80,
+    model: correction, correct: async () => { ran += 1; await wait(200); return applied; } });
+  assert.equal(ran, 1);
+  assert.equal(late.reply, applied.echo);
+  assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion' AND text = $2`, [user, applied.echo])).rows.length, 1);
+
+  // Too little time left when the writer answers: the correction never starts, and nothing is said.
+  const e2 = await storedEntry(user, 'That is also wrong.');
+  const never = await converse(user, 'That is also wrong.', { now, contract, rawContentId: e2, search: async () => [], deadlineMs: 400,
+    model: async () => { await wait(370); return correction(); }, correct: async () => { ran += 1; return applied; } });
+  assert.equal(ran, 1, 'not started');
+  assert.equal(never.reply, '');
+});
+
+test('PR #172 review: a full page from thread_context means older turns were cut in SQL: the history is truncated', async () => {
+  const user = await insertUser(db);
+  const entry = await storedEntry(user, 'And another thing.');
+  const base = { now, contract, threadContext: async () => turns, search: async () => [], model: async () => ({ data: { intent: 'fyi', sentences: [] }, usage: u }) };
+  const full = await converse(user, 'And another thing.', { ...base, rawContentId: entry, thread: { id: THREAD, beforePosition: 9, turns: 2 } });
+  assert.equal(full.historyTruncated, true, 'it asked for 2 and got 2: the opening may be gone');
+  const entry2 = await storedEntry(user, 'One more.');
+  const room = await converse(user, 'One more.', { ...base, rawContentId: entry2, thread: { id: THREAD, beforePosition: 9, turns: 3 } });
+  assert.equal(room.historyTruncated, false);
+});

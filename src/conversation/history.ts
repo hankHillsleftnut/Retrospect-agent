@@ -28,8 +28,13 @@ export const THREAD_BUDGET = {
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
 /**
- * Newest turns first until the budget, with the thread's first turn always kept
+ * Newest turns first until the budget, with the oldest turn it was given always kept
  * (it sits at the start of the prompt, where models read best). Returned oldest first.
+ *
+ * That oldest turn is the thread's opening only while the whole thread fits in what
+ * `thread_context` (app 041) returns: it answers the newest `p_limit` turns, so in a longer
+ * thread the opening is already gone. The caller (converse) then sets `truncated`, since the
+ * cut happened in SQL where this function can't see it (PR #172 review).
  */
 export function threadHistory(turns: ThreadTurn[], budget: { totalChars: number; turnChars: number } = THREAD_BUDGET): { turns: ThreadTurn[]; truncated: boolean } {
   const ordered = [...turns].sort((a, b) => a.position - b.position).map((t) => ({ ...t, text: clip(t.text, budget.turnChars) }));

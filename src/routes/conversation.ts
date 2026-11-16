@@ -42,9 +42,11 @@ export function makeConversationRouter(deps: Partial<ConversationDeps> = {}): Ro
       // The cap comes first: over it, no model is called (BEA.4).
       const spend = await d.checkSpend(userId);
       if (!spend.allowed) return res.status(429).json(spendLimitedBody(spend));
-      const { usage, cost, ...r } = await d.converse(userId, text.trim(), { ...(rawContentId ? { rawContentId, ...(clientTurnId ? { clientTurnId } : {}) } : {}), ...(threadRef ? { thread: threadRef } : {}) });
+      const { usage, cost, lateCost, ...r } = await d.converse(userId, text.trim(), { ...(rawContentId ? { rawContentId, ...(clientTurnId ? { clientTurnId } : {}) } : {}), ...(threadRef ? { thread: threadRef } : {}) });
       void usage;
       await d.recordSpend(userId, 'conversation', cost);
+      // After a deadline miss the model calls still running are billed when they finish: recorded then (PR #172 review).
+      if (lateCost) void lateCost.then((late) => (late.length ? d.recordSpend(userId, 'conversation', late) : undefined)).catch(() => undefined);
       return res.json(r);
     } catch (err) {
       // Refused before anything was written or any model asked: a 400, so the backend gives the attempt back.

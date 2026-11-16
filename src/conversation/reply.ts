@@ -85,7 +85,7 @@ type _EverySearchKindIsCitable = SearchHit['kind'] extends CitationKind ? true :
 const _everySearchKindIsCitable: _EverySearchKindIsCitable = true;
 void _everySearchKindIsCitable;
 export interface ContextLine { n: number; kind: CitationKind; id: string; text: string }
-export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean }
+export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean; /** Only after a deadline miss: what the model calls still running then cost once they finish (never part of the JSON answer). */ lateCost?: Promise<CostLine[]> }
 
 /**
  * The whole reply finishes inside this, or nothing is saved (review L7). The backend treats a
@@ -93,6 +93,12 @@ export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'c
  * well under it, so a reply can never land after the backend has called it silent.
  */
 export const CONVERSE_DEADLINE_MS = 240_000;
+/**
+ * A correction changes data, so it is never raced against the deadline (PR #172 review): it starts
+ * only with this much time left (or an eighth of a shorter deadline), and once started it finishes
+ * and its echo is saved. Otherwise nothing is changed and nothing is said.
+ */
+export const CORRECTION_MARGIN_MS = 30_000;
 
 /** The entry the backend already stored is not this person's: nothing is written, nothing is asked. */
 export class NotTheirEntryError extends Error {
@@ -116,10 +122,13 @@ class DeadlineError extends Error {
 export interface ThreadRef { id: string; beforePosition: number; turns?: number }
 type ThreadContextReader = (userId: string, thread: ThreadRef) => Promise<ThreadTurn[] | null>;
 
+/** How many turns `thread_context` is asked for (it answers the newest ones). */
+export const threadTurnLimit = (thread: ThreadRef): number => Math.min(Math.max(thread.turns ?? 40, 1), 200);
+
 /** Reads `thread_context` (app migration 041). null on any error (041 not applied, a database error): converse then refuses (ThreadContextUnavailableError). */
 export function rpcThreadContext(db: typeof supabase): ThreadContextReader {
   return async (userId, thread) => {
-    const { data, error } = await db.rpc('thread_context', { p_user: userId, p_thread: thread.id, p_before_position: thread.beforePosition, p_limit: Math.min(Math.max(thread.turns ?? 40, 1), 200) });
+    const { data, error } = await db.rpc('thread_context', { p_user: userId, p_thread: thread.id, p_before_position: thread.beforePosition, p_limit: threadTurnLimit(thread) });
     if (error) return null;
     return parseThreadTurns(data);
   };
@@ -168,7 +177,18 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
   const zero = { inputTokens: 0, outputTokens: 0 };
   // The real clock, not `now` (tests pin `now`): the deadline is about how long this run takes.
-  const deadlineAt = Date.now() + (options.deadlineMs ?? CONVERSE_DEADLINE_MS);
+  const deadlineMs = options.deadlineMs ?? CONVERSE_DEADLINE_MS;
+  const deadlineAt = Date.now() + deadlineMs;
+  // What the model calls cost, added as each one settles (PR #172 review): a call the deadline stopped
+  // waiting for is still billed, so it still counts, on time (cost) or after the answer (lateCost).
+  const spent = { writer: { ...zero }, guard: { ...zero } };
+  const running: Promise<unknown>[] = [];
+  const track = <T extends { usage: ClaudeUsage }>(p: Promise<T>, k: 'writer' | 'guard'): Promise<T> => {
+    const counted = p.then((v) => { spent[k].inputTokens += v.usage.inputTokens; spent[k].outputTokens += v.usage.outputTokens; return v; });
+    running.push(counted.catch(() => undefined));
+    return counted;
+  };
+  const priced = (writer: ClaudeUsage, guard: ClaudeUsage) => usageLines([{ model: config.anthropic.writerModel, usage: writer }, { model: config.anthropic.guardModel, usage: guard }]);
   const pending: Array<() => void> = [];
   const inTime = <T>(p: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
     const left = deadlineAt - Date.now();
@@ -209,6 +229,9 @@ export async function converse(userId: string, text: string, options: { now?: Da
   }
 
   const history = threadTurns ? threadHistory(threadTurns) : null;
+  // thread_context answers the newest turns only: a full page means older turns (and the thread's
+  // opening) were cut in SQL, which is truncation too (PR #172 review).
+  if (history && options.thread && threadTurns!.length >= threadTurnLimit(options.thread)) history.truncated = true;
   let turns: Turn[];
   if (history) {
     turns = history.turns.map((t) => ({ role: t.role === 'person' ? 'person' : 'companion', text: t.text, created_at: t.at }));
@@ -221,7 +244,13 @@ export async function converse(userId: string, text: string, options: { now?: Da
     return await reply();
   } catch (err) {
     // Past the deadline nothing is said: the backend calls the turn silent after its own longer wait (review L7).
-    if (err instanceof DeadlineError) { console.warn('[conversation] reply ran past its deadline; nothing saved'); return silent(result({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero)); }
+    if (err instanceof DeadlineError) {
+      console.warn('[conversation] reply ran past its deadline; nothing saved');
+      const r = await silent(result({ intent: 'chat', reply: '', cut: [], used: [] }));
+      const then = { writer: { ...spent.writer }, guard: { ...spent.guard } };
+      const less = (a: ClaudeUsage, b: ClaudeUsage) => ({ inputTokens: a.inputTokens - b.inputTokens, outputTokens: a.outputTokens - b.outputTokens });
+      return { ...r, lateCost: Promise.all(running).then(() => priced(less(spent.writer, then.writer), less(spent.guard, then.guard))) };
+    }
     throw err;
   } finally {
     for (const clear of pending) clear();
@@ -264,24 +293,26 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const heading = history ? 'EARLIER IN THIS THREAD' : 'EARLIER TODAY';
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
   const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
-  const out = await inTime(model(CONVERSE_SYSTEM, prompt)).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(model(CONVERSE_SYSTEM, prompt)); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
-  if (!out) return save({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero);
+  const out = await inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
+  if (!out) return save({ intent: 'chat', reply: '', cut: [], used: [] });
   const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
 
   if (intent === 'correction') {
-    const r = await inTime((options.correct ?? handleCorrection)(userId, text));
+    // Not raced: a correction that is applied is always echoed, or it never starts (PR #172 review).
+    if (deadlineAt - Date.now() < Math.min(CORRECTION_MARGIN_MS, deadlineMs / 8)) throw new DeadlineError();
+    const r = await track((options.correct ?? handleCorrection)(userId, text), 'writer');
     const reply = r.outcome === 'applied' ? r.echo
       : r.outcome === 'ask_own_words' ? `You wrote "${r.quote}"${r.writtenOn ? ` on ${r.writtenOn}` : ''}. Has that changed, or did I read it wrong?`
       : r.outcome === 'confirm' && r.candidates.length ? `Which did you mean: ${r.candidates.map((c) => `"${c.text}"`).join(', or ')}?` : 'Got it.';
     // The correction's own model call is this turn's spending too.
-    return save({ intent, reply, cut: [], used: [] }, { inputTokens: out.usage.inputTokens + r.usage.inputTokens, outputTokens: out.usage.outputTokens + r.usage.outputTokens }, zero);
+    return save({ intent, reply, cut: [], used: [] }, { pastDeadline: true });
   }
 
   const sentences = (Array.isArray(out.data.sentences) ? out.data.sentences : []).map(String).filter((s) => s.trim()).slice(0, 6);
-  if (!sentences.length) return save({ intent, reply: '', cut: [], used: [] }, out.usage, zero);
+  if (!sentences.length) return save({ intent, reply: '', cut: [], used: [] });
   const byN = new Map(ctx.map((l) => [l.n, l]));
   const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
-  const { results, usage: gu } = await inTime(guardSentences(parsed.map((p) => ({ text: p.text, evidence: p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[] })), options.guard, now.toISOString().slice(0, 10)));
+  const { results } = await inTime(track(guardSentences(parsed.map((p) => ({ text: p.text, evidence: p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[] })), options.guard, now.toISOString().slice(0, 10)), 'guard'));
   // Retro's own turns are not their words. In a thread the new message isn't in the turns yet, so it is added.
   const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
   const kept: string[] = [], cut: ConverseResult['cut'] = [], used = new Map<string, { kind: string; id: string }>();
@@ -294,15 +325,17 @@ export async function converse(userId: string, text: string, options: { now?: Da
     kept.push(p.text);
     for (const n of p.cites) { const l = byN.get(n); if (l) used.set(`${l.kind}:${l.id}`, { kind: l.kind, id: l.id }); }
   });
-  return save({ intent, reply: kept.join(' '), cut, used: [...used.values()] }, out.usage, gu);
+  return save({ intent, reply: kept.join(' '), cut, used: [...used.values()] });
   }
 
-  function result(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): ConverseResult {
+  /** The answer with what every settled model call cost so far (writer, its retry, the correction's call, the guard). */
+  function result(partial: Omit<ConverseResult, 'usage' | 'cost'>): ConverseResult {
+    const { writer, guard } = spent;
     return {
       ...partial,
       ...(history ? { historyTruncated: history.truncated } : {}),
       usage: { inputTokens: writer.inputTokens + guard.inputTokens, outputTokens: writer.outputTokens + guard.outputTokens },
-      cost: usageLines([{ model: config.anthropic.writerModel, usage: writer }, { model: config.anthropic.guardModel, usage: guard }]),
+      cost: priced(writer, guard),
     };
   }
 
@@ -332,11 +365,11 @@ export async function converse(userId: string, text: string, options: { now?: Da
     return quiet;
   }
 
-  async function save(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): Promise<ConverseResult> {
-    const r = result(partial, writer, guard);
+  async function save(partial: Omit<ConverseResult, 'usage' | 'cost'>, allow: { pastDeadline?: boolean } = {}): Promise<ConverseResult> {
+    const r = result(partial);
     if (!r.reply) return silent(r);
     // Past the deadline the backend may already have called this turn silent: nothing is saved (review L7).
-    if (Date.now() >= deadlineAt) { console.warn('[conversation] reply finished past its deadline; nothing saved'); return silent(r); }
+    if (!allow.pastDeadline && Date.now() >= deadlineAt) { console.warn('[conversation] reply finished past its deadline; nothing saved'); return silent(r); }
     if (options.rawContentId && raw) {
       // Linked to a backend entry: brain 165 checks the app's deletion tombstone, saves through 160's
       // conversation_reply_save (every citation checked under forget_entry's lock) and marks the
