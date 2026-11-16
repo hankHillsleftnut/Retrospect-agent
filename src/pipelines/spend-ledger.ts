@@ -31,6 +31,8 @@ export type SpendKind =
   | 'notification'
   /** The daily goal read (BR.goal-read): the strong model, one call per person. */
   | 'goal_read' | 'goal_eval'
+  /** The backend's journal topic-break check (app T-threads, change 36): an embedding and one small-model call, written by the backend. */
+  | 'thread_break'
   /** A journal or thread title (J.titles): the smallest model, one or two short calls. */
   | 'journal_title';
 

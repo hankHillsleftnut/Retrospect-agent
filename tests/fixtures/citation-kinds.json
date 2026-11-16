@@ -1,0 +1,4 @@
+{
+  "_readme": "Contract: every citation kind the brain can put in a reply's `used` (src/conversation/reply.ts CITATION_KINDS). The app keeps an identical copy at docs/team/contracts/fixtures/02/citation-kinds.json, and its backend tests fail unless each kind is mapped and checked (041 thread_reply_finish) or refused. Change both copies together; the brain's tests/citation-kinds.test.ts fails while this list and CITATION_KINDS differ, and compares against the app copy when it is checked out next to this repo.",
+  "kinds": ["entry", "item", "fact", "answer", "pattern", "saved"]
+}

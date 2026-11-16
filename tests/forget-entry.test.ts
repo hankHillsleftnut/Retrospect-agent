@@ -14,7 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
-import { forgetEntry, planForget, HANDLED_ON_FORGET, KEPT_ON_FORGET, SWEPT_BY_HAND, type ForgetDeps, type ForgetPlan, type ForgetReport } from '../src/forget/entry';
+import { forgetEntry, planForget, HANDLED_ON_FORGET, KEPT_ON_FORGET, SWEPT_BY_HAND, CLAIM_TABLES, LINKED_NOT_DERIVED, type ForgetDeps, type ForgetPlan, type ForgetReport } from '../src/forget/entry';
 import { currentEdges, inactiveClaims } from '../src/corrections/apply';
 import { makeUsersRouter } from '../src/routes/users';
 import { requireInternalSecret } from '../src/middleware/internal-auth';
@@ -185,6 +185,212 @@ test('(a) a later companion reply that cited the entry or a deleted claim goes; 
   assert.equal(await count(`conversation_turns WHERE id IN ($1, $2, $3)`, [reply, citesEntry, citesF1]), 0);
   assert.equal(await count(`conversation_turns WHERE id IN ($1, $2)`, [citesF2, plain]), 2, 'a reply resting on F2 (which survives) stays');
   assert.equal(await count(`conversation_turns WHERE user_id = $1 AND role = 'person'`, [p.user]), 3, 'the other person turns stay');
+});
+
+test('(a, 160) a companion turn stamped with the entry goes, even when neither the order rule nor `used` finds it', async () => {
+  const p = await person();
+  const e = await p.item('I shouldn\'t have written that');
+  const other = await p.item('something else');
+  await p.turn('person', 'I shouldn\'t have written that', e, '2026-11-01T09:00:00Z');
+  // Another person turn lands between, so the order rule picks nothing for e; the stamped reply cites nothing.
+  await p.turn('person', 'something else', other, '2026-11-01T09:00:01Z');
+  const otherReply = await p.turn('companion', 'reply to something else', other, '2026-11-01T09:00:01.500Z');
+  const stamped = await p.turn('companion', 'You said you shouldn\'t have written that.', e, '2026-11-01T09:00:02Z');
+  const report = await forget(p.user, e);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [stamped]), 0, 'the stamped reply goes, not kept with its id nulled');
+  assert.equal(await count(`conversation_turns WHERE text LIKE '%shouldn''t have written%'`, []), 0);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [otherReply]), 1, 'another entry\'s reply stays');
+  assert.ok(report.deleted.turns >= 2);
+});
+
+test('(a, 160 H2) Retro\'s thread replies (the app\'s journal_messages) citing the entry or any claim deleted with it go; the message reads silent', async () => {
+  // The app's table (app migration 041), as far as the sweep reads it.
+  await db.exec(`CREATE TABLE IF NOT EXISTS journal_messages (id UUID PRIMARY KEY, user_id UUID NOT NULL, role TEXT NOT NULL, used JSONB NOT NULL DEFAULT '[]', reply_to UUID, reply_state TEXT, text TEXT)`);
+  const p = await person();
+  const e = await p.item('I feel bad about Sam');
+  const e2 = await p.item('I walked to work');
+  const f1 = await p.fact([{ raw_content_id: e, excerpt: 'feels bad about Sam' }]);
+  const f2 = await p.fact([{ raw_content_id: e2, excerpt: 'walked to work' }]);
+  const pat = await p.pattern([f1]);
+  const ans = await p.answer(21, [{ raw_content_id: e, excerpt: 'I feel bad about Sam' }]);
+  const msg = (n: number) => `50000000-0000-4000-8000-00000000000${n}`;
+  for (const n of [1, 2, 3, 4, 5, 6]) await db.query(`INSERT INTO journal_messages (id, user_id, role, reply_state) VALUES ($1, $2, 'person', 'done')`, [msg(n), p.user]);
+  const reply = (n: number, used: unknown[]) => db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'You feel bad about Sam.')`, [p.user, JSON.stringify(used), msg(n)]);
+  await reply(1, [{ kind: 'fact', id: f1 }]);              // probe A: a fact learned from the entry
+  await reply(5, [{ kind: 'pattern', id: pat }]);         // a pattern resting only on F1
+  await reply(6, [{ kind: 'answer', id: ans }]);          // an answer resting only on the entry
+  await reply(2, [{ kind: 'entry', id: e.toUpperCase() }]);
+  await reply(3, [{ kind: 'fact', id: f2 }]);              // a surviving fact
+  await reply(4, []);
+  await forget(p.user, e);
+  const left = (await db.query<{ reply_to: string }>(`SELECT reply_to FROM journal_messages WHERE role = 'retro' AND user_id = $1 ORDER BY reply_to`, [p.user])).rows.map((r) => r.reply_to);
+  assert.deepEqual(left, [msg(3), msg(4)], 'the replies citing F1, the entry, the pattern on F1 or the answer on the entry are gone; the others stay');
+  const states = (await db.query<{ id: string; reply_state: string }>(`SELECT id, reply_state FROM journal_messages WHERE role = 'person' AND user_id = $1 ORDER BY id`, [p.user])).rows.map((r) => r.reply_state);
+  assert.deepEqual(states, ['silent', 'silent', 'done', 'done', 'silent', 'silent']);
+  await db.exec(`DROP TABLE journal_messages`);
+});
+
+test('(a, 160 review 4 H3) a reply citing a saved link deleted with the entry goes: thread reply, companion turn; the message reads silent', async () => {
+  await db.exec(`CREATE TABLE IF NOT EXISTS journal_messages (id UUID PRIMARY KEY, user_id UUID NOT NULL, role TEXT NOT NULL, used JSONB NOT NULL DEFAULT '[]', reply_to UUID, reply_state TEXT, text TEXT)`);
+  const p = await person();
+  const e = await p.item('https://example.com/ivf-clinics compare these');
+  const e2 = await p.item('https://example.com/other');
+  const ri = await one(`INSERT INTO reference_items (user_id, raw_content_id, url, title) VALUES ($1, $2, 'https://example.com/ivf-clinics', 'IVF clinics compared') RETURNING id`, [p.user, e]);
+  const ri2 = await one(`INSERT INTO reference_items (user_id, raw_content_id, url, title) VALUES ($1, $2, 'https://example.com/other', 'Other') RETURNING id`, [p.user, e2]);
+  const m1 = '50000000-0000-4000-8000-0000000000a1', m2 = '50000000-0000-4000-8000-0000000000a2';
+  for (const m of [m1, m2]) await db.query(`INSERT INTO journal_messages (id, user_id, role, reply_state) VALUES ($1, $2, 'person', 'done')`, [m, p.user]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'You saved IVF clinics compared.')`, [p.user, JSON.stringify([{ kind: 'saved', id: ri }]), m1]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Other.')`, [p.user, JSON.stringify([{ kind: 'saved', id: ri2 }]), m2]);
+  await p.turn('person', 'what was that article', null, '2026-11-01T09:00:00Z');
+  const turn = await p.turn('companion', 'You saved IVF clinics compared.', null, '2026-11-01T09:00:00.001Z', [{ kind: 'saved', id: ri }]);
+  const report = await forget(p.user, e);
+  assert.equal(await count(`reference_items WHERE id = $1`, [ri]), 0);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [turn]), 0, 'the companion turn that quoted the link goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND text LIKE '%IVF%'`, []), 0, 'the thread reply that quoted it goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND user_id = $1`, [p.user]), 1, 'a reply citing another link stays');
+  assert.deepEqual((await db.query<{ reply_state: string }>(`SELECT reply_state FROM journal_messages WHERE id IN ($1, $2) ORDER BY id`, [m1, m2])).rows.map((r) => r.reply_state), ['silent', 'done']);
+  assert.ok(report.deleted.turns >= 1);
+  await db.exec(`DROP TABLE journal_messages`);
+});
+
+test('(160 review 4 M5) deleting an integration source sweeps replies that quoted its items, links or orphaned facts', async () => {
+  await db.exec(`CREATE TABLE IF NOT EXISTS journal_messages (id UUID PRIMARY KEY, user_id UUID NOT NULL, role TEXT NOT NULL, used JSONB NOT NULL DEFAULT '[]', reply_to UUID, reply_state TEXT, text TEXT)`);
+  const p = await person();
+  const conn = await one(`INSERT INTO integration_connections (user_id, provider_id, collection_mode) VALUES ($1, 'test-source', 'oauth_api') RETURNING id`, [p.user]);
+  const si = await one(`INSERT INTO source_items (user_id, connection_id, provider_object_type, provider_object_id, canonical_type, normalizer_version) VALUES ($1, $2, 'email', 'x1', 'message', 'v1') RETURNING id`, [p.user, conn]);
+  const item = await one(`INSERT INTO raw_content (user_id, content_type, content, source_item_id) VALUES ($1, 'email', 'Dr Lee: your results are in', $2) RETURNING id`, [p.user, si]);
+  const kept = await p.item('my own journal words');
+  const link = await one(`INSERT INTO reference_items (user_id, raw_content_id, url, title) VALUES ($1, $2, 'https://clinic.example/results', 'Your results') RETURNING id`, [p.user, item]);
+  const orphan = await p.fact([{ raw_content_id: item, excerpt: 'results are in' }]);
+  const m1 = '50000000-0000-4000-8000-0000000000b1', m2 = '50000000-0000-4000-8000-0000000000b2';
+  const m3 = '50000000-0000-4000-8000-0000000000b3', m4 = '50000000-0000-4000-8000-0000000000b4';
+  for (const m of [m1, m2, m3, m4]) await db.query(`INSERT INTO journal_messages (id, user_id, role, reply_state) VALUES ($1, $2, 'person', 'done')`, [m, p.user]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Dr Lee wrote that your results are in.')`, [p.user, JSON.stringify([{ kind: 'entry', id: item }]), m1]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Your own words.')`, [p.user, JSON.stringify([{ kind: 'entry', id: kept }]), m2]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'You saved Your results.')`, [p.user, JSON.stringify([{ kind: 'saved', id: link }]), m3]);
+  await db.query(`INSERT INTO journal_messages (id, user_id, role, used, reply_to, text) VALUES (gen_random_uuid(), $1, 'retro', $2::jsonb, $3, 'Your results are in.')`, [p.user, JSON.stringify([{ kind: 'fact', id: orphan }]), m4]);
+  await p.turn('person', 'any news from the clinic', null, '2026-11-01T09:00:00Z');
+  const turn = await p.turn('companion', 'Dr Lee wrote that your results are in.', null, '2026-11-01T09:00:00.001Z', [{ kind: 'item', id: item }]);
+  await db.exec('SET ROLE service_role');
+  try { await db.query(`SELECT delete_integration_connection_data($1, $2)`, [p.user, conn]); } finally { await db.exec('RESET ROLE'); }
+  assert.equal(await count(`raw_content WHERE id = $1`, [item]), 0);
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [turn]), 0, 'the companion turn quoting the email goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND text LIKE '%Dr Lee%'`, []), 0, 'the thread reply quoting it goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND user_id = $1`, [p.user]), 1, 'a reply quoting their own entry stays');
+  assert.equal(await count(`reference_items WHERE id = $1`, [link]), 0);
+  assert.equal(await count(`assertions WHERE id = $1`, [orphan]), 0, 'the fact left with no evidence goes');
+  assert.equal(await count(`journal_messages WHERE role = 'retro' AND (text LIKE '%results%')`, []), 0, 'the replies citing the link and the orphaned fact go');
+  assert.deepEqual((await db.query<{ reply_state: string }>(`SELECT reply_state FROM journal_messages WHERE id IN ($1, $2, $3, $4) ORDER BY id`, [m1, m2, m3, m4])).rows.map((r) => r.reply_state), ['silent', 'done', 'silent', 'silent']);
+  await db.exec(`DROP TABLE journal_messages`);
+});
+
+test('(a, 160 P2) the delete dialog\'s promise: "removes it and what retro learned only from it": people, hypotheses, legacy insights and patterns', async () => {
+  const p = await person();
+  const e = await p.item('Had coffee with Sam and Alex; Priya called. Jordan too.');
+  const e2 = await p.item('Alex again at the gym');
+  const ent = (name: string) => one(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'person', $2) RETURNING id`, [p.user, name]);
+  const alias = (entity: string, ns: string, a: string) => db.query(`INSERT INTO entity_aliases (user_id, entity_id, namespace, alias) VALUES ($1, $2, $3, $4)`, [p.user, entity, ns, a]);
+  const factAbout = (subject: string, raw: string, predicate = 'skipped_or_avoided', object: Record<string, unknown> = { normalized: `x-${Math.random()}` }) =>
+    one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: p.user, subject_entity_id: subject, predicate, object_value: object, origin_key: `k-${Math.random()}`, evidence: [{ raw_content_id: raw, excerpt: 'x' }] })]);
+  const sam = await ent('Sam'); await alias(sam, 'journal:name', 'sam');
+  const alex = await ent('Alex'); await alias(alex, 'journal:name', 'alex');
+  const priya = await ent('Priya'); await alias(priya, 'journal:name', 'priya');
+  const jordan = await ent('Jordan'); await alias(jordan, 'journal:name', 'jordan'); await alias(jordan, 'email', 'jordan@example.com');
+  const fSam = await factAbout(sam, e);
+  await factAbout(alex, e); const fAlex2 = await factAbout(alex, e2);
+  await factAbout(p.self, e, 'mentioned_person', { text: 'Priya', normalized: 'priya' });
+  await factAbout(jordan, e);
+  // Hypotheses (149): one resting only on the entry's fact, one also on a fact from e2, one only on e2.
+  const hyp = (supports: unknown[]) => one(`INSERT INTO hypotheses (user_id, framework, question, rationale, supports) VALUES ($1, 'attachment', 'Do you lean on Sam?', 'you mention Sam', $2::jsonb) RETURNING id`, [p.user, JSON.stringify(supports)]);
+  const hOnly = await hyp([{ kind: 'fact', id: fSam }]);
+  const hMixed = await hyp([{ kind: 'fact', id: fSam }, { kind: 'fact', id: fAlex2 }]);
+  const hOther = await hyp([{ kind: 'fact', id: fAlex2 }]);
+  // Legacy pipeline: observations from each entry, insights on them, a pattern on an insight.
+  const goal = await one(`INSERT INTO goals (user_id, title) VALUES ($1, 'Be social') RETURNING id`, [p.user]);
+  const obs = (raw: string) => one(`INSERT INTO observations (user_id, goal_id, raw_content_id, content, reason_why, observation_date) VALUES ($1, $2, $3, 'saw Sam', 'why', now()) RETURNING id`, [p.user, goal, raw]);
+  const o1 = await obs(e), o2 = await obs(e2);
+  const insight = (ids: string[]) => one(`INSERT INTO insights (user_id, goal_id, title, content, evidence_summary, supporting_observation_ids) VALUES ($1, $2, 'Sam matters', 'You see Sam', 'two coffees', $3::uuid[]) RETURNING id`, [p.user, goal, ids]);
+  const i1 = await insight([o1]), i2 = await insight([o1, o2]);
+  const pat = await one(`INSERT INTO patterns (user_id, title, description, pattern_type, supporting_insight_ids) VALUES ($1, 'Sam weekly', 'You see Sam weekly', 'habit', $2::uuid[]) RETURNING id`, [p.user, [i1]]);
+  // A companion turn that cited the hypothesis: its id joins the swept set.
+  const turn = await p.turn('companion', 'Do you lean on Sam?', null, '2026-11-01T09:00:00.001Z', [{ kind: 'hypothesis', id: hOnly }]);
+
+  // An understanding document, so the forget leaves its tombstone (F265).
+  await db.query(`INSERT INTO user_understanding (user_id, version, document, inference_ids_at_version, generation_notes) VALUES ($1, 1, '{"identity_core": "Likes coffee."}'::jsonb, '{}', 'v1')`, [p.user]);
+
+  await forget(p.user, e);
+
+  assert.equal(await count(`entities WHERE id = $1`, [sam]), 0, 'Sam, named only in the deleted entry, goes');
+  assert.equal(await count(`entity_aliases WHERE entity_id = $1`, [sam]), 0);
+  assert.equal(await count(`entities WHERE id = $1`, [priya]), 0, 'a mentioned person, found by the journal alias, goes');
+  assert.equal(await count(`entities WHERE id = $1`, [alex]), 1, 'Alex, also in another live entry, stays');
+  assert.equal(await count(`entities WHERE id = $1`, [jordan]), 1, 'Jordan, also known from an email source, stays');
+  assert.equal(await count(`entity_aliases WHERE entity_id = $1`, [jordan]), 2);
+  assert.equal(await count(`entities WHERE id = $1`, [p.self]), 1, 'the person themself stays');
+  assert.equal(await count(`hypotheses WHERE id = $1`, [hOnly]), 0, 'a hypothesis resting only on the entry goes');
+  assert.deepEqual((await db.query<{ supports: unknown }>(`SELECT supports FROM hypotheses WHERE id = $1`, [hMixed])).rows[0]!.supports, [{ kind: 'fact', id: fAlex2 }], 'a mixed one keeps only its live support');
+  assert.equal(await count(`hypotheses WHERE id = $1`, [hOther]), 1);
+  assert.equal(await count(`insights WHERE id = $1`, [i1]), 0, 'a legacy insight only on the entry\'s observation goes');
+  assert.deepEqual((await db.query<{ ids: string[] }>(`SELECT supporting_observation_ids::text[] AS ids FROM insights WHERE id = $1`, [i2])).rows[0]!.ids, [o2]);
+  assert.equal(await count(`patterns WHERE id = $1`, [pat]), 0, 'a legacy pattern only on that insight goes');
+  assert.equal(await count(`conversation_turns WHERE id = $1`, [turn]), 0, 'a reply citing the deleted hypothesis is swept');
+  // The promise as the dialog now makes it (F265): it's gone, and Retro remembers that it was removed.
+  const doc = (await db.query<{ document: { forgotten: Array<{ at: string; reason: string; claims: string[] }> } }>(
+    `SELECT document FROM user_understanding WHERE user_id = $1 ORDER BY version DESC LIMIT 1`, [p.user])).rows[0]!.document;
+  const tomb = doc.forgotten.at(-1)!;
+  assert.equal(tomb.reason, 'user_deleted_entry');
+  assert.ok(!Number.isNaN(Date.parse(tomb.at)));
+  assert.ok(tomb.claims.includes('Sam') && tomb.claims.includes('Priya'), 'the people that went are in the gist');
+  assert.ok(tomb.claims.includes('Do you lean on Sam?'), 'so is the hypothesis that went');
+  assert.ok(!tomb.claims.includes('Alex') && !tomb.claims.includes('Jordan'), 'nothing that stayed');
+  assert.ok(!JSON.stringify(doc.forgotten).includes('Had coffee with Sam'), 'no entry text beyond the one-line gist');
+});
+
+test('(160 review 6 L19/G1, probe r6-2) a person kept only by a live mention stays, whatever whitespace the model put round the name', async () => {
+  const p = await person();
+  const e = await p.item('Priya called.');
+  const e2 = await p.item('Lunch with Priya.');
+  const priya = await one(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'person', 'Priya') RETURNING id`, [p.user]);
+  await db.query(`INSERT INTO entity_aliases (user_id, entity_id, namespace, alias) VALUES ($1, $2, 'journal:name', 'priya')`, [p.user, priya]);
+  const mention = (raw: string, text: string) => one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: p.user, subject_entity_id: p.self, predicate: 'mentioned_person',
+    object_value: { text, normalized: 'priya' }, origin_key: `k-${key()}`, evidence: [{ raw_content_id: raw, excerpt: 'x' }] })]);
+  await mention(e, 'Priya');
+  await mention(e2, 'Priya\n');            // the live mention, with a trailing newline (JS trim strips it; btrim did not)
+  await forget(p.user, e);
+  assert.equal(await count(`entities WHERE id = $1`, [priya]), 1, 'Priya stays: another live entry still mentions her');
+  assert.equal(await count(`entity_aliases WHERE entity_id = $1`, [priya]), 1);
+  // And with no live mention left, she goes.
+  const q = await person();
+  const e3 = await q.item('Priya called.');
+  const solo = await one(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'person', 'Priya') RETURNING id`, [q.user]);
+  await db.query(`INSERT INTO entity_aliases (user_id, entity_id, namespace, alias) VALUES ($1, $2, 'journal:name', 'priya')`, [q.user, solo]);
+  await one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: q.user, subject_entity_id: q.self, predicate: 'mentioned_person',
+    object_value: { text: '\tPriya ', normalized: 'priya' }, origin_key: `k-${key()}`, evidence: [{ raw_content_id: e3, excerpt: 'x' }] })]);
+  await forget(q.user, e3);
+  assert.equal(await count(`entities WHERE id = $1`, [solo]), 0, 'found through the same key, so she goes when only the deleted entry named her');
+});
+
+test('(160 review 6 L20, probe r6-3) a support with no id never counts as gone: unrelated hypotheses and insights stay, the malformed element is kept', async () => {
+  const p = await person();
+  const e = await p.item('anything');
+  await p.fact([{ raw_content_id: e, excerpt: 'anything' }]);
+  const h = await one(`INSERT INTO hypotheses (user_id, framework, question, supports) VALUES ($1, 'x', 'Unrelated question?', '[{"kind":"fact"}]'::jsonb) RETURNING id`, [p.user]);
+  const goal = await one(`INSERT INTO goals (user_id, title) VALUES ($1, 'g') RETURNING id`, [p.user]);
+  const o = await one(`INSERT INTO observations (user_id, goal_id, raw_content_id, content, reason_why, observation_date) VALUES ($1, $2, $3, 'x', 'y', now()) RETURNING id`, [p.user, goal, e]);
+  const i = await one(`INSERT INTO insights (user_id, goal_id, title, content, evidence_summary, supporting_observation_ids) VALUES ($1, $2, 't', 'c', 'e', ARRAY[NULL, $3]::uuid[]) RETURNING id`, [p.user, goal, o]);
+  await db.query(`INSERT INTO user_understanding (user_id, version, document, inference_ids_at_version, generation_notes) VALUES ($1, 1, '{}'::jsonb, '{}', 'v1')`, [p.user]);
+  await forget(p.user, e);
+  assert.deepEqual((await db.query<{ supports: unknown }>(`SELECT supports FROM hypotheses WHERE id = $1`, [h])).rows[0]?.supports, [{ kind: 'fact' }], 'the unrelated hypothesis stays, untouched');
+  assert.deepEqual((await db.query<{ ids: Array<string | null> }>(`SELECT supporting_observation_ids::text[] AS ids FROM insights WHERE id = $1`, [i])).rows[0]?.ids, [null], 'the NULL is not "gone": the insight stays, the deleted observation leaves it');
+  const doc = (await db.query<{ document: { forgotten?: Array<{ claims: string[] }> } }>(`SELECT document FROM user_understanding WHERE user_id = $1 ORDER BY version DESC LIMIT 1`, [p.user])).rows[0]!.document;
+  assert.ok(!JSON.stringify(doc).includes('Unrelated question?'), 'and its question is not written into the tombstone');
+});
+
+test('(160 review 6 G2) the source delete locks its entries before it deletes anything that hangs off them (L16)', async () => {
+  const { rows: [fn] } = await db.query<{ body: string }>(`SELECT pg_get_functiondef('delete_integration_connection_data'::regproc) AS body`);
+  const lock = fn!.body.search(/FROM raw_content[^;]*ORDER BY id FOR UPDATE/);
+  assert.ok(lock > 0, 'the entries are locked in id order');
+  assert.ok(lock < fn!.body.indexOf('DELETE FROM'), 'before the first delete');
 });
 
 test('(a) a retired claim whose words came only from the entry goes too, and what rested on it', async () => {
@@ -526,6 +732,40 @@ test('(f) every table that references raw_content is handled by forget_entry or 
   assert.ok(kept.has('goal_candidates') && /founder question/.test(KEPT_ON_FORGET.goal_candidates!), 'goal_candidates is neither kept with the founder question nor handled');
 });
 
+test('(f, security sweep P2) tables derived by evidence links, not only by foreign keys to raw_content, are handled or kept by rule', async () => {
+  // (1) a jsonb / uuid[] column that holds the ids something rests on;
+  const { rows: linkCols } = await db.query<{ t: string }>(`
+    SELECT DISTINCT c.table_name AS t FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_schema, table_name)
+     WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.data_type IN ('jsonb', 'ARRAY')
+       AND c.column_name ~ '(support|used|evidence|source_ids|cites|raw_content_ids|assertion_ids|observation_ids|insight_ids)'`);
+  // (2) a table a claim table references (an entity a fact names, built with it), and (3) a table that keeps
+  // a non-cascading reference to a claim (it outlives the claim).
+  const { rows: fks } = await db.query<{ a: string; b: string; del: string }>(`
+    SELECT c.conrelid::regclass::text AS a, c.confrelid::regclass::text AS b, c.confdeltype::text AS del FROM pg_constraint c WHERE c.contype = 'f'`);
+  const bare = (t: string) => t.replace(/^public\./, '');
+  const claims = new Set(CLAIM_TABLES);
+  const derived = new Set<string>(linkCols.map((r) => r.t));
+  for (const f of fks) {
+    if (claims.has(bare(f.a))) derived.add(bare(f.b));
+    if (claims.has(bare(f.b)) && f.del !== 'c') derived.add(bare(f.a));
+  }
+  for (const c of claims) derived.add(c);
+  const handled = new Set(HANDLED_ON_FORGET), kept = new Set(Object.keys(KEPT_ON_FORGET)), linked = new Set(Object.keys(LINKED_NOT_DERIVED));
+  const unclassified = [...derived].filter((t) => !handled.has(t) && !kept.has(t) && !linked.has(t)).sort();
+  assert.deepEqual(unclassified, [], `derived by an evidence link but neither handled, kept by rule nor listed as not derived: ${unclassified.join(', ')}`);
+  for (const t of ['entities', 'entity_aliases', 'hypotheses']) assert.ok(handled.has(t), `${t} is handled (security sweep P2)`);
+  for (const [t, reason] of Object.entries(LINKED_NOT_DERIVED)) assert.ok(reason.length > 10 && !handled.has(t), `${t} needs a reason`);
+  // A future table with an evidence column is caught too.
+  await db.exec(`CREATE TABLE forget_link_probe (id serial PRIMARY KEY, user_id uuid, supports jsonb)`);
+  try {
+    const { rows } = await db.query<{ t: string }>(`SELECT DISTINCT table_name AS t FROM information_schema.columns WHERE table_schema = 'public' AND data_type = 'jsonb' AND column_name ~ 'support'`);
+    assert.ok(rows.some((r) => r.t === 'forget_link_probe'));
+  } finally {
+    await db.exec('DROP TABLE forget_link_probe');
+  }
+});
+
 test('(f) a future table referencing raw_content fails the sweep until it is handled', async () => {
   await db.exec(`CREATE TABLE forget_sweep_probe (id serial PRIMARY KEY, raw_content_id uuid REFERENCES raw_content(id))`);
   try {
@@ -608,13 +848,14 @@ test('planForget: claims supported only through the entry are deleted; the rest 
 let server: Server;
 let base: string;
 const calls: Array<[string, string]> = [];
+const reasons: Array<string | undefined> = [];
 let next: ForgetReport;
 before(async () => {
   process.env.INTERNAL_API_SECRET = 'test-secret';
   const app = express();
   app.use(express.json());
   app.use('/users', requireInternalSecret, makeUsersRouter({
-    forgetEntry: async (userId, rawId) => { calls.push([userId, rawId]); return next; },
+    forgetEntry: async (userId, rawId, reason) => { calls.push([userId, rawId]); reasons.push(reason); return next; },
   }));
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
@@ -722,4 +963,13 @@ test('(goal_reads) deleting the whole person (account delete) leaves no read', a
   await seedRead(p.user, ['fact:a'], 'all gone');
   await db.query(`DELETE FROM users WHERE id = $1`, [p.user]);
   assert.equal(await count(`goal_reads WHERE user_id = $1`, [p.user]), 0);
+});
+
+test('(F265) the door passes the tombstone reason; none named is the default; an unknown one is a 400', async () => {
+  calls.length = 0; reasons.length = 0;
+  next = { forgotten: true, alreadyGone: false, deleted: { ...zeros }, weakened: 0, failedSteps: [] };
+  assert.equal((await post(`/users/${USER}/entries/${RAW}/forget`, { confirm: 'forget' })).status, 200);
+  assert.equal((await post(`/users/${USER}/entries/${RAW}/forget`, { confirm: 'forget', reason: 'user_said_wrong' })).status, 200);
+  assert.equal((await post(`/users/${USER}/entries/${RAW}/forget`, { confirm: 'forget', reason: 'because I said so' })).status, 400);
+  assert.deepEqual(reasons, [undefined, 'user_said_wrong']);
 });

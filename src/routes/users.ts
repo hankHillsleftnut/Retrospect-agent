@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { deleteEverything, type DeleteReport } from '../users/delete-everything';
-import { forgetEntry, type ForgetReport } from '../forget/entry';
+import { forgetEntry, FORGET_REASONS, type ForgetReason, type ForgetReport } from '../forget/entry';
 
 export interface UsersDeps {
   deleteEverything: (userId: string) => Promise<DeleteReport>;
-  forgetEntry: (userId: string, rawContentId: string) => Promise<ForgetReport>;
+  forgetEntry: (userId: string, rawContentId: string, reason?: ForgetReason) => Promise<ForgetReport>;
 }
 
 /**
@@ -13,7 +13,7 @@ export interface UsersDeps {
  * deletion (BE0.7) is the only caller, just before it deletes the `users` row.
  */
 export function makeUsersRouter(deps: Partial<UsersDeps> = {}): Router {
-  const d: UsersDeps = { deleteEverything: (userId) => deleteEverything(userId), forgetEntry: (userId, rawId) => forgetEntry(userId, rawId), ...deps };
+  const d: UsersDeps = { deleteEverything: (userId) => deleteEverything(userId), forgetEntry: (userId, rawId, reason) => forgetEntry(userId, rawId, undefined, reason), ...deps };
   const router = Router();
 
   /**
@@ -52,7 +52,10 @@ export function makeUsersRouter(deps: Partial<UsersDeps> = {}): Router {
     if (!ids.success) return res.status(400).json({ error: 'invalid id' });
     if (req.body?.confirm !== 'forget') return res.status(400).json({ error: 'confirm must be "forget"' });
     try {
-      const r = await d.forgetEntry(ids.data.userId, ids.data.rawContentId);
+      // The tombstone's reason (F265): one of four codes; none named is a deleted entry.
+      const reason = req.body?.reason;
+      if (reason !== undefined && !(FORGET_REASONS as readonly unknown[]).includes(reason)) return res.status(400).json({ error: 'unknown reason' });
+      const r = await d.forgetEntry(ids.data.userId, ids.data.rawContentId, reason as ForgetReason | undefined);
       const body = { forgotten: r.forgotten, alreadyGone: r.alreadyGone, deleted: r.deleted, weakened: r.weakened };
       if (r.failedSteps.length) return res.status(500).json({ ...body, failedSteps: r.failedSteps });
       return res.status(200).json(body);
