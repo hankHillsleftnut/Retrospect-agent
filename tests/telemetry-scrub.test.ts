@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Sentry from '@sentry/node';
-import { keptBreadcrumb, keptRequest, scrubEvent, scrubSpan, sentryOptions } from '../src/services/telemetry';
+import { keptBreadcrumb, keptRequest, scrubEvent, scrubSpan, sentryOptions, withoutRowValues } from '../src/services/telemetry';
 
 const ENTRY_TEXT = 'I told Priya about the move to Lisbon and cried after';
 const NAME = 'invented-person-' + 'name';
@@ -132,4 +132,13 @@ test('end to end: a console line before an error never reaches Sentry (f286)', a
   const all = sent.join('\n');
   assert.ok(all.includes('the brain probe broke today'));
   assert.equal(all.includes(handle), false, 'a console line reached Sentry');
+});
+
+test('PR #171 review: an error keeps its words and loses the row values Postgres put in it', () => {
+  const pg = `Create integration connection failed: duplicate key value violates unique constraint "entity_aliases_key" Key (user_id, alias)=(7, ${NAME}) already exists.`;
+  const event = scrubEvent({ message: pg, exception: { values: [{ value: pg }, { value: `null value in column "x". Failing row contains (1, ${NAME}, (a), null).` }, {}] } });
+  assert.equal(JSON.stringify(event).includes(NAME), false);
+  assert.match(event.exception.values[0]!.value!, /Create integration connection failed.*Key \(user_id, alias\)=\(…\) already exists/);
+  assert.match(event.exception.values[1]!.value!, /Failing row contains \(…\)/);
+  assert.equal(withoutRowValues('the brain probe broke today (again)'), 'the brain probe broke today (again)');
 });

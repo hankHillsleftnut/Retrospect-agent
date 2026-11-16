@@ -14,6 +14,9 @@ import { supabase } from '../src/db/supabase';
 import { defaultDisconnectDeps, disconnectConnection, type DisconnectDeps } from '../src/integrations/disconnect';
 import { revokeConnectionGrant, type RevokeDeps } from '../src/integrations/revoke';
 import { storeRefreshedCredentials } from '../src/connectors/oauth-http';
+import { processIntegrationBatch } from '../src/pipelines/integration-sync';
+import { executeJob } from '../src/jobs/integration-worker';
+import type { IntegrationJob } from '../src/types';
 
 let db: PGlite;
 before(async () => {
@@ -130,12 +133,80 @@ test('review L1: a sync already running when the person disconnects cannot write
   const writes: string[] = [];
   // Before the disconnect the refresh is stored (real status lookup, fake vault write).
   const real = async (id: string) => (await db.query<{ status: string }>(`SELECT status FROM integration_connections WHERE id = $1`, [id])).rows[0]?.status ?? null;
-  assert.equal(await storeRefreshedCredentials(context, { access_token: 'a' }, undefined, { status: real, store: async () => { writes.push('store'); } }), true);
+  assert.equal(await storeRefreshedCredentials(context, { access_token: 'a' }, undefined, { status: real, store: async () => { writes.push('store'); }, forget: async () => { writes.push('forget'); } }), true);
   await disconnectConnection(user, connection, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
   // The sync finishes its refresh after the disconnect: nothing is written, and the token stays gone.
-  assert.equal(await storeRefreshedCredentials(context, { access_token: 'b' }, undefined, { status: real, store: async () => { writes.push('store'); } }), false);
+  assert.equal(await storeRefreshedCredentials(context, { access_token: 'b' }, undefined, { status: real, store: async () => { writes.push('store'); }, forget: async () => { writes.push('forget'); } }), false);
   assert.equal(await storeRefreshedCredentials(context, { access_token: 'c' }, undefined), false, 'the default status lookup refuses too');
   assert.deepEqual(writes, ['store']);
   const { rows } = await db.query(`SELECT 1 FROM integration_credentials WHERE connection_id = $1`, [connection]);
   assert.equal(rows.length, 0);
+});
+
+const TOKEN_ROW = `INSERT INTO integration_credentials (user_id, connection_id, encrypted_credentials, encrypted_data_key, key_id) VALUES ($1, $2, 'sealed', 'sealed-key', 'k1')`;
+
+test('PR #171 review: a disconnect that lands while the refreshed token is being written leaves no token', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const context = { userId: user, connectionId: connection, providerId: 'google_docs', cursor: {}, payload: {} };
+  // The status check passes, then the disconnect runs inside the slow write, then the upsert lands.
+  const stored = await storeRefreshedCredentials(context, { access_token: 'a' }, undefined, {
+    status: async (id) => (await db.query<{ status: string }>(`SELECT status FROM integration_connections WHERE id = $1`, [id])).rows[0]?.status ?? null,
+    store: async () => {
+      await disconnectConnection(user, connection, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
+      await db.query(TOKEN_ROW, [user, connection]);
+    },
+    forget: defaultDisconnectDeps.deleteToken,
+  });
+  assert.equal(stored, false);
+  const { rows } = await db.query(`SELECT 1 FROM integration_credentials WHERE connection_id = $1`, [connection]);
+  assert.equal(rows.length, 0, 'the token the upsert put back is gone again');
+});
+
+test('PR #171 review: a sync that finishes after the disconnect does not reconnect the source', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const batch = { userId: user, providerId: 'google_docs', collectionMode: 'oauth_api' as const, runType: 'incremental_sync' as const, cursorBefore: {}, cursorAfter: { page: 2 }, items: [] };
+  // The disconnect lands mid-run: after the batch has loaded its connection, as its sync run row is made.
+  const from = supabase.from;
+  let landed = false;
+  Object.assign(supabase, { from: (table: string) => {
+    const builder = (from as unknown as (t: string) => Record<string, unknown>)(table);
+    if (table !== 'integration_sync_runs' || landed) return builder;
+    landed = true;
+    const insert = builder.insert as (...a: unknown[]) => unknown;
+    return { ...builder, insert: (...a: unknown[]) => {
+      const chain = insert.apply(builder, a) as { select: (c: string) => { single: () => Promise<unknown> } };
+      return { select: (c: string) => ({ single: async () => {
+        await disconnectConnection(user, connection, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
+        return chain.select(c).single();
+      } }) };
+    } };
+  } });
+  try {
+    await processIntegrationBatch(batch as never);
+  } finally {
+    Object.assign(supabase, { from });
+  }
+  assert.equal(landed, true);
+  const status = async () => (await db.query<{ status: string; disconnected_at: string | null }>(`SELECT status, disconnected_at FROM integration_connections WHERE id = $1`, [connection])).rows[0]!;
+  assert.equal((await status()).status, 'disconnected');
+  assert.notEqual((await status()).disconnected_at, null);
+  // And a later batch for the stopped source is refused whole: nothing comes in, nothing is reconnected.
+  await assert.rejects(processIntegrationBatch(batch as never), /Connection is disconnected/);
+  assert.equal((await status()).status, 'disconnected');
+  assert.notEqual((await status()).disconnected_at, null);
+});
+
+test('PR #171 review: a queued delete of the data survives the disconnect, and the worker still runs it', async () => {
+  const user = await insertUser(db);
+  const connection = await connectedSource(user);
+  const jobId = await one(`INSERT INTO integration_jobs (user_id, connection_id, job_type, status) VALUES ($1, $2, 'delete_connection_data', 'queued') RETURNING id`, [user, connection]);
+  await disconnectConnection(user, connection, withRevoke(async () => ({ revoked: 1, failed: 0, skipped: 0 })));
+  const { rows: jobs } = await db.query<{ job_type: string; status: string }>(`SELECT job_type, status FROM integration_jobs WHERE connection_id = $1 AND status IN ('queued', 'cancelled') ORDER BY job_type`, [connection]);
+  assert.deepEqual(jobs, [{ job_type: 'delete_connection_data', status: 'queued' }, { job_type: 'incremental_sync', status: 'cancelled' }]);
+
+  const job = (type: string) => ({ id: jobId, user_id: user, connection_id: connection, job_type: type, payload: {} }) as unknown as IntegrationJob;
+  await assert.rejects(executeJob(job('incremental_sync')), /Connection is disconnected/);
+  await executeJob(job('delete_connection_data'));
 });

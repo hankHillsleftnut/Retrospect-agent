@@ -94,6 +94,8 @@ export interface RefreshStoreDeps {
   /** The connection's status, or null when the row is gone. */
   status(connectionId: string): Promise<string | null>;
   store: typeof storeIntegrationCredentials;
+  /** Deletes the connection's stored token. */
+  forget(userId: string, connectionId: string): Promise<void>;
 }
 
 const defaultRefreshStoreDeps: RefreshStoreDeps = {
@@ -103,12 +105,19 @@ const defaultRefreshStoreDeps: RefreshStoreDeps = {
     return (data as { status?: string } | null)?.status ?? null;
   },
   store: storeIntegrationCredentials,
+  async forget(userId, connectionId) {
+    const { error } = await supabase.from(Tables.INTEGRATION_CREDENTIALS).delete().eq('connection_id', connectionId).eq('user_id', userId);
+    if (error) throw new Error(`delete stored token failed (${error.code ?? 'unknown'})`);
+  },
 };
 
 /**
  * A sync already running when the person disconnects must not write a refreshed token back after the
  * disconnect deleted it (security sweep review L1, F266). The connection is checked right before the write;
- * a disconnected or vanished one gets nothing stored (false).
+ * a disconnected or vanished one gets nothing stored (false). It is checked again after the write, because
+ * the write is slow (a key round trip, then an upsert) and a disconnect can land inside it: the upsert would
+ * put back the row the disconnect just deleted. The disconnect sets the status before it deletes the token,
+ * so the second check always sees it, and the token is deleted again (PR #171 review).
  */
 export async function storeRefreshedCredentials(
   context: ConnectorContext,
@@ -119,6 +128,11 @@ export async function storeRefreshedCredentials(
   const status = await deps.status(context.connectionId);
   if (status === null || status === 'disconnected') return false;
   await deps.store({ userId: context.userId, connectionId: context.connectionId, credentials, expiresAt });
+  const after = await deps.status(context.connectionId);
+  if (after === null || after === 'disconnected') {
+    await deps.forget(context.userId, context.connectionId);
+    return false;
+  }
   return true;
 }
 

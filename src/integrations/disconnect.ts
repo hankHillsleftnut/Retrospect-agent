@@ -6,7 +6,8 @@
  * In order:
  *   1. The connection is marked disconnected: the scheduler only syncs `connected` ones, and the worker
  *      refuses a job for a disconnected one.
- *   2. Its queued sync jobs are cancelled, so nothing already waiting runs.
+ *   2. Its queued jobs are cancelled, so nothing already waiting runs (all but a queued delete of its data,
+ *      which the person asked for and the worker still runs for a disconnected source).
  *   3. The grant is revoked at the provider (revokeConnectionGrant: a Google grant still used by another
  *      live Google connection is left alone, since revoking it would stop that one too).
  *   4. The stored token is deleted, whether or not the provider took the revoke, so it is never used again.
@@ -64,7 +65,8 @@ export const defaultDisconnectDeps: DisconnectDeps = {
   async cancelQueuedJobs(connectionId) {
     const { data, error } = await supabase.from(Tables.INTEGRATION_JOBS)
       .update({ status: 'cancelled' })
-      .eq('connection_id', connectionId).eq('status', 'queued')
+      // Only the sync work: a queued "delete this source's data" is the person's own request and still runs.
+      .eq('connection_id', connectionId).eq('status', 'queued').neq('job_type', 'delete_connection_data')
       .select('id');
     if (error) throw new Error(`cancel queued jobs failed (${error.code ?? 'unknown'})`);
     return (data ?? []).length;

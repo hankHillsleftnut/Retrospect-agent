@@ -6,8 +6,12 @@ type Env = Record<string, string | undefined>;
  * What a bug report (a Sentry event, transaction or span) from the brain may carry. Security sweep 15 Nov,
  * P1: the brain had no scrubbing at all. Its requests come from the backend and carry entry text, answers and
  * user ids in the body plus the internal secret in a header, and its supabase-js calls put names and emails
- * in query strings (`.eq('alias', <name>)`), which tracing records on fetch spans. Nothing is block-listed
- * here: everything is dropped except the fields named below.
+ * in query strings (`.eq('alias', <name>)`), which tracing records on fetch spans. For a request, a span and
+ * a breadcrumb nothing is block-listed: everything is dropped except the fields named below.
+ *
+ * Not allow-listed, and why: an event's error text (`exception.values[].value`, `message`) is kept so a bug
+ * can be read, minus the row values Postgres puts in it (`withoutRowValues`); `extra` and `tags` are kept
+ * whole, and may only ever carry ids (job, connection, worker), never text a person wrote.
  *
  * Three locks, each enough on its own:
  *   1. the HTTP integration never reads an incoming body (`maxIncomingRequestBodySize: 'none'`);
@@ -96,7 +100,18 @@ export function keptBreadcrumb<C extends Crumb>(crumb: C): C | null {
   if (crumb.data) crumb.data = keptData(crumb.data as Fields);
   return crumb;
 }
+/**
+ * An error's text without the row values Postgres writes into it: `Key (alias)=(Sam) already exists` keeps
+ * its column and loses the value, and `Failing row contains (…)` loses the row (PR #171 review).
+ */
+export function withoutRowValues(text: string): string {
+  return text
+    .replace(/\(([^()]*)\)=\((?:[^()]|\([^()]*\))*\)/g, '($1)=(…)')
+    .replace(/(Failing row contains )\(.*\)/gs, '$1(…)');
+}
 type Event = {
+  message?: string;
+  exception?: { values?: { value?: string }[] };
   transaction?: string;
   request?: object;
   spans?: Span[];
@@ -120,13 +135,17 @@ export function scrubSpan<T extends Span>(span: T): T {
   return span;
 }
 
-/** Every event and transaction goes through here: request, spans, trace and breadcrumbs. */
+/** Every event and transaction goes through here: request, spans, trace, breadcrumbs and error text. */
 export function scrubEvent<T extends Event>(event: T): T {
   if (event.transaction !== undefined) event.transaction = withoutQuery(event.transaction);
   if (event.request) event.request = keptRequest(event.request);
   for (const span of event.spans ?? []) scrubSpan(span);
   if (event.contexts?.trace) scrubSpan(event.contexts.trace);
   if (event.breadcrumbs) event.breadcrumbs = event.breadcrumbs.map(keptBreadcrumb).filter((c): c is Crumb => c !== null);
+  if (typeof event.message === 'string') event.message = withoutRowValues(event.message);
+  for (const thrown of event.exception?.values ?? []) {
+    if (typeof thrown.value === 'string') thrown.value = withoutRowValues(thrown.value);
+  }
   return event;
 }
 
