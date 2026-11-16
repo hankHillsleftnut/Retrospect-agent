@@ -35,6 +35,8 @@ const RETRO_WORDS = 'You always crash after big launches.';
 let db: PGlite;
 before(async () => {
   ({ db } = await freshDatabase());
+  // The app's deletion tombstones (app 034/044), which brain 165's linked begin and save read.
+  await db.exec(`CREATE TABLE entry_tombstones (user_id uuid NOT NULL REFERENCES users(id), entry_id uuid NOT NULL, client_entry_id text, deleted_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (user_id, entry_id))`);
   const fake = supabaseOnPglite(db);
   Object.assign(supabase, { from: fake.from, rpc: fake.rpc });
 });

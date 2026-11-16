@@ -13,6 +13,7 @@ import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { usageLines } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 import { searchPerson, type SearchHit } from '../search/search';
+import { trustOfItems } from '../search/answer';
 import { readUnderstanding, type UnderstandingContract } from '../understanding/read';
 import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
@@ -68,7 +69,7 @@ First decide what they're doing:
 Rules: at most BUDGET sentences, short, spoken. Never repeat what they just told you as if you'd noticed it. Never therapeutic-generic, never flattery. Every sentence that says something about them cites the context numbers it rests on, like [2]. Don't bring up anything they didn't ask about unless it truly helps right now.
 Reply with JSON only: {"intent":"fyi|question|correction|chat","sentences":["... [1]"]}`;
 
-type Turn = { role: 'person' | 'companion'; text: string; created_at: string; raw_content_id?: string | null };
+type Turn = { id?: string; raw_content_id?: string | null; role: 'person' | 'companion'; text: string; created_at: string };
 type Raw = { intent?: unknown; sentences?: unknown };
 type Model = (system: string, prompt: string) => Promise<{ data: Raw; usage: ClaudeUsage }>;
 /**
@@ -128,6 +129,22 @@ export function rpcThreadContext(db: typeof supabase): ThreadContextReader {
 const RAW_KINDS = new Set(['entry', 'item', 'raw_content']);
 /** PostgREST / Postgres: the function isn't on this database (brain 160 not applied). */
 const MISSING_FUNCTION = new Set(['PGRST202', '42883']);
+
+/** A retryable persistence failure. No database message or cause can carry their words out. */
+export class ConversationPersistenceError extends Error {
+  readonly code: string;
+  constructor(readonly stage: 'begin' | 'save', code: unknown, readonly cost: CostLine[] = []) {
+    super('conversation_persistence_failed');
+    this.name = 'ConversationPersistenceError';
+    this.code = typeof code === 'string' && /^(?:[A-Z0-9]{5}|PGRST[0-9]{3})$/.test(code) ? code : 'unknown';
+  }
+}
+
+async function callPersistence<T>(stage: 'begin' | 'save', run: () => PromiseLike<T>, cost: CostLine[] = []): Promise<T> {
+  try { return await run(); }
+  catch { throw new ConversationPersistenceError(stage, 'unknown', cost); }
+}
+
 const asks = (t: string) => /\?\s*$/.test(t.trim()) || /^(what|when|where|why|how|who|which|did|do|does|is|are|was|were|can|could|should|have|has)\b/i.test(t.trim());
 const CITE = /\[(\d+)\]/g;
 
@@ -145,7 +162,7 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
@@ -162,13 +179,10 @@ export async function converse(userId: string, text: string, options: { now?: Da
   });
 
   // Their words are theirs: saved like anything they send, so the brain reads them. When the backend
-  // already stored them (a journal message, BR1), that entry is used and nothing is saved twice.
+  // already stored them (a journal message, BR1), that entry is used and nothing is saved twice, so
+  // forgetting the entry (forget_entry) takes these turns and the reply too (1P review H1, f288).
   let raw: { id: string } | null = null;
-  if (options.rawContentId) {
-    const { data: own } = await db.from(Tables.RAW_CONTENT).select('id').eq('id', options.rawContentId).eq('user_id', userId).maybeSingle();
-    if (!own) throw new NotTheirEntryError();
-    raw = own as { id: string };
-  }
+  let personTurnId: string | undefined;
 
   // A journal thread's own turns (app migration 041), each marked as theirs or Retro's. Read before
   // anything is written: if it can't be read, nothing was saved and the backend simply asks again
@@ -179,11 +193,20 @@ export async function converse(userId: string, text: string, options: { now?: Da
     if (!threadTurns) throw new ThreadContextUnavailableError();
   }
 
-  if (!options.rawContentId) {
+  if (options.rawContentId) {
+    // Ownership, the app's deletion tombstone, and the person insert are one transaction (brain 165).
+    const { data, error } = await callPersistence('begin', () => db.rpc('conversation_entry_begin', { p_user: userId, p_raw: options.rawContentId, p_text: text, p_created_at: now.toISOString(), p_client_turn_id: options.clientTurnId ?? null }));
+    if (error) throw new ConversationPersistenceError('begin', error.code);
+    if (!data || typeof data.accepted !== 'boolean') throw new ConversationPersistenceError('begin', 'unknown');
+    if (!data.accepted) throw new NotTheirEntryError();
+    if (typeof data.id !== 'string' || !data.id) throw new ConversationPersistenceError('begin', 'unknown');
+    raw = { id: options.rawContentId };
+    personTurnId = data.id;
+  } else {
     const { data: inserted } = await db.from(Tables.RAW_CONTENT).insert({ user_id: userId, content_type: 'conversation', content: text, authorship: 'self', trust_class: 'own_words' }).select('id').single();
     raw = inserted as { id: string } | null;
+    await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: raw?.id ?? null, created_at: now.toISOString() });
   }
-  await db.from('conversation_turns').insert({ user_id: userId, role: 'person', text, raw_content_id: raw?.id ?? null, created_at: now.toISOString() });
 
   const history = threadTurns ? threadHistory(threadTurns) : null;
   let turns: Turn[];
@@ -191,14 +214,14 @@ export async function converse(userId: string, text: string, options: { now?: Da
     turns = history.turns.map((t) => ({ role: t.role === 'person' ? 'person' : 'companion', text: t.text, created_at: t.at }));
   } else {
     const since = new Date(now.getTime() - WORKING_MEMORY_HOURS * 3600e3).toISOString();
-    const { data: turnRows } = await db.from('conversation_turns').select('role,text,created_at,raw_content_id').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
+    const { data: turnRows } = await db.from('conversation_turns').select('id,role,text,raw_content_id,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
     turns = (turnRows ?? []) as Turn[];
   }
   try {
     return await reply();
   } catch (err) {
-    // Past the deadline nothing is saved: the backend calls the turn silent after its own longer wait (review L7).
-    if (err instanceof DeadlineError) { console.warn('[conversation] reply ran past its deadline; nothing saved'); return result({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero); }
+    // Past the deadline nothing is said: the backend calls the turn silent after its own longer wait (review L7).
+    if (err instanceof DeadlineError) { console.warn('[conversation] reply ran past its deadline; nothing saved'); return silent(result({ intent: 'chat', reply: '', cut: [], used: [] }, zero, zero)); }
     throw err;
   } finally {
     for (const clear of pending) clear();
@@ -209,13 +232,17 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const contract = options.contract ?? await readUnderstanding(userId, db);
   // Their message was just saved; it is not context about itself.
   const thisRaw = (raw as { id: string } | null)?.id;
-  const hits = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
+  const found = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
+  // Search returns no trust, so each item's is looked up here (#170). A lookup that fails leaves it unknown, and unknown stays out.
+  const trustOf = await (options.trustOf ?? trustOfItems)(found.filter((h) => h.kind === 'item').map((h) => h.id)).catch(() => new Map<string, string>());
+  const hits = found.map((h) => (h.kind === 'item' ? { ...h, trust: trustOf.get(h.id) ?? null } : h));
   // What they said earlier is their own words, so it can be cited like anything else. Retro's own
   // turns are never numbered here: its words are not evidence about them (migration 150).
   const ctx = [...buildContext(contract, hits, theyAsked)];
   // Their earlier words are cited by the entry behind them, and only then (reviews H1, M3): forgetting
   // that entry finds every reply that quoted it (the backend's journal_replies_forget, brain 159/160).
-  // A turn with no entry id can't be found by a forget, so it is never numbered context.
+  // A turn with no entry id can't be found by a forget, so it is never numbered context (and never
+  // cited by an uncheckable timestamp, linked to a backend entry or not).
   if (history) {
     for (const t of history.turns) if (t.role === 'person' && t.entryId) ctx.push({ n: ctx.length + 1, kind: 'entry', id: t.entryId, text: `(they said earlier in this thread) ${t.text}` });
   } else {
@@ -233,7 +260,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
 
   // The new message is named on its own: turn order in the history can tie, and replying to the wrong one is the worst kind of forgetting.
   // A thread's turns are all before the new message (thread_context reads before its position).
-  const earlier = history ? turns : turns.filter((t, i) => !(t.role === 'person' && t.text === text && i === turns.map((x) => x.text).lastIndexOf(text)));
+  const earlier = history ? turns : turns.filter((t, i) => personTurnId ? t.id !== personTurnId : !(t.role === 'person' && t.text === text && i === turns.map((x) => x.text).lastIndexOf(text)));
   const heading = history ? 'EARLIER IN THIS THREAD' : 'EARLIER TODAY';
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
   const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
@@ -289,11 +316,36 @@ export async function converse(userId: string, text: string, options: { now?: Da
     return ids.some((id) => !have.has(id));
   }
 
+  /**
+   * Nothing is said. With a backend entry and its request key (brain 165) that is still an outcome:
+   * the person's turn is marked complete with no reply, so recovery can tell silence from an
+   * unfinished save.
+   */
+  async function silent(r: ConverseResult): Promise<ConverseResult> {
+    const quiet = { ...r, reply: '', used: [] as ConverseResult['used'] };
+    if (options.rawContentId && raw && personTurnId) {
+      const { data, error } = await callPersistence('save', () => db.rpc('conversation_entry_reply_save', { p_user: userId, p_text: '', p_used: [], p_raw: raw!.id, p_created_at: new Date(now.getTime() + 1).toISOString(), p_person: personTurnId }), r.cost);
+      if (error) throw new ConversationPersistenceError('save', error.code, r.cost);
+      if (!data || typeof data.saved !== 'boolean') throw new ConversationPersistenceError('save', 'unknown', r.cost);
+      if (!data.saved) return { ...quiet, cut: [] };
+    }
+    return quiet;
+  }
+
   async function save(partial: Omit<ConverseResult, 'usage' | 'cost'>, writer: ClaudeUsage, guard: ClaudeUsage): Promise<ConverseResult> {
     const r = result(partial, writer, guard);
-    if (!r.reply) return r;
+    if (!r.reply) return silent(r);
     // Past the deadline the backend may already have called this turn silent: nothing is saved (review L7).
-    if (Date.now() >= deadlineAt) { console.warn('[conversation] reply finished past its deadline; nothing saved'); return { ...r, reply: '', used: [] }; }
+    if (Date.now() >= deadlineAt) { console.warn('[conversation] reply finished past its deadline; nothing saved'); return silent(r); }
+    if (options.rawContentId && raw) {
+      // Linked to a backend entry: brain 165 checks the app's deletion tombstone, saves through 160's
+      // conversation_reply_save (every citation checked under forget_entry's lock) and marks the
+      // person's turn complete, all in one transaction. A failure is retryable, never a half-saved turn.
+      const { data, error } = await callPersistence('save', () => db.rpc('conversation_entry_reply_save', { p_user: userId, p_text: r.reply, p_used: r.used, p_raw: raw!.id, p_created_at: new Date(now.getTime() + 1).toISOString(), p_person: personTurnId }), r.cost);
+      if (error) throw new ConversationPersistenceError('save', error.code, r.cost);
+      if (!data || typeof data.saved !== 'boolean') throw new ConversationPersistenceError('save', 'unknown', r.cost);
+      return data.saved ? r : { ...r, reply: '', used: [], cut: [] };
+    }
     // An entry or claim it quotes may have been deleted while it was being written (reviews H1b, 3 M4):
     // the reply would repeat words the person took back. Its own words are kept for working memory
     // only, never read as facts about the person. With a backend entry (BR1) the reply is stamped with
@@ -301,8 +353,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
     // Saved through brain 160's conversation_reply_save: the check and the insert in one transaction
     // under forget_entry's own lock, so a forget either came first (nothing saved) or sweeps this turn.
     const dropped = { ...r, reply: '', used: [] as ConverseResult['used'] };
-    const stamp = options.rawContentId && raw ? raw.id : null;
-    const atomic = await db.rpc('conversation_reply_save', { p_user: userId, p_text: r.reply, p_used: r.used, p_raw: stamp, p_created_at: new Date(now.getTime() + 1).toISOString() });
+    const atomic = await db.rpc('conversation_reply_save', { p_user: userId, p_text: r.reply, p_used: r.used, p_raw: null, p_created_at: new Date(now.getTime() + 1).toISOString() });
     if (!atomic.error) return (atomic.data as { saved?: unknown } | null)?.saved === true ? r : dropped;
     if (!MISSING_FUNCTION.has(String((atomic.error as { code?: unknown }).code ?? ''))) { console.warn('[conversation] reply save failed; nothing saved'); return dropped; }
     // Before 160 is applied: check, insert, check again (a narrow gap remains; review 3 M4).

@@ -35,5 +35,10 @@ test('machine senders are recognised', () => {
 });
 
 test('an unknown content type is never trusted as their own words', () => {
-  assert.equal(classifyTrust({ content_type: 'something_new' }).trustClass, 'third_party');
+  // The strict default (kept after review R2, 14 Nov): no rule means someone else's, whatever the row claims.
+  for (const authorship of [undefined, 'self', 'unknown', 'other']) {
+    const v = classifyTrust({ content_type: 'something_new', authorship });
+    assert.equal(v.trustClass, 'third_party');
+    assert.equal(v.mayClaimInnerLife, false);
+  }
 });

@@ -19,6 +19,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { toSecondPerson } from '../text/second-person';
 import { vetCitations, MAX_ANSWER_CHARS, ITEM_PREVIEW_CHARS, type DroppedCitation, type PoolItem, type Question, type VettedEvidence } from './first-pass';
 
 export interface CurrentAnswer {
@@ -136,7 +137,7 @@ Rules:
 2. For items marked THEIR WORDS, copy a short exact quote (under 25 words), character for character. Quotes are checked; a paraphrase is discarded.
 3. OWN WORDS ONLY questions can only be answered from THEIR WORDS items.
 4. A zero or missing reading in a health or screen-time record means "not recorded", never "none".
-5. Answers are one or two plain sentences, specific, third person, no hedging words, never clinical, never presenting an inference as something they said. Refer to the person as "they" unless their own words state their pronouns. Never mention item handles (E1, E2, ...) in the answer text; they belong only in "evidence".
+5. Answers are one or two plain sentences, specific, said to the person in the second person ("You work as a product designer."), no hedging words, never clinical, never presenting an inference as something they said. Never call the person "they", "he", "she", "the user" or by name; "they" is only for other people in their life. Never mention item handles (E1, E2, ...) in the answer text; they belong only in "evidence".
 6. Prefer "unchanged" to a strained connection. Only cite what genuinely bears on the question.
 
 Return STRICT JSON only:
@@ -157,7 +158,7 @@ export function buildResearchPrompt(state: QuestionState, pool: PoolItem[]): str
   const line = (i: PoolItem) =>
     `${i.handle} · ${i.ownWords ? 'THEIR WORDS' : 'RECORD'} · ${i.label}\n${i.text.slice(0, ITEM_PREVIEW_CHARS)}`;
   const current = state.current
-    ? `## Current answer\n${state.current.answer}\n\n### It rests on\n${pool.slice(0, existing).map(line).join('\n\n')}`
+    ? `## Current answer\n${toSecondPerson(state.current.answer)}\n\n### It rests on\n${pool.slice(0, existing).map(line).join('\n\n')}`
     : '## Current answer\nNone yet.';
   const split = state.competing > 1 ? `\n\n(There are ${state.competing} competing answers; the evidence is already split.)` : '';
   return `# Question ${q.id}: ${q.text}${q.requiresOwnWords ? '  [OWN WORDS ONLY]' : ''}\n\n${current}${split}\n\n## New since last looked (${pool.length - existing} items)\n\n${pool.slice(existing).map(line).join('\n\n')}\n\nReturn STRICT JSON.`;
@@ -173,7 +174,8 @@ export type ResearchAction =
 export function vetResearch(state: QuestionState, pool: PoolItem[], reply: Record<string, unknown>): ResearchAction {
   const verdict = String(reply?.verdict ?? '');
   const byHandle = new Map(pool.map((i) => [i.handle, i]));
-  const text = typeof reply?.answer === 'string' ? reply.answer.trim().slice(0, MAX_ANSWER_CHARS) : '';
+  // Preserve the model's pronouns; changing them can change a cited fact.
+  const text = typeof reply?.answer === 'string' ? toSecondPerson(reply.answer.trim()).slice(0, MAX_ANSWER_CHARS) : '';
 
   if (verdict === 'unchanged' || verdict === 'no_basis') return { kind: verdict, dropped: [] };
 

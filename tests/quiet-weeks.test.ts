@@ -168,3 +168,13 @@ test('a made episode answers its id, its plan and the guard, with the signed aud
   assert.deepEqual(res.body.guard, { sentences: 4, kept: 3, cut: 1 });
   assert.deepEqual(res.body.audio, { url: 'https://signed/podcasts/u/t1.mp3', expiresAt: '2026-10-22T13:00:00.000Z' });
 });
+
+test('change 14: a script that still reads out internals fails the run before any summary, voice or episode', async () => {
+  const userId = await insertUser(db);
+  const d = deps(livelyContract, {
+    write: async (plan) => ({ title: 't', sections: plan.items.map((i) => ({ id: i.id, register: i.register, kept: ['You skip the run after a late Friday.', 'I\'m 45% sure of that, from 2 independent sources, so call it a'], cut: [] })), stats: { sentences: 2, kept: 2, cut: 0, sectionsWithEvidence: 1, sections: 1, words: 20 }, usage: { writer: u, guard: u } }),
+  });
+  await assert.rejects(runPodcastV2({ userId }, d), /script not fit to speak: internals, mid_sentence/);
+  assert.deepEqual(d.calls, ['gather', 'hypotheses'], 'no summary, no embedding, no voice');
+  assert.equal(await episodesOf(userId), 0);
+});

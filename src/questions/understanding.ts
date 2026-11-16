@@ -13,6 +13,7 @@
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
+import { surenessWords } from '../writer/spoken-check';
 
 export interface KnownAnswer {
   questionId: number;
@@ -114,16 +115,18 @@ export function formatUnderstanding(u: Understanding | null): string {
   const lines = u.speaking
     .filter((d) => d.answers.length > 0)
     .map((d) => `## ${d.label}\n${d.answers.map((a) => {
-      const how = a.confirmed ? 'they confirmed this' : `confidence ${a.confidence.toFixed(2)}, ${a.sources} independent source${a.sources === 1 ? '' : 's'}`;
+      // Words, never the number: a writer handed "confidence 0.45, 2 independent sources" reads it out (change 14).
+      const w = surenessWords(a.confidence, a.sources, a.confirmed);
+      const how = a.confirmed ? 'they confirmed this' : `${w.sure}${w.seen ? `; it has come up ${w.seen}` : ''}`;
       const split = a.alternatives.length ? `\n    Evidence is split; it also supports: ${a.alternatives.map((x) => `"${x}"`).join('; ')}. Say so rather than choosing.` : '';
       return `  - ${a.question} ${a.answer} (${how})${split}`;
     }).join('\n')}`)
     .join('\n\n');
 
-  const silent = u.silent.map((s) => `  - ${s.label} (${Math.round(s.coverage * 100)}% understood; needs ${Math.round(s.needed * 100)}%)`).join('\n');
+  const silent = u.silent.map((s) => `  - ${s.label}`).join('\n');
 
   return `# WHAT WE KNOW, WITH EVIDENCE
-These are the product's current answers about this person, each backed by counted evidence from their own data. Treat them as more reliable than anything in the User Understanding Document. Never state an inference as something they told you.
+These are the product's current answers about this person, each backed by counted evidence from their own data. Treat them as more reliable than anything in the User Understanding Document. Never state an inference as something they told you. Each says how sure to sound in plain words; say it like that, never as a percentage, a score or a count of sources.
 
 ${lines || '(no part of their life is understood well enough to speak about yet)'}
 

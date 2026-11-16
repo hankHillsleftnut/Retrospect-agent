@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../db/supabase';
-import { converse as converseEngine, NotTheirEntryError, ThreadContextUnavailableError, WORKING_MEMORY_HOURS, type ThreadRef } from '../conversation/reply';
+import { converse as converseEngine, NotTheirEntryError, ConversationPersistenceError, ThreadContextUnavailableError, WORKING_MEMORY_HOURS, type ThreadRef } from '../conversation/reply';
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 
@@ -18,15 +18,17 @@ export function makeConversationRouter(deps: Partial<ConversationDeps> = {}): Ro
   const router = Router();
 
   /**
-   * POST /conversation { userId, text, rawContentId?, thread? } -- a reply, which may be empty: saying nothing is allowed.
+   * POST /conversation { userId, text, rawContentId?, clientTurnId?, thread? } -- a reply, which may be empty: saying nothing is allowed.
    *   rawContentId: the entry the backend already stored for these words (a journal message): no second copy is saved.
+   *   clientTurnId: optional backend request key; linked completion is recoverable by this key.
    *   thread { id, beforePosition, turns? }: a journal thread (app migration 041); the reply reads that thread's
    *   turns, each marked as theirs or Retro's, instead of the last 18 hours across everything.
    */
   router.post('/', async (req, res) => {
-    const { userId, text, rawContentId, thread } = req.body ?? {};
+    const { userId, text, rawContentId, clientTurnId, thread } = req.body ?? {};
     if (!userId || typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'userId and text required' });
     if (rawContentId !== undefined && (typeof rawContentId !== 'string' || !UUID.test(rawContentId))) return res.status(400).json({ error: 'rawContentId must be a uuid' });
+    if (clientTurnId !== undefined && (typeof clientTurnId !== 'string' || !UUID.test(clientTurnId))) return res.status(400).json({ error: 'clientTurnId must be a uuid' });
     let threadRef: ThreadRef | undefined;
     if (thread !== undefined) {
       const t = (thread && typeof thread === 'object' ? thread : {}) as Record<string, unknown>;
@@ -40,7 +42,7 @@ export function makeConversationRouter(deps: Partial<ConversationDeps> = {}): Ro
       // The cap comes first: over it, no model is called (BEA.4).
       const spend = await d.checkSpend(userId);
       if (!spend.allowed) return res.status(429).json(spendLimitedBody(spend));
-      const { usage, cost, ...r } = await d.converse(userId, text.trim(), { ...(rawContentId ? { rawContentId } : {}), ...(threadRef ? { thread: threadRef } : {}) });
+      const { usage, cost, ...r } = await d.converse(userId, text.trim(), { ...(rawContentId ? { rawContentId, ...(clientTurnId ? { clientTurnId } : {}) } : {}), ...(threadRef ? { thread: threadRef } : {}) });
       void usage;
       await d.recordSpend(userId, 'conversation', cost);
       return res.json(r);
@@ -49,6 +51,11 @@ export function makeConversationRouter(deps: Partial<ConversationDeps> = {}): Ro
       if (err instanceof NotTheirEntryError) return res.status(400).json({ error: err.message });
       // The thread couldn't be read: nothing was written and no model asked. Retryable (review M3).
       if (err instanceof ThreadContextUnavailableError) return res.status(503).json({ error: err.message, code: 'thread_unreadable' });
+      if (err instanceof ConversationPersistenceError) {
+        // The writer/guard already ran: keep their known spend even though no outcome committed.
+        if (err.cost.length) await d.recordSpend(userId, 'conversation', err.cost).catch(() => undefined);
+        return res.status(500).json({ error: 'conversation_persistence_failed' });
+      }
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });

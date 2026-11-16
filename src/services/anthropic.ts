@@ -24,6 +24,22 @@ export interface ClaudeOptions {
   temperature?: number;
   maxTokens?: number;
   model?: string;
+  /** This call gives up after this long. Unset: the SDK's default (minutes). */
+  timeoutMs?: number;
+  /** How many times the SDK may try again by itself. Unset: the SDK's default (2). */
+  maxRetries?: number;
+}
+
+/**
+ * The per-request limits a caller asked for, in the SDK's words; undefined when
+ * it asked for none, so every other call keeps the SDK defaults.
+ */
+export function claudeRequestOptions(options: ClaudeOptions): { timeout?: number; maxRetries?: number } | undefined {
+  if (options.timeoutMs === undefined && options.maxRetries === undefined) return undefined;
+  return {
+    ...(options.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+    ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+  };
 }
 
 export interface ClaudeUsage {
@@ -51,7 +67,7 @@ export async function claudeCompletion(
   if (options.temperature !== undefined) {
     params.temperature = options.temperature;
   }
-  const res = await client().messages.create(params);
+  const res = await client().messages.create(params, claudeRequestOptions(options));
 
   // Claude returns content blocks. For our use case (no tools) all output is text.
   const text = res.content
@@ -79,15 +95,23 @@ export async function claudeJsonCompletion<T>(
   options: ClaudeOptions = {}
 ): Promise<{ data: T; usage: ClaudeUsage }> {
   const { text, usage } = await claudeCompletion(system, user, options);
-  const json = extractJsonBlock(text);
+  return { data: parseJsonReply<T>(text, usage), usage };
+}
+
+/** A paid reply with no usable JSON: keeps counts for diagnostics and spend, never the reply or nested error. */
+export class JsonReplyError extends Error {
+  constructor(readonly usage: ClaudeUsage, readonly replyLength: number) {
+    super('Failed to parse JSON from Claude.');
+    this.name = 'JsonReplyError';
+  }
+}
+
+/** Pure: the JSON in a model's reply, or a JsonReplyError carrying the call's usage. */
+export function parseJsonReply<T>(text: string, usage: ClaudeUsage): T {
   try {
-    return { data: JSON.parse(json) as T, usage };
-  } catch (err) {
-    throw new Error(
-      `Failed to parse JSON from Claude. Raw text:\n${text.slice(0, 800)}\nError: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    return JSON.parse(extractJsonBlock(text)) as T;
+  } catch {
+    throw new JsonReplyError(usage, text.length);
   }
 }
 
@@ -126,5 +150,5 @@ export function extractJsonBlock(text: string): string {
   for (let k = objects.length - 1; k >= 0; k--) {
     try { JSON.parse(objects[k]!); return objects[k]!; } catch { /* try the one before */ }
   }
-  throw new Error(`No JSON object found in Claude response. Got: ${trimmed.slice(0, 200)}`);
+  throw new Error('No JSON object found in Claude response.');
 }
