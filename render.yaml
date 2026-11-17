@@ -88,10 +88,12 @@ services:
       # read on for everyone the moment this merges. The founder sets it.
       - key: ENABLE_GOAL_READ
         sync: false
-      # Optional. Comma-separated user ids that are read as well, whatever their
-      # ambient switch (or AMBIENT_MASTER) says. Before Q2 this was the ONLY way
-      # in (it held the founder's own id); now it only adds people. Empty or
-      # unset adds nobody. The weekly "still on it?" goal question
+      # Optional. Comma-separated user ids that are read as well while
+      # AMBIENT_MASTER is off for everyone. The list skips ONLY the master
+      # switch: a listed person who turned their OWN ambient switch off is not
+      # read (review of PR #176, M1). Before Q2 this was the ONLY way in (it
+      # held the founder's own id); now it only adds people. Empty or unset
+      # adds nobody. The weekly "still on it?" goal question
       # (ENABLE_GOAL_QUESTIONS, not set here) still asks only these ids.
       - key: GOAL_READ_USER_IDS
         sync: false
