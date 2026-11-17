@@ -9,7 +9,11 @@
  *
  * Stages, in order:
  *   reading         still answering the onboarding questions (access approved or
- *                   waitlisted), or their connected data is still being read
+ *                   waitlisted). Someone who has finished the questions is
+ *                   never held here for their connected data (F341): the first
+ *                   episode stands on their answers, and mail that is still
+ *                   being read feeds what comes after. Only a person with no
+ *                   answers on record waits for their data to be read.
  *   understanding   read; the first pass at the 36 questions comes next
  *   making_episode  answered; the first episode comes next (or is being made)
  *   quiet           the first episode was tried and came to nothing to say
@@ -79,6 +83,14 @@ export interface OnboardingFacts {
    * null where the column does not exist yet (behaves as before).
    */
   access: string | null;
+  /**
+   * They have answered the onboarding questions: a composed profile row exists
+   * (backend src/onboarding/store.ts writes one per answer). With this and an
+   * access past the questions, the first episode no longer waits for connected
+   * data to be read (F341, B08: it waited 18 minutes on 150 mails).
+   * Optional so a caller that never set it behaves as before.
+   */
+  hasOwnAnswers?: boolean;
 }
 
 /**
@@ -98,7 +110,9 @@ export function stageFor(f: OnboardingFacts, now: Date): OnboardingStage {
   const sinceStart = now.getTime() - new Date(f.startedAt).getTime();
   const quietFor = f.lastArrivalAt ? now.getTime() - new Date(f.lastArrivalAt).getTime() : Infinity;
   const nothingOutstanding = f.outstandingJobs === 0 && f.outstandingRows === 0;
-  const readingDone = (nothingOutstanding && quietFor >= QUIET_MS) || sinceStart >= READING_TIMEOUT_MS;
+  // Finished the questions (access is known and past them) with answers on record: go now (F341).
+  const answered = f.access !== null && f.hasOwnAnswers === true;
+  const readingDone = answered || (nothingOutstanding && quietFor >= QUIET_MS) || sinceStart >= READING_TIMEOUT_MS;
   if (!readingDone) return 'reading';
   // The first pass runs once per person: after one try, even one that answered nothing, the episode comes next.
   if (f.answers === 0 && f.firstPassRuns === 0) return 'understanding';
@@ -118,7 +132,7 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
   };
   const recent = new Date(now.getTime() - 15 * 60 * 1000).toISOString();
   const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const [user, access, outstandingJobs, outstandingRows, latest, answers, firstPassRuns, episodesReady, running, quietMark, ledgerTries24h, traceTries24h] = await Promise.all([
+  const [user, access, outstandingJobs, outstandingRows, latest, answers, firstPassRuns, episodesReady, running, quietMark, ledgerTries24h, traceTries24h, ownAnswers] = await Promise.all([
     db.from(Tables.USERS).select('created_at').eq('id', userId).single(),
     loadAccess(userId, db),
     count(db.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running'])),
@@ -131,6 +145,7 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
     db.from(Tables.SPEND_LEDGER).select('at').eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).in('model', [...QUIET_OUTCOMES]).order('at', { ascending: false }).limit(1).maybeSingle(),
     countOrThrow('first-episode tries', db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', FIRST_EPISODE_TRY).gte('at', dayAgo)),
     countOrThrow('first-episode runs', db.from(Tables.PIPELINE_RUN_TRACES).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'podcast').like('notes', `%${FIRST_EPISODE_NOTE}%`).gte('started_at', dayAgo)),
+    count(db.from(Tables.RAW_CONTENT).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('content_type', 'onboarding_profile')),
   ]);
   if (quietMark.error) throw new Error(`could not read the quiet mark code=${quietMark.error.code ?? 'unknown'}`);
   // An unknown latest arrival must not pass a stale quiet mark off as current.
@@ -149,6 +164,7 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
     firstEpisodeQuiet: quietAt !== null && (lastArrivalAt === null || new Date(lastArrivalAt).getTime() <= new Date(quietAt).getTime()),
     firstEpisodeTries24h: Math.max(ledgerTries24h, traceTries24h),
     access,
+    hasOwnAnswers: ownAnswers > 0,
   };
 }
 
@@ -200,4 +216,18 @@ export async function advanceOnboarding(userId: string, deps: AdvanceDeps): Prom
     default:
       return { stage, action: 'nothing_to_do' };
   }
+}
+
+/**
+ * The next step, and the one after it when the first was the first pass
+ * (F341): the cron and POST /onboarding/advance used to take one step per
+ * two-minute tick, so the episode started a tick after the first pass ended
+ * with nothing in between. At most two steps; anything else is one, as before.
+ */
+export async function advanceTowardEpisode(userId: string, deps: AdvanceDeps): Promise<{ stage: OnboardingStage; action: AdvanceAction }> {
+  const first = await advanceOnboarding(userId, deps);
+  if (first.action !== 'ran_first_pass') return first;
+  const second = await advanceOnboarding(userId, deps);
+  // The first pass could not run (over the cap) or left no mark: report the pass, try again next tick.
+  return second.action === 'ran_first_pass' ? first : second;
 }

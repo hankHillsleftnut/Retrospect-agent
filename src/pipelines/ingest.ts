@@ -6,6 +6,8 @@ import { splitIntoSections } from '../text/sections';
 import { config } from '../config';
 import { INGESTION_SYSTEM_PROMPT } from '../prompts/ingestion';
 import { RequestTooLargeError } from '../services/openai';
+import { JsonReplyError } from '../services/anthropic';
+import { packForFacts, ownWordsFirst, isOwnWords, runPool, serial, INGEST_CONCURRENCY, FACTS_PACK_TOKENS } from './ingest-packing';
 import { countTokens, contentTokenBudget } from '../services/token-budget';
 import { writeLegacyOutputs } from './legacy-writes';
 import { writeBatchFacts, embedSources } from './batch-outputs';
@@ -263,19 +265,31 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     const budgetTokens = contentTokenBudget(overheadTokens);
 
     // A queue rather than a fixed list: when the model refuses a batch as too
-    // large, that batch is replaced in place by its two halves and the loop
-    // picks them up. The budget above should make this rare; the point is that
-    // being wrong costs one extra call instead of losing the entries.
-    // Facts mode reads one entry per call, exactly as it was measured on the
-    // test bank. Packing ~15 entries into one call (sized for the old
-    // extractor's input limits) made the facts-only reply run past the output
-    // limit and fail on the first batch (18 October 2026).
-    const batches = config.extraction.mode === 'legacy'
-      ? batchRawContent(newRawContent, budgetTokens)
-      : newRawContent.map((rc) => [rc]);
+    // large (or, in facts mode, its reply comes back cut off), that batch is
+    // replaced by its two halves. The budget should make this rare; the point
+    // is that being wrong costs one extra call instead of losing the entries.
+    //
+    // Facts mode packs short entries up to about one long entry's worth of
+    // text per call, and reads the person's own words (and anything long)
+    // one entry per call, own words first (ingest-packing.ts; F341). It was
+    // one entry per call for everything, which made 150 mails 150 calls in a
+    // row (16 November 2026); before that ~15 entries per call, sized for the
+    // old extractor's input limits, ran the reply past the output limit
+    // (18 October 2026). The pack budget sits between the two on purpose.
+    const factsMode = config.extraction.mode !== 'legacy';
+    const batches = factsMode
+      ? packForFacts(ownWordsFirst(newRawContent), {
+          tokens: estimateEntryTokens,
+          alone: (rc) => isOwnWords(rc) || rc.content.length > EXTRACTION_SECTION_CHARS,
+          budgetTokens: Math.min(FACTS_PACK_TOKENS, budgetTokens),
+        })
+      : batchRawContent(newRawContent, budgetTokens);
+    // The old extractor's limit is a per-minute rate on one account: one call at a time, as before.
+    const concurrency = factsMode ? INGEST_CONCURRENCY : 1;
+    const plannedBatches = batches.length;
     console.log(
       `[ingest] user=${options.userId} content=${newRawContent.length} batches=${batches.length} ` +
-        `overhead=${overheadTokens}tok budget=${budgetTokens}tok`
+        `concurrency=${concurrency} overhead=${overheadTokens}tok budget=${budgetTokens}tok`
     );
 
     const aggregateResult: IngestionResult = {
@@ -301,17 +315,18 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     // W1: record how much each item may say about the person before it is read.
     if (!options.dryRun) await stampTrustClasses(newRawContent);
 
-    for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
-      const batch = batches[batchIdx]!;
-      const isDryRun = !!options.dryRun;
+    // Model calls run a few at a time; what they found is written one batch at
+    // a time (two calls must never create the same person or pattern seed twice).
+    const oneAtATime = serial();
+    const readStartedAt = Date.now();
+    let batchesRun = 0;
 
-      console.log(
-        `[ingest]   batch ${batchIdx + 1}/${batches.length}: ${batch.length} entries`
-      );
+    await runPool(batches, concurrency, async (batch, queue) => {
+      const isDryRun = !!options.dryRun;
 
       let result: IngestionResult & { fact_candidates?: unknown[]; processingNotes?: string };
       try {
-        result = config.extraction.mode === 'legacy'
+        result = !factsMode
           ? await runIngestionAgent({
               newRawContent: batch,
               recentInsights,
@@ -320,20 +335,23 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
               currentDocument,
               trace,
             })
-          : factsOnlyResult(batch, await extractLongEntry(batch, trace));
+          : factsOnlyResult(batch, batch.length === 1
+              ? await extractLongEntry(batch, trace)
+              : await extractFacts({ items: batch, trace, model: config.extraction.model }));
       } catch (err) {
         // Too large is the one failure we can answer intelligently: halve the
         // batch and try again. Retrying the identical request -- which is what
-        // happened before -- can only ever fail identically.
-        if (err instanceof RequestTooLargeError && batch.length > 1) {
+        // happened before -- can only ever fail identically. A reply that is
+        // not whole JSON from a pack of several entries is the same failure
+        // seen from the other end (the reply ran out of room): halve it too.
+        if ((err instanceof RequestTooLargeError || (factsMode && err instanceof JsonReplyError)) && batch.length > 1) {
           const [first, second] = splitBatch(batch);
-          batches.splice(batchIdx, 1, first, second);
+          queue.unshift(first, second);
           splitCount += 1;
           console.warn(
-            `[ingest]   batch ${batchIdx + 1} refused as too large — split into ${first.length} + ${second.length}`
+            `[ingest]   a batch of ${batch.length} was ${err instanceof RequestTooLargeError ? 'refused as too large' : 'answered with a cut-off reply'} — split into ${first.length} + ${second.length}`
           );
-          batchIdx -= 1; // reprocess this position, now holding the first half
-          continue;
+          return;
         }
         // A single entry that still will not fit cannot be split further. It is
         // already truncated at the per-entry cap, so this means the cap itself
@@ -342,44 +360,50 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
         throw err;
       }
 
+      batchesRun += 1;
+      console.log(`[ingest]   batch ${batchesRun}: ${batch.length} entries read`);
+
       aggregateResult.observations.push(...result.observations);
       aggregateResult.insights.push(...result.insights);
       aggregateResult.goal_candidates.push(...result.goal_candidates);
       aggregateResult.identity_inferences.push(...result.identity_inferences);
       if (result.processingNotes) batchNotes.push(result.processingNotes);
 
-      if (isDryRun) continue;
+      if (isDryRun) return;
 
-      // 5.0 Facts FIRST (batch-outputs.ts).
-      const facts = await writeBatchFacts({
-        userId: options.userId,
-        batch,
-        candidates: result.fact_candidates ?? [],
-        sourceRunId: trace.id,
+      await oneAtATime(async () => {
+        // 5.0 Facts FIRST (batch-outputs.ts).
+        const facts = await writeBatchFacts({
+          userId: options.userId,
+          batch,
+          candidates: result.fact_candidates ?? [],
+          sourceRunId: trace.id,
+        });
+        factsWritten += facts.written;
+        factsDropped += facts.dropped;
+        for (const [reason, n] of Object.entries(facts.dropReasons)) {
+          factDropReasons[reason] = (factDropReasons[reason] ?? 0) + n;
+        }
+        selfNamedLoopIds.push(...facts.selfNamedLoops);
+        if (facts.error) factWriteErrors.push(facts.error);
+
+        // 5a-d. The old framework's tables (legacy-writes.ts). Writes nothing in facts mode.
+        const legacy = await writeLegacyOutputs({
+          userId: options.userId,
+          batch,
+          result,
+          knownGoalIds,
+          trace,
+        });
+        allObservationIds.push(...legacy.observationIds);
+        allInferenceIds.push(...legacy.inferenceIds);
+        totalInsightsCreated += legacy.insightsCreated;
+        totalCandidatesCreated += legacy.candidatesCreated;
+        batchNotes.push(...legacy.notes);
       });
-      factsWritten += facts.written;
-      factsDropped += facts.dropped;
-      for (const [reason, n] of Object.entries(facts.dropReasons)) {
-        factDropReasons[reason] = (factDropReasons[reason] ?? 0) + n;
-      }
-      selfNamedLoopIds.push(...facts.selfNamedLoops);
-      if (facts.error) factWriteErrors.push(facts.error);
 
-      // 5a-d. The old framework's tables (legacy-writes.ts). Writes nothing in facts mode.
-      const legacy = await writeLegacyOutputs({
-        userId: options.userId,
-        batch,
-        result,
-        knownGoalIds,
-        trace,
-      });
-      allObservationIds.push(...legacy.observationIds);
-      allInferenceIds.push(...legacy.inferenceIds);
-      totalInsightsCreated += legacy.insightsCreated;
-      totalCandidatesCreated += legacy.candidatesCreated;
-      batchNotes.push(...legacy.notes);
-
-      // Make each entry searchable (batch-outputs.ts).
+      // Make each entry searchable (batch-outputs.ts). Each row is its own
+      // write, so this needs no turn in the queue above.
       rawEmbedded += await embedSources(batch, trace);
 
       const { error: completedError } = await supabase
@@ -392,7 +416,11 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
         })
         .in('id', batch.map((row) => row.id));
       if (completedError) throw new Error(`Mark raw_content completed failed: ${completedError.message}`);
-    } // end batch loop
+    }); // end batch pool
+    console.log(
+      `[ingest] user=${options.userId} read ${newRawContent.length} entries in ${batchesRun} calls ` +
+        `(${splitCount} split) in ${Math.round((Date.now() - readStartedAt) / 1000)}s`
+    );
 
     if (options.dryRun) {
       // Record what extraction saw before the trace closes. Both exits need it:
@@ -424,7 +452,7 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
         self_named_loops: selfNamedLoopIds.length,
         fact_write_errors: factWriteErrors,
         raw_content_processed: newRawContent.length,
-        batches_run: batches.length,
+        batches_run: batchesRun,
         batches_split: splitCount,
         user_understanding_version: null,
         cook0_failed: false,
@@ -467,7 +495,7 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     await trace.complete();
 
     const processingNotes = [
-      batches.length > 1 ? `Processed in ${batches.length} batches (TPM budget).` : null,
+      plannedBatches > 1 ? `Processed in ${batchesRun} batches (TPM budget).` : null,
       ...batchNotes,
     ]
       .filter(Boolean)
@@ -490,7 +518,7 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
       patterns_promoted: promoterResult?.promoted ?? 0,
       whys_created: promoterResult?.whysCreated ?? 0,
       raw_content_processed: newRawContent.length,
-      batches_run: batches.length,
+      batches_run: batchesRun,
       batches_split: splitCount,
       user_understanding_version: newUnderstandingVersion,
       cook0_failed: cook0Failed,

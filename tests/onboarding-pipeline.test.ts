@@ -1,6 +1,6 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { stageFor, advanceOnboarding, loadOnboardingFacts, QUIET_MS, READING_TIMEOUT_MS, type OnboardingFacts, type AdvanceDeps } from '../src/onboarding/pipeline';
+import { stageFor, advanceOnboarding, advanceTowardEpisode, loadOnboardingFacts, QUIET_MS, READING_TIMEOUT_MS, type OnboardingFacts, type AdvanceDeps } from '../src/onboarding/pipeline';
 import { makeFirstPassStep, onePerPerson, runOnboardingPipeline } from '../src/jobs/onboarding-pipeline';
 import { runFirstPass } from '../src/questions/run-first-pass';
 import { usageLines } from '../src/pipelines/spend-ledger';
@@ -292,10 +292,65 @@ test('someone invited after waiting more than three days is still stepped once t
   );
   const stepped: string[] = [];
   await runOnboardingPipeline({
-    loadFacts: async (id) => { stepped.push(id); return facts(); },
+    // Already listening: one look per person per tick (a first pass is followed by a second look, F341).
+    loadFacts: async (id) => { stepped.push(id); return facts({ answers: 1, episodesReady: 1 }); },
     firstPass: async () => null, makeEpisode: async () => null, mayMakeEpisode: async () => false, now: () => NOW,
   });
   assert.ok(stepped.includes(invitedLate), 'their answers are recent, so they are in');
   assert.ok(!stepped.includes(oldQuiet), 'old members with nothing new are left alone');
   assert.equal(stepped.filter((id) => id === invitedLate).length, 1, 'once per tick, though they have several answer rows');
+});
+
+// ── F341 / B08 (16 Nov 2026): the first episode took 18 minutes waiting on 150 mails ──
+
+test('F341: answers on record and past the questions: the first episode never waits on mail still being read', () => {
+  const syncing = { outstandingJobs: 2, outstandingRows: 150, lastArrivalAt: ago(3_000), startedAt: ago(60_000), hasOwnAnswers: true };
+  assert.equal(stageFor(facts(syncing), NOW), 'understanding');
+  assert.equal(stageFor(facts({ ...syncing, firstPassRuns: 1 }), NOW), 'making_episode');
+  assert.equal(stageFor(facts({ ...syncing, firstPassRuns: 1, episodesReady: 1 }), NOW), 'ready');
+});
+
+test('F341: still answering the questions is still "reading", answers on record or not', () => {
+  assert.equal(stageFor(facts({ access: 'approved', hasOwnAnswers: true }), NOW), 'reading');
+  assert.equal(stageFor(facts({ access: 'waitlisted', hasOwnAnswers: true }), NOW), 'reading');
+  assert.equal(stageFor(facts({ access: 'suspended', hasOwnAnswers: true }), NOW), 'reading');
+});
+
+test('F341: no answers on record (or an old database with no access column) waits for reading as before', () => {
+  assert.equal(stageFor(facts({ outstandingRows: 150, hasOwnAnswers: false }), NOW), 'reading');
+  assert.equal(stageFor(facts({ outstandingRows: 150 }), NOW), 'reading');
+  assert.equal(stageFor(facts({ outstandingRows: 150, access: null, hasOwnAnswers: true }), NOW), 'reading');
+});
+
+test('F341: loadOnboardingFacts sees the composed profile, whatever its reading status', async () => {
+  const userId = await member(db);
+  assert.equal((await loadOnboardingFacts(userId, supabase)).hasOwnAnswers, false);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, processing_status) VALUES ($1, 'onboarding_profile', 'what are you working on right now: an app', 'pending')`, [userId]);
+  const f = await loadOnboardingFacts(userId, supabase);
+  assert.equal(f.hasOwnAnswers, true);
+  assert.equal(stageFor(f, new Date()), 'understanding', 'a pending profile and a fresh arrival no longer hold the first pass back');
+});
+
+test('F341: the first pass and the episode happen in one go, not a tick apart', async () => {
+  const done: string[] = [];
+  let f = facts({ hasOwnAnswers: true });
+  const deps: AdvanceDeps = {
+    loadFacts: async () => f,
+    firstPass: async () => { done.push('first_pass'); f = { ...f, firstPassRuns: 1 }; },
+    makeEpisode: async () => { done.push('episode'); },
+    mayMakeEpisode: async () => true,
+    now: () => NOW,
+  };
+  assert.deepEqual(await advanceTowardEpisode('u', deps), { stage: 'making_episode', action: 'made_episode' });
+  assert.deepEqual(done, ['first_pass', 'episode']);
+});
+
+test('F341: a first pass that could not run is not run twice in one go, and no episode is made', async () => {
+  const done: string[] = [];
+  const { deps } = steps(facts());
+  const result = await advanceTowardEpisode('u', { ...deps, firstPass: async () => { done.push('first_pass'); }, makeEpisode: async () => { done.push('episode'); } });
+  assert.equal(result.action, 'ran_first_pass');
+  assert.deepEqual(done, ['first_pass', 'first_pass'].slice(0, done.length));
+  assert.ok(!done.includes('episode'));
+  assert.ok(done.length <= 2);
 });

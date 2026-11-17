@@ -6,7 +6,7 @@ import { runMagicMoments as runMagicMomentsEngine } from '../pipelines/magic-mom
 import { extractStatedGoals as extractStatedGoalsEngine } from '../onboarding/stated-goals';
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend, usageLines } from '../pipelines/spend-ledger';
-import { loadOnboardingFacts, stageFor, advanceOnboarding } from '../onboarding/pipeline';
+import { loadOnboardingFacts, stageFor, advanceTowardEpisode } from '../onboarding/pipeline';
 import { defaultAdvanceDeps } from '../jobs/onboarding-pipeline';
 import { writeNewDocumentVersion } from '../agents/cook0-agent';
 import type { DbUserUnderstanding, MagicMoment, UserUnderstandingDocument } from '../types';
@@ -191,7 +191,7 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
     const { userId } = req.body ?? {};
     if (!userId) return res.status(400).json({ error: 'userId required' });
     try {
-      return res.json(await advanceOnboarding(userId, defaultAdvanceDeps));
+      return res.json(await advanceTowardEpisode(userId, defaultAdvanceDeps));
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

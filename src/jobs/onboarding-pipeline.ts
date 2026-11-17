@@ -5,7 +5,7 @@ import { runPodcast, type PodcastResult } from '../pipelines/podcast';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
-import { advanceOnboarding, loadOnboardingFacts, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
+import { advanceTowardEpisode, loadOnboardingFacts, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
 
 export interface FirstPassStepDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
@@ -146,8 +146,8 @@ async function peopleMidOnboarding(since: string): Promise<string[] | null> {
 }
 
 /**
- * Every couple of minutes: move each person mid-onboarding one step along.
- * One step per person per tick, and never two ticks on the same person at once.
+ * Every minute: move each person mid-onboarding along (the first pass and the
+ * episode in one go, F341). One person at a time per tick, and never two ticks on the same person at once.
  */
 export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDeps): Promise<void> {
   const since = new Date(Date.now() - ONBOARDING_WINDOW_MS).toISOString();
@@ -157,7 +157,7 @@ export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDe
     if (inFlight.has(id)) continue;
     inFlight.add(id);
     try {
-      const { stage, action } = await advanceOnboarding(id, deps);
+      const { stage, action } = await advanceTowardEpisode(id, deps);
       if (action !== 'nothing_to_do' && action !== 'waiting_for_reading') {
         console.log(`[onboarding-pipeline] user=${id} stage=${stage} -> ${action}`);
       }
