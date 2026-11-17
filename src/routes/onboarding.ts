@@ -7,7 +7,9 @@ import { extractStatedGoals as extractStatedGoalsEngine } from '../onboarding/st
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend, usageLines } from '../pipelines/spend-ledger';
 import { loadOnboardingFacts, stageFor, advanceTowardEpisode } from '../onboarding/pipeline';
-import { defaultAdvanceDeps, advanceOnce } from '../jobs/onboarding-pipeline';
+import { defaultAdvanceDeps, advanceLeased } from '../jobs/onboarding-pipeline';
+import type { WithLeaseOptions } from '../jobs/job-lease';
+import type { AdvanceDeps, OnboardingStage } from '../onboarding/pipeline';
 import { writeNewDocumentVersion } from '../agents/cook0-agent';
 import { dreamer as defaultDreamer } from '../onboarding/dreamer';
 import type { DbUserUnderstanding, MagicMoment, UserUnderstandingDocument } from '../types';
@@ -18,6 +20,8 @@ export interface OnboardingDeps {
   checkSpend: typeof checkDailySpend;
   recordSpend: typeof recordSpend;
   dreamer: Pick<typeof defaultDreamer, 'poll'>;
+  /** Test seams for POST /onboarding/advance: the steps it takes and the per-person lease it holds. */
+  advance?: { deps?: AdvanceDeps; lease?: WithLeaseOptions; busyStage?: (userId: string) => Promise<OnboardingStage> };
 }
 
 export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router {
@@ -215,9 +219,12 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
     if (!userId) return res.status(400).json({ error: 'userId required' });
     try {
       // Idempotent against a retry (the first request can run for minutes: first pass, then the whole
-      // episode): a second call while one is running starts nothing and answers where they are.
-      return res.json(await advanceOnce(userId, () => advanceTowardEpisode(userId, defaultAdvanceDeps),
-        async () => ({ stage: stageFor(await loadOnboardingFacts(userId), new Date()), action: 'already_advancing' as const })));
+      // episode): a second call while one is running starts nothing and answers where they are. That
+      // holds across instances too (L1): the route takes the same per-person lease as the minute tick,
+      // so the two never both start the goals step (two paid goal reads) during a deploy.
+      const busyStage = d.advance?.busyStage ?? (async (u: string) => stageFor(await loadOnboardingFacts(u), new Date()));
+      return res.json(await advanceLeased(userId, () => advanceTowardEpisode(userId, d.advance?.deps ?? defaultAdvanceDeps),
+        async () => ({ stage: await busyStage(userId), action: 'already_advancing' as const }), d.advance?.lease));
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

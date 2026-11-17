@@ -599,6 +599,20 @@ export async function settledPeople(people: string[], db: typeof supabase = supa
 /** One instance steps a person at a time; a step can run a first pass and an episode, so the lease is renewed while it works. */
 const PERSON_LEASE_SECONDS = 300;
 
+/**
+ * advanceOnce, plus the per-person lease the minute tick takes (review of PR #176, L1). POST /onboarding/advance
+ * used to hold only the in-process guard, so the route on one instance and the tick on another (every deploy
+ * runs two) could each start the goals step and pay for two goal reads. With the same `onboarding:<id>` lease,
+ * whoever comes second starts nothing and answers `busy()`. When the lease cannot be asked for, nothing is
+ * started either (the tick comes round again in a minute); without migration 166 it runs unguarded, as before.
+ */
+export async function advanceLeased<T>(userId: string, run: () => Promise<T>, busy: () => Promise<T> | T, lease: WithLeaseOptions = {}): Promise<T> {
+  return advanceOnce(userId, async () => {
+    const leased = await withLease(`onboarding:${userId}`, run, { ttlSeconds: PERSON_LEASE_SECONDS, ...lease });
+    return leased.ran ? leased.value : busy();
+  }, busy);
+}
+
 export interface OnboardingTickOptions {
   /** Who is mid-onboarding; the database by default. */
   people?: () => Promise<string[] | null>;
