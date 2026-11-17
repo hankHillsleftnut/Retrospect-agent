@@ -7,7 +7,7 @@ import { extractStatedGoals as extractStatedGoalsEngine } from '../onboarding/st
 import { checkDailySpend, spendLimitedBody } from '../pipelines/spend-guard';
 import { recordSpend, usageLines } from '../pipelines/spend-ledger';
 import { loadOnboardingFacts, stageFor, advanceTowardEpisode } from '../onboarding/pipeline';
-import { defaultAdvanceDeps } from '../jobs/onboarding-pipeline';
+import { defaultAdvanceDeps, advanceOnce } from '../jobs/onboarding-pipeline';
 import { writeNewDocumentVersion } from '../agents/cook0-agent';
 import type { DbUserUnderstanding, MagicMoment, UserUnderstandingDocument } from '../types';
 
@@ -191,7 +191,10 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
     const { userId } = req.body ?? {};
     if (!userId) return res.status(400).json({ error: 'userId required' });
     try {
-      return res.json(await advanceTowardEpisode(userId, defaultAdvanceDeps));
+      // Idempotent against a retry (the first request can run for minutes: first pass, then the whole
+      // episode): a second call while one is running starts nothing and answers where they are.
+      return res.json(await advanceOnce(userId, () => advanceTowardEpisode(userId, defaultAdvanceDeps),
+        async () => ({ stage: stageFor(await loadOnboardingFacts(userId), new Date()), action: 'already_advancing' as const })));
     } catch (err) {
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

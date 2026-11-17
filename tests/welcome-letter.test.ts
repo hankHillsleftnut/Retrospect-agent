@@ -61,6 +61,9 @@ test('F345: what the brain may state comes before a guess; silent areas and othe
   const letter = composeLetter([guess, sure, other]);
   assert.ok(letter.paragraphs[0]!.startsWith('You run a small ceramics studio'));
   assert.doesNotMatch(letter.paragraphs.join(' '), /brother/);
+  // #173 finding 5: with something sure on record, a guess never fills a leftover slot (it would read as fact).
+  assert.doesNotMatch(letter.paragraphs.join(' '), /Lisbon/);
+  assert.match(composeLetter([guess]).paragraphs.join(' '), /Lisbon/, 'only when nothing surer exists');
   assert.deepEqual(composeLetter([sure], ['who']).paragraphs, []);
 });
 

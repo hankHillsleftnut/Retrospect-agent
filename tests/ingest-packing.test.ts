@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { packForFacts, ownWordsFirst, isOwnWords, runPool, serial } from '../src/pipelines/ingest-packing';
-import { splitBatch } from '../src/pipelines/ingest';
+import { splitBatch, chargeUnreadReply } from '../src/pipelines/ingest';
+import { JsonReplyError } from '../src/services/anthropic';
+import { Trace, costLines } from '../src/pipelines/trace';
 import type { DbRawContent } from '../src/types';
 
 /**
@@ -135,4 +137,15 @@ test('first sync, simulated: one-per-call in a row against packed and four at a 
   assert.equal(before.calls, 150);
   assert.equal(before.seconds, 600);
   assert.ok(after.seconds <= before.seconds / 4, `after ${after.seconds}s should be at most a quarter of ${before.seconds}s`);
+});
+
+test('#173 finding 3: a cut-off reply that makes a pack split is still charged to the run', () => {
+  const trace = Trace.memoryOnly();
+  assert.equal(chargeUnreadReply(trace, new JsonReplyError({ inputTokens: 3_000, outputTokens: 16_000 }, 60_000), 'claude-sonnet-5-5'), true);
+  assert.equal(chargeUnreadReply(trace, new JsonReplyError({ inputTokens: 1_500, outputTokens: 16_000 }, 60_000), 'claude-sonnet-5-5'), true);
+  assert.equal(chargeUnreadReply(trace, new Error('something else'), 'claude-sonnet-5-5'), false);
+  const cost = trace.snapshot().cost_breakdown;
+  assert.equal(cost.anthropic_tokens_input, 4_500);
+  assert.equal(cost.anthropic_tokens_output, 32_000);
+  assert.ok(costLines(cost).some((l) => l.usd > 0), 'and it is priced, so the cap counts it');
 });

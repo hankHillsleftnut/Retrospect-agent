@@ -19,6 +19,7 @@ import { trustOfItems } from '../search/answer';
 import { readUnderstanding, type UnderstandingContract } from '../understanding/read';
 import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
+import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget } from './rules';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
@@ -221,7 +222,12 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   const silent = new Set(c.silent.map((s) => s.domainId));
   const lines: Array<Omit<ContextLine, 'n'>> = [];
   for (const a of c.answers) if (mayReveal({ kind: 'answer', id: a.id, silentDomain: silent.has(a.domainId) }, theyAsked)) lines.push({ kind: 'answer', id: a.id, text: `${a.register === 'asked' ? '(a guess, ask don\'t state) ' : ''}${a.question} ${a.answer}` });
-  for (const p of c.patterns) lines.push({ kind: 'pattern', id: p.id, text: `${p.label} (${p.instances} times)` });
+  // F347 (PR #173 review, finding 6): a pattern reaches a reply only in words a person would say. The promoter's
+  // machine label ("building — channel") has none, so it is never context; and no raw count either.
+  for (const p of c.patterns) {
+    const lived = speakablePattern(p.label);
+    if (lived !== null) lines.push({ kind: 'pattern', id: p.id, text: `${lived} (it has happened ${timesWords(p.instances)})` });
+  }
   for (const h of hits) {
     if (h.kind === 'answer' && lines.some((l) => l.id === h.id)) continue;
     if (!mayReveal({ kind: h.kind, id: h.id, trust: h.trust ?? null }, theyAsked)) continue;
@@ -388,6 +394,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
     const why = results[i]!.verdict !== 'supported' ? results[i]!.reason : styleIssue(p.text) ?? (restatesAsDiscovery(p.text, theirWords) ? 'restates their own words as a discovery (goal 18)' : null)
       ?? (removed.gists.some((g) => p.text.toLowerCase().includes(g)) ? 'repeats something they removed (F265)' : null)
       ?? stockAck(p.text)
+      ?? rawLabelIssue(p.text, contract.patterns.map((x) => x.label))
       ?? (intent === 'fyi' && /\?\s*$/.test(p.text) && questions >= 1 ? 'a second question back at a journal entry (F358)' : null);
     if (why) { cut.push({ sentence: p.text, reason: why }); return; }
     // The budget counts what survives the checks, so a cut sentence never crowds out a good one.

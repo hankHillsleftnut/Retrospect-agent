@@ -1,7 +1,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { stageFor, advanceOnboarding, advanceTowardEpisode, loadOnboardingFacts, QUIET_MS, READING_TIMEOUT_MS, type OnboardingFacts, type AdvanceDeps } from '../src/onboarding/pipeline';
-import { makeFirstPassStep, onePerPerson, runOnboardingPipeline } from '../src/jobs/onboarding-pipeline';
+import { makeFirstPassStep, onePerPerson, runOnboardingPipeline, advanceOnce } from '../src/jobs/onboarding-pipeline';
 import { runFirstPass } from '../src/questions/run-first-pass';
 import { usageLines } from '../src/pipelines/spend-ledger';
 import { supabase } from '../src/db/supabase';
@@ -111,8 +111,11 @@ const member = async (pg: PGlite) => {
 };
 const setAccess = (id: string, access: string) => db.query(`UPDATE users SET access = $2 WHERE id = $1`, [id, access]);
 
+/** What the pass cost or was marked as; the rows every START leaves (first_pass_try) are counted by `tries`. */
 const ledger = async (userId: string) => (await db.query<{ kind: string; usd: string }>(
-  `SELECT kind, usd::text FROM spend_ledger WHERE user_id = $1 ORDER BY at`, [userId])).rows;
+  `SELECT kind, usd::text FROM spend_ledger WHERE user_id = $1 AND kind <> 'first_pass_try' ORDER BY at`, [userId])).rows;
+const tries = async (userId: string) => (await db.query<{ n: number }>(
+  `SELECT count(*)::int n FROM spend_ledger WHERE user_id = $1 AND kind = 'first_pass_try'`, [userId])).rows[0]!.n;
 const allowed = async () => ({ allowed: true });
 /** Had material to read, answered nothing, cost nothing (every domain skipped). */
 const nothingAnswered = async () => ({ poolSize: 3, cost: usageLines([{ model: 'claude-sonnet-5-5', usage: { inputTokens: 0, outputTokens: 0 } }]) });
@@ -157,12 +160,95 @@ test('a first pass that cost money records its cost once, with no extra $0 row',
   assert.deepEqual(await ledger(userId), [{ kind: 'first_pass', usd: '0.004000' }]);
 });
 
-test('a paid first pass whose cost could not be written is not passed off as a $0 try', async () => {
-  const inserts: unknown[] = [];
-  const failing = { from: () => ({ insert: async (rows: unknown) => { inserts.push(rows); return { error: { code: 'XX000' } }; } }) } as unknown as typeof supabase;
-  await makeFirstPassStep({ checkSpend: allowed, run: paidRun, db: failing })('u-failing-write');
-  assert.equal(inserts.length, 1, 'only the cost write, no $0 marker');
-  assert.ok((inserts[0] as Array<{ usd: number }>).every((r) => r.usd > 0));
+/** The real database, except that a write of money (usd > 0) to the ledger fails. */
+function costWritesFail(): { client: typeof supabase; costWrites: number } {
+  const state = { costWrites: 0 } as { client: typeof supabase; costWrites: number };
+  state.client = { ...supabase, from: (table: string) => {
+    const real = supabase.from(table) as unknown as Record<string, unknown>;
+    if (table !== 'spend_ledger') return real;
+    return new Proxy(real, { get: (t, k) => k === 'insert'
+      ? (rows: unknown) => {
+        const list = Array.isArray(rows) ? rows : [rows];
+        if (list.some((r) => Number((r as { usd?: number }).usd) > 0)) { state.costWrites += 1; return Promise.resolve({ error: { code: 'XX000' } }); }
+        return (t.insert as (r: unknown) => unknown).call(t, rows);
+      }
+      : typeof t[k as string] === 'function' ? (t[k as string] as (...a: unknown[]) => unknown).bind(t) : t[k as string] });
+  } } as unknown as typeof supabase;
+  return state;
+}
+
+test('a paid first pass whose cost could not be written is not passed off as a $0 try; the write is tried three times', async () => {
+  const userId = await member(db);
+  const failing = costWritesFail();
+  await makeFirstPassStep({ checkSpend: allowed, run: paidRun, db: failing.client })(userId);
+  assert.equal(failing.costWrites, 3, 'the cost write is tried again before it is given up on');
+  assert.deepEqual(await ledger(userId), [], 'no first_pass mark, at $0 or otherwise');
+  assert.equal(await tries(userId), 1, 'the start itself is on the ledger');
+});
+
+// ── PR #173 review, finding 1 (BLOCKER): a first pass that leaves no mark was run again in the same tick, and every minute ──
+
+test('BLOCKER #173: a first pass that leaves no mark is run ONCE per go, then backs off, and at most three times a day', async () => {
+  const userId = await member(db);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, processing_status) VALUES ($1, 'onboarding_profile', 'what are you working on right now: an app', 'pending')`, [userId]);
+  const failing = costWritesFail();
+  let runs = 0;
+  let clock = new Date();
+  const step = makeFirstPassStep({ checkSpend: allowed, run: async () => { runs += 1; return paidRun(); }, db: failing.client, now: () => clock });
+  const go = () => advanceTowardEpisode(userId, {
+    loadFacts: (id) => loadOnboardingFacts(id, supabase, clock), firstPass: step,
+    makeEpisode: async () => { throw new Error('no episode before the first pass is marked'); }, mayMakeEpisode: async () => true, now: () => clock,
+  });
+  assert.equal((await go()).action, 'ran_first_pass');
+  assert.equal(runs, 1, 'one go, one first pass: the second step in the same go did not run it again');
+  // The cron ticks every minute: nothing runs inside the back-off.
+  for (let minute = 1; minute <= 4; minute++) { clock = new Date(clock.getTime() + 60_000); await go(); }
+  assert.equal(runs, 1, 'four more ticks inside five minutes: still one');
+  clock = new Date(clock.getTime() + 2 * 60_000); await go(); // 6 minutes after the first
+  assert.equal(runs, 2);
+  clock = new Date(clock.getTime() + 9 * 60_000); await go(); // 9 minutes after the second: back-off is now 10
+  assert.equal(runs, 2);
+  clock = new Date(clock.getTime() + 2 * 60_000); await go();
+  assert.equal(runs, 3);
+  for (let hour = 1; hour <= 20; hour++) { clock = new Date(clock.getTime() + 3600_000); await go(); }
+  assert.equal(runs, 3, 'three starts in 24 hours, however many ticks');
+  assert.equal(await tries(userId), 3);
+  clock = new Date(clock.getTime() + 5 * 3600_000); await go(); // the first start has aged out
+  assert.equal(runs, 4);
+});
+
+test('BLOCKER #173: a start that cannot be marked does not run (fail closed); an empty pool takes its mark back', async () => {
+  let runs = 0;
+  const noMarks = { from: () => ({
+    select: () => ({ eq: () => ({ eq: () => ({ gte: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }) }) }),
+    insert: async () => ({ error: { code: 'XX000' } }),
+  }) } as unknown as typeof supabase;
+  await makeFirstPassStep({ checkSpend: allowed, run: async () => { runs += 1; return paidRun(); }, db: noMarks })('u-no-mark');
+  assert.equal(runs, 0);
+  const unreadable = { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ gte: () => ({ order: () => ({ limit: async () => ({ data: null, error: { code: 'XX000' } }) }) }) }) }) }) }) } as unknown as typeof supabase;
+  await makeFirstPassStep({ checkSpend: allowed, run: async () => { runs += 1; return paidRun(); }, db: unreadable })('u-unreadable');
+  assert.equal(runs, 0);
+
+  const userId = await member(db);
+  const empty = makeFirstPassStep({ checkSpend: allowed, run: async () => { runs += 1; return { poolSize: 0, cost: [] }; } });
+  await empty(userId); await empty(userId); await empty(userId); await empty(userId);
+  assert.equal(runs, 4, 'nothing to read calls no model, so it is never a try');
+  assert.equal(await tries(userId), 0);
+});
+
+test('#173 finding 7: one advance per person at a time, cron tick or request; the second starts nothing', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let runs = 0;
+  const first = advanceOnce('u-advance', async () => { runs += 1; await gate; return 'ran'; }, () => 'busy');
+  assert.equal(await advanceOnce('u-advance', async () => { runs += 1; return 'ran'; }, () => 'busy'), 'busy');
+  assert.equal(await advanceOnce('u-other', async () => 'ran', () => 'busy'), 'ran', 'someone else is not held up');
+  release();
+  assert.equal(await first, 'ran');
+  assert.equal(runs, 1);
+  assert.equal(await advanceOnce('u-advance', async () => 'ran', () => 'busy'), 'ran', 'free again once it finished, also after a throw');
+  await assert.rejects(advanceOnce('u-advance', async () => { throw new Error('x'); }, () => 'busy'));
+  assert.equal(await advanceOnce('u-advance', async () => 'ran', () => 'busy'), 'ran');
 });
 
 test('two callers at once (cron tick and POST /onboarding/advance) pay for one first pass', async () => {
@@ -345,12 +431,10 @@ test('F341: the first pass and the episode happen in one go, not a tick apart', 
   assert.deepEqual(done, ['first_pass', 'episode']);
 });
 
-test('F341: a first pass that could not run is not run twice in one go, and no episode is made', async () => {
+test('F341 + #173: a first pass that left no mark is run once in one go, and no episode is made', async () => {
   const done: string[] = [];
   const { deps } = steps(facts());
   const result = await advanceTowardEpisode('u', { ...deps, firstPass: async () => { done.push('first_pass'); }, makeEpisode: async () => { done.push('episode'); } });
   assert.equal(result.action, 'ran_first_pass');
-  assert.deepEqual(done, ['first_pass', 'first_pass'].slice(0, done.length));
-  assert.ok(!done.includes('episode'));
-  assert.ok(done.length <= 2);
+  assert.deepEqual(done, ['first_pass']);
 });

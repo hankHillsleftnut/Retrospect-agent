@@ -62,12 +62,25 @@ export function normalizeEventTime(value: unknown): NormalizedEventTime | null {
   if ((m = /^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$/.exec(s)) && MONTHS[m[2]!.toLowerCase()]) { const iso = utc(Number(m[3]), MONTHS[m[2]!.toLowerCase()]!, Number(m[1])); return iso ? { iso, precision: 'day' } : null; }
   if ((m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$/.exec(s)) && MONTHS[m[1]!.toLowerCase()]) { const iso = utc(Number(m[3]), MONTHS[m[1]!.toLowerCase()]!, Number(m[2])); return iso ? { iso, precision: 'day' } : null; }
 
-  // A full ISO date-time ("2026-03-14T09:30:00Z", with or without an offset or seconds).
-  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s)) {
-    const t = Date.parse(s.replace(' ', 'T'));
-    if (Number.isNaN(t)) return null;
-    const d = new Date(t);
-    return okYear(d.getUTCFullYear()) ? { iso: d.toISOString(), precision: 'instant' } : null;
+  // A date-time: ISO ("2026-03-14T09:30:00Z", "+02:00") and Postgres's own text ("2026-03-14 09:30:00+00",
+  // "+0530"). Read by hand, never by Date.parse (PR #173 review, finding 8): Date.parse refuses the short
+  // "+00" offset, and reads a time with no zone in the SERVER's time zone. A time with no zone is taken as
+  // UTC, stated here, so the same words give the same moment on every machine. (The person's own zone is
+  // not known at this point; the entry's content_date, which the fallback uses, always carries its offset.)
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?$/.exec(s))) {
+    const [y, mo, d, h, mi] = [m[1], m[2], m[3], m[4], m[5]].map(Number) as [number, number, number, number, number];
+    const sec = Number(m[6] ?? 0), ms = Number(((m[7] ?? '') + '000').slice(0, 3));
+    if (!utc(y, mo, d) || h > 23 || mi > 59 || sec > 59) return null;
+    let offsetMinutes = 0;
+    const zone = m[8];
+    if (zone && zone.toUpperCase() !== 'Z') {
+      const z = /^([+-])(\d{2}):?(\d{2})?$/.exec(zone)!;
+      const zh = Number(z[2]), zm = Number(z[3] ?? 0);
+      if (zh > 14 || zm > 59) return null;
+      offsetMinutes = (z[1] === '-' ? -1 : 1) * (zh * 60 + zm);
+    }
+    const at = new Date(Date.UTC(y, mo - 1, d, h, mi, sec, ms) - offsetMinutes * 60_000);
+    return okYear(at.getUTCFullYear()) ? { iso: at.toISOString(), precision: 'instant' } : null;
   }
   // "last spring", "Q3", "next week", "2026-13", "20266": not something to store as a moment.
   return null;

@@ -16,6 +16,7 @@ import { factLines, outlineFromPlan, writeEpisode, scriptText, writerPrompt, wri
 import { firstEpisodePlan, ownAnswersFromRows, ownAnswersFromProfile, ownWordsItem, FIRST_EPISODE_ANSWERS, type OwnAnswer } from '../src/writer/first-episode';
 import { buildCandidates, planEpisode, type EpisodePlan, type PlanItem } from '../src/planner/plan';
 import type { UnderstandingContract } from '../src/understanding/read';
+import { buildContext, converse } from '../src/conversation/reply';
 
 /** The lines he heard, as the script had them. */
 const HEARD = [
@@ -186,4 +187,34 @@ test('F347: the composed profile is the fallback, question line then answer', ()
   const got = ownAnswersFromProfile({ id: 'p', content: "what's been taking up most of your head lately?\nThe launch.\n\nwhat are you working on right now, and how is it actually going?\nAn app.\nSlowly." });
   assert.deepEqual(got.map((a) => [a.asked, a.said]), [['"what\'s been taking up most of your head lately"', 'The launch.'], ['"what are you working on right now, and how is it actually going"', 'An app. Slowly.']]);
   assert.deepEqual(ownAnswersFromProfile(null), []);
+});
+
+// ── PR #173 review, findings 4 and 6 ─────────────────────────────────────────
+
+test('#173 finding 4: an anchor with punctuation is still caught, in the sentence or in the label', () => {
+  const labels = ['emailed — acme.com', 'building — side-project', 'money — r&d', 'work plan — q4_launch'];
+  for (const line of [
+    'You have emailed acme.com a lot.', 'You keep emailed acme com.', 'There is building side-project again.', 'And building side project.',
+    'Then money r&d.', 'Work plan q4 launch is back.', 'It sits under building — side-project.',
+  ]) assert.ok(rawLabelIssue(line, labels), line);
+  assert.equal(rawLabelIssue('You emailed the people at Acme about the side project you are building.', labels), null);
+  // A known family's label written out with its dash is machine text too.
+  assert.ok(rawLabelIssue('That is felt — tired for you.', ['felt — tired']));
+  assert.equal(rawLabelIssue('You have been feeling tired.', ['felt — tired']), null);
+});
+
+test('#173 finding 6: a companion reply is never handed a machine label, and a sentence that says one is cut', async () => {
+  const c = contract([pattern('p1', 'building — channel', 7), pattern('p2', 'skips the gym', 5), pattern('p3', 'felt — tired', 6)]);
+  const ctx = buildContext(c, [], true);
+  assert.deepEqual(ctx.map((l) => l.text), ['skips the gym (it has happened a few times)', 'feeling tired (it has happened many times)']);
+  assert.ok(ctx.every((l) => !/—|channel|\d/.test(l.text)), 'no dash label, no raw count');
+  // Even if a writer says it anyway, the sentence is cut (no database: the save falls back and is not what is tested).
+  const noDb = { from: () => ({ insert: () => ({ select: () => ({ single: async () => ({ data: { id: 'r' }, error: null }), maybeSingle: async () => ({ data: null, error: null }) }) }),
+    select: () => ({ eq: () => ({ gte: () => ({ order: () => ({ order: () => ({ limit: async () => ({ data: [], error: null }) }) }) }), in: async () => ({ data: [], error: null }) }) }) }),
+    rpc: async () => ({ data: { saved: true }, error: null }) } as never;
+  const r = await converse('u', 'What have you noticed about me?', { db: noDb, contract: c, search: async () => [], tombstones: [],
+    model: async () => ({ data: { intent: 'question', sentences: ['You have been building channel a lot.', 'You skip the gym fairly often [1].'] }, usage: { inputTokens: 1, outputTokens: 1 } }),
+    guard: async (_s, prompt) => ({ data: { sentences: prompt.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: { inputTokens: 1, outputTokens: 1 } }) });
+  assert.equal(r.reply, 'You skip the gym fairly often.');
+  assert.match(r.cut[0]!.reason, /machine label/);
 });

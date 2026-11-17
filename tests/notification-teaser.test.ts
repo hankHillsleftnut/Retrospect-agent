@@ -379,3 +379,81 @@ test('POST /notifications/teaser: over the spend cap no model is called and the 
     assert.equal(wrote, 0);
   });
 });
+
+// ── PR #173 review, finding 9: one teaser per item, and a limit per person ──────
+
+test('#173 finding 9: a retry for the same item answers the same words and writes nothing; a concurrent retry waits for the first', async () => {
+  const w = weeks[0]!;
+  let writes = 0, recorded = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const lines: string[] = [];
+  await withRoute({
+    loadReady: async () => ({ script: w.script, minutes: 12 }),
+    checkSpend: async () => ({ allowed: true, spentUsd: 0, capUsd: 5 }),
+    recordSpend: async () => { recorded += 1; return 0; },
+    writeTeaser: async (input) => { writes += 1; await gate; return writeTeaser(input, { model: says(w.pass![0]!), guard: guardSays(true) }); },
+    log: (l) => lines.push(l),
+  }, async (post) => {
+    const first = post({ userId: USER, kind: 'episode', id: ITEM });
+    await new Promise((r) => setTimeout(r, 30));
+    const second = post({ userId: USER, kind: 'episode', id: ITEM });
+    await new Promise((r) => setTimeout(r, 30));
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    const c = await post({ userId: USER, kind: 'episode', id: ITEM.toUpperCase() });
+    assert.equal(writes, 1, 'three calls, one teaser written');
+    assert.equal(recorded, 1, 'and paid for once');
+    assert.deepEqual(b.json, a.json);
+    assert.deepEqual(c.json, a.json);
+    assert.equal(a.json.source, 'model');
+    assert.ok(lines.some((l) => /reason=repeat/.test(l)));
+    // Another item of theirs is its own teaser.
+    await post({ userId: USER, kind: 'episode', id: '33333333-3333-4333-8333-333333333333' });
+    assert.equal(writes, 2);
+  });
+});
+
+test('#173 finding 9: a spend write that throws after a paid teaser still answers the words, and the retry does not pay again', async () => {
+  const w = weeks[0]!;
+  let writes = 0;
+  await withRoute({
+    loadReady: async () => ({ script: w.script, minutes: 12 }),
+    checkSpend: async () => ({ allowed: true, spentUsd: 0, capUsd: 5 }),
+    recordSpend: async () => { throw Object.assign(new Error('ledger down'), { code: '57014' }); },
+    writeTeaser: (input) => { writes += 1; return writeTeaser(input, { model: says(w.pass![0]!), guard: guardSays(true) }); },
+    log: () => undefined,
+  }, async (post) => {
+    const a = await post({ userId: USER, kind: 'episode', id: ITEM });
+    assert.equal(a.status, 200);
+    assert.equal(a.json.source, 'model');
+    const b = await post({ userId: USER, kind: 'episode', id: ITEM });
+    assert.deepEqual(b.json, a.json);
+    assert.equal(writes, 1);
+  });
+});
+
+test('#173 finding 9: at most six fresh teasers per person an hour; then the plain line, with no model', async () => {
+  const w = weeks[0]!;
+  let writes = 0;
+  let clock = Date.parse('2026-11-16T15:00:00Z');
+  const item = (n: number) => `44444444-4444-4444-8444-${String(n).padStart(12, '0')}`;
+  await withRoute({
+    loadReady: async () => ({ script: w.script, minutes: 12 }),
+    checkSpend: async () => ({ allowed: true, spentUsd: 0, capUsd: 5 }),
+    recordSpend: async () => 0,
+    writeTeaser: (input) => { writes += 1; return writeTeaser(input, { model: says(w.pass![0]!), guard: guardSays(true) }); },
+    log: () => undefined, now: () => clock,
+  }, async (post) => {
+    for (let n = 1; n <= 6; n++) assert.equal((await post({ userId: USER, kind: 'episode', id: item(n) })).json.source, 'model');
+    const seventh = await post({ userId: USER, kind: 'episode', id: item(7) });
+    assert.equal(seventh.status, 200);
+    assert.equal(seventh.json.source, 'plain');
+    assert.equal(writes, 6);
+    // Someone else is not limited by them; and an hour on, they can have one again.
+    assert.equal((await post({ userId: '55555555-5555-4555-8555-555555555555', kind: 'episode', id: item(8) })).json.source, 'model');
+    clock += 61 * 60 * 1000;
+    assert.equal((await post({ userId: USER, kind: 'episode', id: item(7) })).json.source, 'model');
+    assert.equal(writes, 8);
+  });
+});

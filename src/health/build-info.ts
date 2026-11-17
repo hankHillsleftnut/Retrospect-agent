@@ -62,7 +62,8 @@ export function readBuildInfo(deps: BuildInfoDeps = {}): BuildInfo {
     // (one written for another commit), so the stamp looked two weeks old. A build file that names
     // a different commit is somebody else's: its time is not this build's, and is not reported.
     const fileCommit = file?.commit?.replace(/-dirty$/, '');
-    const sameBuild = !fileCommit || fileCommit === 'unknown' || fileCommit === envCommit;
+    // Only a file that names THIS commit: one with no commit, or "unknown", cannot be told from an old one (review, finding 10).
+    const sameBuild = fileCommit === envCommit;
     return { commit: envCommit, builtAt: sameBuild ? file?.builtAt ?? null : null, source: 'env' };
   }
   if (file?.commit) {

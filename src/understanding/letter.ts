@@ -95,8 +95,12 @@ export function composeLetter(answers: AnswerItem[], silentDomains: string[] = [
     const d = LETTER_DOMAINS.indexOf(a.domainId);
     return (a.confirmed || a.register === 'stated' ? 0 : 10) + (d === -1 ? LETTER_DOMAINS.length : d);
   };
-  const pool = answers.filter((a) => !silent.has(a.domainId) && LETTER_DOMAINS.includes(a.domainId) && a.answer.trim())
+  const all = answers.filter((a) => !silent.has(a.domainId) && LETTER_DOMAINS.includes(a.domainId) && a.answer.trim())
     .sort((a, b) => rank(a) - rank(b) || b.confidence - a.confidence || a.questionId - b.questionId);
+  // A guess is used only when nothing surer exists (PR #173 review, finding 5): a letter is plain
+  // statements, so one "asked" answer among stated ones would read as fact.
+  const sure = all.filter((a) => a.confirmed || a.register === 'stated');
+  const pool = sure.length > 0 ? sure : all;
   const kept = withoutRepeats(pool.map((a) => a.answer.trim()));
   if (kept.length === 0) return { paragraphs: [], answerIds: [] };
 

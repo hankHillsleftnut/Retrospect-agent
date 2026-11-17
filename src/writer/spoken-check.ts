@@ -131,25 +131,37 @@ export function livedPattern(label: string): string {
   return speakablePattern(label) ?? 'something they keep coming back to';
 }
 
+/** Words only, the same for a sentence and for a label, so punctuation on either side cannot hide a match. */
+const plainWords = (text: string) => String(text ?? '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
 /**
- * The raw words of a machine label, in the forms they have leaked in: the
- * label itself, and its two halves joined ("building channel"). Empty for a
- * label that is plain words or has a lived form. Pure.
+ * The raw words of a machine label, in the forms they have leaked in: its two
+ * halves joined ("building channel"), as plain words. Anchors with punctuation
+ * ("acme.com", "side-project", "r&d") are compared as their words, the same
+ * way the sentence is (PR #173 review, finding 4). Empty for a label that is
+ * plain words or has a lived form. Pure.
  */
 export function rawLabelForms(label: string): string[] {
   const key = labelKey(label);
   const m = MACHINE_LABEL.exec(key);
   if (!m || LIVED_RECORD[key]) return [];
-  const verb = m[1]!.trim(), thing = m[2]!.trim();
+  const verb = plainWords(m[1]!), thing = plainWords(m[2]!);
+  if (!verb || !thing) return [];
   // A known family is spoken through its lived form, which may hold the same words ("feeling tired").
-  return LIVED_FAMILY[verb] ? [key] : [key, `${verb} ${thing}`];
+  return LIVED_FAMILY[m[1]!.trim()] ? [] : [`${verb} ${thing}`];
 }
 
 /** Why a line reads out a pattern's machine label, or null (F347). `labels` are the plan's pattern labels. */
 export function rawLabelIssue(text: string, labels: string[]): string | null {
-  const t = ` ${text.toLowerCase().replace(/[^a-z0-9—–' ]+/g, ' ').replace(/\s+/g, ' ')} `;
-  for (const label of labels) for (const form of rawLabelForms(label)) {
-    if (t.includes(` ${form} `)) return 'reads out a pattern\'s machine label, which is ours, not theirs (F347)';
+  // The label written out with its dash ("building — channel") is machine text whatever the family.
+  const lowered = ` ${String(text ?? '').toLowerCase().replace(/\s+/g, ' ')} `;
+  const t = ` ${plainWords(text)} `;
+  for (const label of labels) {
+    const key = labelKey(label);
+    if (MACHINE_LABEL.test(key) && lowered.includes(key)) return 'reads out a pattern\'s machine label, which is ours, not theirs (F347)';
+    for (const form of rawLabelForms(label)) {
+      if (t.includes(` ${form} `)) return 'reads out a pattern\'s machine label, which is ours, not theirs (F347)';
+    }
   }
   return null;
 }

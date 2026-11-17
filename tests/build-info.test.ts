@@ -17,8 +17,6 @@ test('RENDER_GIT_COMMIT wins, builtAt comes from the build file of the same comm
   // A local build of the same commit with uncommitted edits is still that build.
   const dirty = JSON.stringify({ commit: `${SHA}-dirty`, builtAt: '2026-11-02T10:00:00.000Z' });
   assert.equal(readBuildInfo({ env: { RENDER_GIT_COMMIT: SHA }, readBuildFile: () => dirty }).builtAt, '2026-11-02T10:00:00.000Z');
-  // A build file with a time and no commit cannot contradict the env.
-  assert.equal(readBuildInfo({ env: { RENDER_GIT_COMMIT: SHA }, readBuildFile: () => JSON.stringify({ builtAt: '2026-11-02T10:00:00.000Z' }) }).builtAt, '2026-11-02T10:00:00.000Z');
 });
 
 test('B06: a stale build file (another commit) never lends its date to the running commit', () => {
@@ -26,6 +24,10 @@ test('B06: a stale build file (another commit) never lends its date to the runni
   const stale = JSON.stringify({ commit: 'b'.repeat(40), builtAt: '2026-11-04T09:00:00.000Z' });
   const info = readBuildInfo({ env: { RENDER_GIT_COMMIT: SHA }, readBuildFile: () => stale });
   assert.deepEqual(info, { commit: SHA, builtAt: null, source: 'env' });
+  // A file that cannot say which commit it was built from (none, or "unknown") is not trusted for the time either.
+  for (const f of [{ builtAt: '2026-11-04T09:00:00.000Z' }, { commit: 'unknown', builtAt: '2026-11-04T09:00:00.000Z' }]) {
+    assert.equal(readBuildInfo({ env: { RENDER_GIT_COMMIT: SHA }, readBuildFile: () => JSON.stringify(f) }).builtAt, null);
+  }
 });
 
 test('without the env, the build file answers', () => {

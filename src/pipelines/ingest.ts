@@ -117,6 +117,17 @@ export function measureOverheadTokens(input: {
   return countTokens(INGESTION_SYSTEM_PROMPT) + countTokens(renderPromptContext(input));
 }
 
+/**
+ * A reply that could not be read as JSON was still paid for. Its tokens go on the trace like any
+ * other call's (PR #173 review, finding 3): halving a pack over and over used to cost up to 2n-1
+ * calls that the spending cap never saw. True when something was charged.
+ */
+export function chargeUnreadReply(trace: Pick<Trace, 'addCost'>, err: unknown, model: string = config.extraction.model): boolean {
+  if (!(err instanceof JsonReplyError)) return false;
+  trace.addCost({ anthropic_tokens_input: err.usage.inputTokens, anthropic_tokens_output: err.usage.outputTokens }, model);
+  return true;
+}
+
 export function splitBatch<T>(batch: T[]): [T[], T[]] {
   const mid = Math.ceil(batch.length / 2);
   return [batch.slice(0, mid), batch.slice(mid)];
@@ -339,6 +350,9 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
               ? await extractLongEntry(batch, trace)
               : await extractFacts({ items: batch, trace, model: config.extraction.model }));
       } catch (err) {
+        // A reply that could not be read was still paid for (up to the whole reply limit): it goes on
+        // the trace like any other call, so the spending cap sees it (PR #173 review, finding 3).
+        chargeUnreadReply(trace, err);
         // Too large is the one failure we can answer intelligently: halve the
         // batch and try again. Retrying the identical request -- which is what
         // happened before -- can only ever fail identically. A reply that is

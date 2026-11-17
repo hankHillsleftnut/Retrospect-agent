@@ -29,8 +29,28 @@ test('B09: whole dates and date-times are kept, in UTC', () => {
   }
   assert.deepEqual(normalizeEventTime('2026-03-14T09:30:00Z'), { iso: '2026-03-14T09:30:00.000Z', precision: 'instant' });
   assert.deepEqual(normalizeEventTime('2026-03-14T09:30:00+02:00'), { iso: '2026-03-14T07:30:00.000Z', precision: 'instant' });
-  assert.deepEqual(normalizeEventTime('2026-03-14 09:30'), { iso: new Date('2026-03-14T09:30').toISOString(), precision: 'instant' });
   assert.equal(normalizeEventTime(new Date('2026-03-14T09:30:00Z'))!.iso, '2026-03-14T09:30:00.000Z');
+});
+
+test('#173 finding 8: Postgres offsets are read, and a time with no zone is UTC on every machine', () => {
+  // What raw_content.content_date looks like when Postgres prints it.
+  for (const s of ['2026-03-14 09:30:00+00', '2026-03-14T09:30:00+00', '2026-03-14 09:30:00+0000', '2026-03-14 09:30:00+00:00', '2026-03-14 09:30:00.000+00', '2026-03-14T09:30:00.000000Z']) {
+    assert.deepEqual(normalizeEventTime(s), { iso: '2026-03-14T09:30:00.000Z', precision: 'instant' }, s);
+  }
+  assert.equal(normalizeEventTime('2026-03-14 15:00:00+0530')!.iso, '2026-03-14T09:30:00.000Z');
+  assert.equal(normalizeEventTime('2026-03-14 04:30:00-05')!.iso, '2026-03-14T09:30:00.000Z');
+  assert.equal(normalizeEventTime('2026-03-14 09:30:00.123456+00')!.iso, '2026-03-14T09:30:00.123Z');
+  // No zone: UTC, whatever TZ this process runs in.
+  const before = process.env.TZ;
+  try {
+    for (const tz of ['America/Los_Angeles', 'Asia/Kolkata', 'UTC']) {
+      process.env.TZ = tz;
+      for (const s of ['2026-03-14T09:30', '2026-03-14 09:30', '2026-03-14T09:30:00']) assert.equal(normalizeEventTime(s)!.iso, '2026-03-14T09:30:00.000Z', `${s} in ${tz}`);
+    }
+  } finally {
+    if (before === undefined) delete process.env.TZ; else process.env.TZ = before;
+  }
+  for (const s of ['2026-03-14T24:00', '2026-03-14T09:60', '2026-02-30T09:30', '2026-03-14T09:30+15', '2026-03-14T09:30 PST']) assert.equal(normalizeEventTime(s), null, s);
 });
 
 test('B09: what is not a date is null, never a guess and never passed through', () => {

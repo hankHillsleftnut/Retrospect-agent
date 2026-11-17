@@ -195,6 +195,8 @@ export type AdvanceAction =
   /** FIRST_EPISODE_TRIES_PER_DAY first-episode tries in the last 24 hours: no model call until one ages out. */
   | 'tries_used_today'
   | 'over_spending_limit'
+  /** Another advance for this person is running in this process (cron tick or an earlier request). */
+  | 'already_advancing'
   | 'nothing_to_do';
 
 export async function advanceOnboarding(userId: string, deps: AdvanceDeps): Promise<{ stage: OnboardingStage; action: AdvanceAction }> {
@@ -219,15 +221,23 @@ export async function advanceOnboarding(userId: string, deps: AdvanceDeps): Prom
 }
 
 /**
- * The next step, and the one after it when the first was the first pass
- * (F341): the cron and POST /onboarding/advance used to take one step per
- * two-minute tick, so the episode started a tick after the first pass ended
- * with nothing in between. At most two steps; anything else is one, as before.
+ * The next step, and the episode straight after it when the first step was the
+ * first pass AND that pass left its mark (F341): the cron and
+ * POST /onboarding/advance used to take one step per tick, so the episode
+ * started a tick after the first pass ended with nothing in between.
+ *
+ * The first pass is never run twice in one call (PR #173 review, finding 1):
+ * after it, the facts are read again, and only a person who is no longer at
+ * "understanding" is stepped on. A pass that left no mark (refused by the cap,
+ * its cost unwritten, nothing to read) is reported as it was and waits for a
+ * later tick and its own back-off (jobs/onboarding-pipeline.ts).
  */
 export async function advanceTowardEpisode(userId: string, deps: AdvanceDeps): Promise<{ stage: OnboardingStage; action: AdvanceAction }> {
   const first = await advanceOnboarding(userId, deps);
   if (first.action !== 'ran_first_pass') return first;
+  const now = (deps.now ?? (() => new Date()))();
+  if (stageFor(await deps.loadFacts(userId), now) === 'understanding') return first;
   const second = await advanceOnboarding(userId, deps);
-  // The first pass could not run (over the cap) or left no mark: report the pass, try again next tick.
-  return second.action === 'ran_first_pass' ? first : second;
+  // Raced back to "understanding" between the two reads: advanceOnboarding ran the step again, which its own bounds cover.
+  return second;
 }
