@@ -30,3 +30,25 @@ test('with ambient off, only what the person sent is picked up for reading', asy
   await add('calendar'); await add('gmail'); await add('healthkit');
   assert.deepEqual(await pendingSentIds(u, SENT_TYPES, supabase), [note]);
 });
+
+test('M2 (PR #176 review): the switch fails closed: a database error means off, and is logged with a code only', async (t) => {
+  const a = await insertUser(db), b = await insertUser(db);
+  const logged = t.mock.method(console, 'error', () => {});
+  const failing = (error: unknown, throws = false) => ({ from: () => ({ select: () => ({ in: async () => { if (throws) throw error; return { data: null, error }; } }) }) }) as unknown as typeof supabase;
+
+  // A read that fails (a timeout, a dropped connection): off for everyone asked about.
+  assert.equal(await isAmbientOn(a, failing({ code: '57014', message: `timeout reading ${a} PRIVATE_WORDS` }), {}), false);
+  assert.deepEqual([...(await ambientOffAmong([a, b], failing({ message: 'fetch failed' }), {}))].sort(), [a, b].sort());
+  assert.equal(await isAmbientOn(a, failing(new TypeError('fetch failed PRIVATE_WORDS'), true), {}), false, 'a thrown error is off too');
+  assert.equal(logged.mock.callCount(), 3, 'each failure is logged');
+  const lines = logged.mock.calls.map((c) => String(c.arguments[0]));
+  assert.match(lines[0]!, /\[ambient\] switch could not be read .* code=57014; treated as off/);
+  assert.match(lines[1]!, /code=unknown/);
+  for (const l of lines) assert.doesNotMatch(l, /PRIVATE_WORDS|timeout reading/, 'the code only, never the message');
+
+  // The one error that still means on: a database from before the switch existed (migration 141).
+  assert.equal(await isAmbientOn(a, failing({ code: '42703', message: 'column users.ambient_enabled does not exist' }), {}), true);
+  assert.equal(logged.mock.callCount(), 3);
+  // And a healthy read is unchanged.
+  assert.equal(await isAmbientOn(a, supabase, {}), true);
+});

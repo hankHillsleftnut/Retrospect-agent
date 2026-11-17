@@ -252,3 +252,23 @@ test('H1 (PR #176 review): the real re-run asks only who / do, so what mail and 
   const written = (await db.query<{ domain_id: string }>(`SELECT DISTINCT q.domain_id FROM question_answers a JOIN canonical_questions q ON q.id = a.question_id WHERE a.user_id = $1 AND a.answer = 'You want to move to Lisbon.'`, [user])).rows.map((r) => r.domain_id).sort();
   assert.deepEqual(written, ['do', 'who'], 'the re-run did write, and only to the background domains');
 });
+
+test('M2 (PR #176 review): when the ambient switch cannot be read the re-run does not start: no model call, no mark, and it runs once the switch reads again', async (t) => {
+  const { user } = await person();
+  const logged = t.mock.method(console, 'error', () => {});
+  let broken = true;
+  const flaky = new Proxy(supabase, { get: (target, k) => (k === 'from' ? (name: string) => (name === 'users' && broken
+    ? { select: () => ({ in: async () => ({ data: null, error: { code: '57014', message: 'timeout' } }) }) }
+    : target.from(name)) : Reflect.get(target, k)) });
+  let runs = 0;
+  // The real switch is used (no `ambientOn` injected).
+  const step = makeFirstPassRerunStep({ db: flaky, now: () => NOW, checkSpend: async () => ({ allowed: true }), run: async () => { runs += 1; return { poolSize: 1, cost: [] }; } });
+  assert.equal(await step(user), null, 'a failed read of the switch is "off", not "on"');
+  assert.equal(runs, 0, 'no paid first pass for someone whose switch could not be read');
+  assert.deepEqual(await ledger(user, FIRST_PASS_RERUN), [], 'and nothing is marked, so it is not lost for good');
+  assert.ok(logged.mock.calls.some((c) => /\[ambient\] switch could not be read .* code=57014/.test(String(c.arguments[0]))), 'the failure is logged');
+
+  broken = false;
+  assert.equal(await step(user), 'ran');
+  assert.equal(runs, 1);
+});
