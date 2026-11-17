@@ -7,14 +7,20 @@
  * Evidence, every item `{ id, kind, at, text }` with the stored text, never re-worded:
  *  - the person's stated_goal facts, and felt / emotional / said_about_self facts of the last
  *    35 days, with their excerpts;
- *  - current answers in the `want` and `in_the_way` domains;
+ *  - current answers in the `want` and `in_the_way` domains, when they rest only on what the person said or
+ *    typed (journal, conversation, onboarding, a confirmation). One that mail, a document, calendar or any
+ *    other record supports is BACKGROUND instead (H1, F391: connectors only suggest);
+ *  - BACKGROUND (Q5): current answers in the `who` and `do` domains (who they are, a normal week, what
+ *    changed). Shown so the lines fit the person's life; never quoted, never what a want rests on, never
+ *    counted toward "enough evidence", and capped (GOAL_READ_CONTEXT_TOKENS) so it cannot crowd their words out;
  *  - the person's past yes/no on hypotheses;
  *  - active goal titles, as plain items.
  * The model may cite only these ids; `cites` is filtered to them in code.
  *
- * Gates, in order, zero model calls on any skip: flag off, not on the allowlist
- * (GOAL_READ_USER_IDS; empty or unset means nobody), a read in the last 20 hours, no raw_content
- * newer than the last read, too little evidence, the daily spend cap. One model call per person.
+ * Gates, in order, zero model calls on any skip: flag off (ENABLE_GOAL_READ), not someone who may be
+ * read (their own ambient switch off, or the master off and not on the extra list GOAL_READ_USER_IDS; see mayBeRead), a read in the last
+ * 20 hours, no raw_content newer than the last read, too little evidence, the daily spend cap. One
+ * model call per person.
  * A failure throws a GoalReadError carrying a code only: logs never carry a title, excerpt or line.
  */
 
@@ -28,6 +34,7 @@ import { checkDailySpend, type SpendDecision } from '../pipelines/spend-guard';
 import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 import { checkRead, type CheckResult } from './read-check';
+import { masterOff } from '../ambient/switch';
 
 export const READ_INTERVAL_HOURS = 20;
 export const FELT_WINDOW_DAYS = 35;
@@ -37,6 +44,57 @@ export const MAX_OUTPUT_TOKENS = 4000;
 const HOUR = 3600e3, DAY = 864e5;
 const FELT_PREDICATES = ['felt', 'emotional', 'said_about_self'];
 const ANSWER_DOMAINS = ['want', 'in_the_way'];
+/**
+ * Background answers (Q5, F390): who they are (work, what they are building, stage of life, where they
+ * live) and what they actually do (a normal week, what they reliably do or skip, what changed in the last
+ * month). These come largely from records (calendar, profiles), not from the person saying what they want,
+ * so the trust rule holds in code, not only in the prompt (see isContextKind's callers): a background item
+ * can be cited, but it is never quoted, and `wants` / `shootingToward` cannot rest on one.
+ */
+export const CONTEXT_DOMAINS = ['who', 'do'];
+/** Tokens of background shown at most (GOAL_READ_CONTEXT_TOKENS). About 12 answers of 400 characters fit. */
+export const CONTEXT_MAX_TOKENS_DEFAULT = 2_000;
+/**
+ * What a `want` / `in_the_way` answer must rest on to count as the person's own evidence (review of PR #176,
+ * H1; F391): things they said or typed to us. A journal entry or voice note, a conversation (their own turns),
+ * an onboarding answer, something they confirmed. Mail (sent mail too), documents, profiles, calendar, patterns
+ * and every other record are NOT here: connectors may only suggest, so an answer any of them supports is
+ * background and is never quoted or what a want rests on.
+ */
+export const SPOKEN_OR_TYPED_KINDS: ReadonlySet<string> = new Set(['journal', 'onboarding', 'confirmation']);
+/** The kind of a `want` / `in_the_way` answer that does not rest only on what the person said or typed. */
+export const backgroundAnswerKind = (domainId: string): string => `answer_${domainId}_background`;
+const CONTEXT_KINDS = new Set([...CONTEXT_DOMAINS.map((d) => `answer_${d}`), ...ANSWER_DOMAINS.map(backgroundAnswerKind)]);
+/** A background item: shown for context, never the person's own words about what they want. */
+export const isContextKind = (kind: string): boolean => CONTEXT_KINDS.has(kind);
+
+/**
+ * The kind each answer is shown as. `who` / `do` answers are always background. A `want` / `in_the_way`
+ * answer is the person's own evidence only when it has live supporting evidence and ALL of it is something
+ * they said or typed (SPOKEN_OR_TYPED_KINDS); one mail, document or calendar entry among its support makes it
+ * background, and so does having no support at all (fail closed). A failed read throws: nothing is guessed.
+ */
+export async function answerKinds(userId: string, answers: Array<{ answer_id: string; domain_id: string }>, db: typeof supabase): Promise<Map<string, string>> {
+  const kinds = new Map<string, string>();
+  const own = answers.filter((a) => ANSWER_DOMAINS.includes(a.domain_id));
+  const support = new Map<string, string[]>();
+  for (const part of chunks(own.map((a) => a.answer_id))) {
+    const ev = await selectAll<{ answer_id: string; kind_id: string }>(async (from, to) => {
+      const r = await db.from(Tables.ANSWER_EVIDENCE).select('id,answer_id,kind_id').eq('user_id', userId).in('answer_id', part)
+        .eq('stance', 'supports').is('retired_at', null).order('id').range(from, to);
+      return r.error ? { data: null, error: { message: `db_answer_evidence_${r.error.code ?? 'error'}` } } : r;
+    }).catch((e: Error) => { throw new GoalReadError(e.message.startsWith('db_') ? e.message : 'db_answer_evidence_error'); });
+    for (const e of ev) support.set(e.answer_id, [...(support.get(e.answer_id) ?? []), e.kind_id]);
+  }
+  for (const a of answers) {
+    const rests = support.get(a.answer_id) ?? [];
+    const spoken = rests.length > 0 && rests.every((k) => SPOKEN_OR_TYPED_KINDS.has(k));
+    kinds.set(a.answer_id, ANSWER_DOMAINS.includes(a.domain_id) && !spoken ? backgroundAnswerKind(a.domain_id) : `answer_${a.domain_id}`);
+  }
+  return kinds;
+}
+/** The lines that say what the person wants: they rest on the person's own evidence, never on background. */
+export const OWN_EVIDENCE_LINES: ReadonlySet<string> = new Set(['wants', 'shootingToward']);
 
 export type Skipped = 'off' | 'not_allowed' | 'read_today' | 'no_new_content' | 'too_little' | 'spend' | 'forgotten';
 
@@ -62,9 +120,15 @@ export interface ReadDeps {
   checkSpend?: (userId: string) => Promise<SpendDecision>;
   recordSpend?: (userId: string, kind: SpendKind, lines: CostLine[]) => Promise<number>;
   maxInputTokens?: number;
+  /** Cap on the background section (Q5); defaults to GOAL_READ_CONTEXT_TOKENS, else CONTEXT_MAX_TOKENS_DEFAULT. */
+  maxContextTokens?: number;
   minItems?: number;
-  /** Eval personas (BR.goal-eval): ids that skip the allowlist. Only these ids; the list itself is never widened. */
+  /** Eval personas (BR.goal-eval), made-up people only: ids read whatever their ambient switch says. Only these ids; nobody else is widened. */
   allowUserIds?: string[];
+  /** Test seam for the ambient switch; defaults to the person's own switch and the master (ambientOn). */
+  ambientOn?: (userId: string) => Promise<boolean>;
+  /** Test seam for the person's own switch alone, asked for ids on GOAL_READ_USER_IDS; defaults to ownAmbientOn. */
+  ownAmbientOn?: (userId: string) => Promise<boolean>;
   /** Test seam for the line check (BR.goal-read.check); defaults to checkRead. */
   check?: (read: GoalRead, items: Map<string, { kind: string; text: string }>) => CheckResult;
 }
@@ -78,6 +142,7 @@ Each is at most two sentences, in the second person ("you"), plain and warm. No 
 Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites".
 wants, shootingToward and whereTheyAre must each include one short quote of their own words, copied EXACTLY (same letters, no changes) from one of the evidence items you cite for that line, inside double quotation marks, in the form: You said "<their exact words>". Never put words in quotation marks that are not copied exactly from a cited item. A line you cannot support with an exact quote goes in "guesses" instead (it still needs a cite).
 couldAchieve is always your guess: cite at least two different items, no quotation marks needed, and always list it in "guesses".
+Items under BACKGROUND say who they are and what their weeks look like. Use them so each line fits their real life, and cite one where a line rests on it. They are not the person's own words: never quote a BACKGROUND item, and never cite one for wants or shootingToward, which rest on EVIDENCE only.
 Reply with JSON only: {"v":2,"lines":{"wants":{"text":"","cites":[]},"shootingToward":{"text":"","cites":[]},"whereTheyAre":{"text":"","cites":[]},"couldAchieve":{"text":"","cites":[]}},"guesses":["couldAchieve"]}`;
 
 interface GoalRow { id: string; title: string; description: string | null; created_at: string }
@@ -120,8 +185,10 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
   }
 
   const answers = await paged<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>('answers', (a, b) =>
-    db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', ANSWER_DOMAINS).order('answer_id').range(a, b));
-  for (const a of answers) items.push({ id: `ans:${a.answer_id}`, kind: `answer_${a.domain_id}`, at: a.last_moved_at, text: a.answer });
+    db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', [...ANSWER_DOMAINS, ...CONTEXT_DOMAINS]).order('answer_id').range(a, b));
+  // H1 (review of PR #176): a want / in_the_way answer that mail, documents or calendar helped write is background.
+  const kindOf = await answerKinds(userId, answers, db);
+  for (const a of answers) items.push({ id: `ans:${a.answer_id}`, kind: kindOf.get(a.answer_id)!, at: a.last_moved_at, text: a.answer });
 
   const hyps = await paged<{ id: string; question: string; status: string; status_at: string }>('hypotheses', (a, b) =>
     db.from(Tables.HYPOTHESES).select('id,question,status,status_at').eq('user_id', userId).in('status', ['confirmed', 'declined']).order('id').range(a, b));
@@ -133,22 +200,38 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
 
 const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) ${i.text}`;
 
-/** The prompt, and the ids that made it in under the token cap (newest evidence kept first). */
-export function buildPrompt(items: EvidenceItem[], maxInputTokens: number): { prompt: string; included: string[] } {
+/**
+ * The prompt, and the ids that made it in under the token cap (newest evidence kept first).
+ * Background (Q5) is a section of its own after the evidence. It is paid for last, out of what the
+ * evidence left, and never more than `maxContextTokens`: the person's own words always come first.
+ */
+export function buildPrompt(items: EvidenceItem[], maxInputTokens: number, maxContextTokens: number = CONTEXT_MAX_TOKENS_DEFAULT): { prompt: string; included: string[] } {
   const head = 'EVIDENCE (cite by id)\n';
+  const contextHead = '\nBACKGROUND (who they are and what their weeks look like; cite by id, never quote)\n';
   let budget = maxInputTokens - countTokens(GOAL_READ_SYSTEM) - countTokens(head);
   // The cap spends its budget on the person's own stated goals and goal titles first (they can be weeks old and
   // are what a read must rest on), then on the rest newest first. The prompt keeps the newest-first order.
   const core = (i: EvidenceItem) => i.kind === 'stated_goal' || i.kind === 'goal_title';
+  const own = items.filter((i) => !isContextKind(i.kind));
   const keep = new Set<string>();
-  for (const i of [...items.filter(core), ...items.filter((x) => !core(x))]) {
+  for (const i of [...own.filter(core), ...own.filter((x) => !core(x))]) {
     const cost = countTokens(line(i)) + 1;
     if (cost > budget) continue;
     budget -= cost;
     keep.add(i.id);
   }
-  const kept = items.filter((i) => keep.has(i.id));
-  return { prompt: head + kept.map(line).join('\n'), included: kept.map((i) => i.id) };
+  const kept = own.filter((i) => keep.has(i.id));
+  // Background: newest first, within its own cap and whatever the evidence left over.
+  let contextBudget = Math.min(maxContextTokens, budget - countTokens(contextHead));
+  const background: EvidenceItem[] = [];
+  for (const i of items.filter((x) => isContextKind(x.kind))) {
+    const cost = countTokens(line(i)) + 1;
+    if (cost > contextBudget) continue;
+    contextBudget -= cost;
+    background.push(i);
+  }
+  const prompt = head + kept.map(line).join('\n') + (background.length ? contextHead + background.map(line).join('\n') : '');
+  return { prompt, included: [...kept, ...background].map((i) => i.id) };
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -156,15 +239,17 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 /**
  * The model's reply, vetted: unknown line keys dropped, cites kept only if in the pack, text coerced.
  * A line with no known cite is dropped (every stored line rests on evidence); couldAchieve needs two different known cites and is always a guess. Nothing usable -> bad_reply.
+ * `background` (Q5) is the ids of background items: they are removed from the cites of wants and shootingToward, so such a line with nothing else is dropped.
  */
-export function vetReply(reply: ModelReply, known: Set<string>): GoalRead {
+export function vetReply(reply: ModelReply, known: Set<string>, background: ReadonlySet<string> = new Set()): GoalRead {
   if (!reply || typeof reply.lines !== 'object' || reply.lines === null || Array.isArray(reply.lines)) throw new GoalReadError('bad_reply');
   const lines: Partial<Record<LineKey, ReadLine>> = {};
   for (const key of LINE_KEYS) {
     const raw = reply.lines[key] as { text?: unknown; cites?: unknown } | undefined;
     const text = str(raw?.text);
     if (!text) continue;
-    const cites = [...new Set((Array.isArray(raw?.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && known.has(c)))];
+    // Q5: what the person wants never rests on background: a background cite is taken off those lines.
+    const cites = [...new Set((Array.isArray(raw?.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && known.has(c) && !(OWN_EVIDENCE_LINES.has(key) && background.has(c))))];
     if (cites.length < (key === 'couldAchieve' ? 2 : 1)) continue;
     lines[key] = { text, cites };
   }
@@ -175,12 +260,56 @@ export function vetReply(reply: ModelReply, known: Set<string>): GoalRead {
   return { v: 2, lines, guesses };
 }
 
-/** GOAL_READ_USER_IDS: comma list; empty or unset means nobody. */
+/**
+ * GOAL_READ_USER_IDS: an optional comma list of extra ids. Since Q2 (F390, 16 Nov 2026) it is no longer the
+ * only way in: everyone with ambient on is read. The ids listed here are read as well while the MASTER switch
+ * is off (the founder's own account while ambient is off for everyone, say). The list never overrides a
+ * person's OWN switch (review of PR #176, M1): someone who turned ambient off is not read, listed or not.
+ * Empty or unset adds nobody. The weekly "still on it?" question (goals/question.ts) still asks only these ids.
+ */
 export const allowedIds = (): Set<string> => new Set((process.env.GOAL_READ_USER_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+
+/** Postgres "undefined column": a database without migration 141 (the ambient switch). */
+const UNDEFINED_COLUMN = '42703';
+
+/**
+ * The person's OWN ambient switch (users.ambient_enabled), read strictly and without the master: a failed
+ * read throws (a code only) instead of counting as "on". Off: their switch is off, or there is no such
+ * person. A database without the column behaves as before it existed: on.
+ */
+export async function ownAmbientOn(userId: string, db: typeof supabase = supabase): Promise<boolean> {
+  const { data, error } = await db.from(Tables.USERS).select('ambient_enabled').eq('id', userId).limit(1);
+  if (error?.code === UNDEFINED_COLUMN) return true;
+  if (error) throw new GoalReadError(`db_ambient_${error.code ?? 'error'}`);
+  const row = ((data ?? []) as Array<{ ambient_enabled: boolean | null }>)[0];
+  return row !== undefined && row.ambient_enabled !== false;
+}
+
+/**
+ * The person's ambient switch, read strictly: this decides whether a paid read happens, so a failed
+ * read of the switch throws (a code only) instead of counting as "on". Off: the master is off, their
+ * own switch is off, or there is no such person.
+ */
+export async function ambientOn(userId: string, db: typeof supabase = supabase, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (masterOff(env)) return false;
+  return ownAmbientOn(userId, db);
+}
+
+/**
+ * Who the goal read is for (Q2): everyone with ambient on, plus the ids on the extra list while the master
+ * is off. A listed id skips ONLY the master switch (M1): their own switch is still read, strictly, and off
+ * means not read. The eval list passed in code (deps.allowUserIds, made-up personas) is the one full bypass.
+ * The flag (ENABLE_GOAL_READ) is checked before this and stays the one switch that turns the read off for all.
+ */
+export async function mayBeRead(userId: string, deps: Pick<ReadDeps, 'db' | 'allowUserIds' | 'ambientOn' | 'ownAmbientOn'> = {}): Promise<boolean> {
+  if ((deps.allowUserIds ?? []).includes(userId)) return true;
+  const db = deps.db ?? supabase;
+  if (allowedIds().has(userId)) return (deps.ownAmbientOn ?? ((u: string) => ownAmbientOn(u, db)))(userId);
+  return (deps.ambientOn ?? ((u: string) => ambientOn(u, db)))(userId);
+}
 
 export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ goals: number; read: number; skipped: Skipped | null }> {
   if (process.env.ENABLE_GOAL_READ !== 'true') return { goals: 0, read: 0, skipped: 'off' };
-  if (!allowedIds().has(userId) && !(deps.allowUserIds ?? []).includes(userId)) return { goals: 0, read: 0, skipped: 'not_allowed' };
   const db = deps.db ?? supabase;
   const now = deps.now ?? new Date();
   const modelName = deps.modelName ?? config.anthropic.goalReadModel;
@@ -189,6 +318,8 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   // row if a forget has committed since (migration 158 guard), so words forgotten during the model call are never stored.
   const [epoch] = await rows<{ n: number | string }>(db.from(Tables.GOAL_FORGET_EPOCH).select('n').eq('user_id', userId).limit(1), 'epoch');
   const forgetSeen = Number(epoch?.n ?? 0);
+
+  if (!(await mayBeRead(userId, { ...deps, db }))) return { goals: 0, read: 0, skipped: 'not_allowed' };
 
   const [last] = await rows<{ read_at: string }>(db.from(Tables.GOAL_READS).select('read_at').eq('user_id', userId).is('goal_id', null).order('read_at', { ascending: false }).limit(1), 'last');
   if (last && now.getTime() - Date.parse(last.read_at) < READ_INTERVAL_HOURS * HOUR) return { goals: 0, read: 0, skipped: 'read_today' };
@@ -199,11 +330,13 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   const goals = await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,created_at').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals');
   const items = await buildEvidence(userId, goals, db, now);
   const minItems = deps.minItems ?? envInt('GOAL_READ_MIN_ITEMS', MIN_ITEMS_DEFAULT);
-  if (items.length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
+  // Background (Q5) never counts as evidence: a person known only by their calendar and profile is not read.
+  const background = new Set(items.filter((i) => isContextKind(i.kind)).map((i) => i.id));
+  if (items.length - background.size < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
   // The token cap trims before anything is counted or paid for: too little means too little that reaches the model.
-  const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000));
-  if (included.length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
+  const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000), deps.maxContextTokens ?? envInt('GOAL_READ_CONTEXT_TOKENS', CONTEXT_MAX_TOKENS_DEFAULT));
+  if (included.filter((id) => !background.has(id)).length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
   const decision = await (deps.checkSpend ?? ((u) => checkDailySpend(u, { now, db })))(userId);
   if (!decision.allowed) return { goals: goals.length, read: 0, skipped: 'spend' };
@@ -220,7 +353,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     let reply: { data: ModelReply; usage: ClaudeUsage };
     try { reply = await call(GOAL_READ_SYSTEM, prompt); } catch (e) { throw e instanceof GoalReadError ? e : new GoalReadError('model_call'); }
     usage = reply.usage;
-    const read = vetReply(reply.data, new Set(included));
+    const read = vetReply(reply.data, new Set(included), background);
 
     // BR.goal-read.check: every line is checked on the reply already in memory and stored in the SAME insert. A throw
     // stores the row with checked NULL (nothing is shown for it); the warn carries a code only.
@@ -244,7 +377,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     if (error?.code === 'GR001') { console.warn(`[goal-read] user=${userId} code=forgotten_during_read`); return { goals: goals.length, read: 0, skipped: 'forgotten' }; }
     if (error?.code === '23505') return { goals: goals.length, read: 0, skipped: 'read_today' };
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
-    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} check=${verdict ? 'ok' : 'failed'} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} codes=${verdict ? Object.entries(verdict.checked.dropped).map(([k, c]) => `${k}:${c}`).join(',') || '-' : '-'} in=${usage.inputTokens} out=${usage.outputTokens}`);
+    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} background=${included.filter((id) => background.has(id)).length} lines=${Object.keys(read.lines).length} check=${verdict ? 'ok' : 'failed'} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} codes=${verdict ? Object.entries(verdict.checked.dropped).map(([k, c]) => `${k}:${c}`).join(',') || '-' : '-'} in=${usage.inputTokens} out=${usage.outputTokens}`);
     return { goals: goals.length, read: 1, skipped: null };
   } finally {
     const lines = usageLines([{ model: modelName, usage }]);

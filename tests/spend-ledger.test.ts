@@ -68,7 +68,7 @@ before(async () => {
     return { data: { morning: { title: 't', body: 'b' }, evening: { title: 't', body: 'b' } }, usage: u };
   } }));
   app.use('/onboarding', makeOnboardingRouter({ checkSpend,
-    extractStatedGoals: async () => { calls.push('onboarding_goals'); return { goals: [], dropped: 0, usage: u, model: config.anthropic.writerModel }; },
+    extractStatedGoals: async () => { calls.push('onboarding_goals'); return { goals: [], dropped: 0, detailsDropped: 0, usage: u, model: config.anthropic.writerModel }; },
     runMagicMoments: async () => { calls.push('onboarding_interpret'); return { moments: [], hadOnboarding: false, integrationTypes: [], cost: usageLines([{ model: config.anthropic.writerModel, usage: u }]) }; },
   }));
   server = app.listen(0, '127.0.0.1');

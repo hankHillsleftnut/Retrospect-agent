@@ -50,6 +50,12 @@ export async function runDailyIngestion(): Promise<void> {
         if (ids.length) await runIngest({ userId, rawContentIds: ids, triggeredBy: 'cron', notes: 'ambient off: sent only' });
         // Goals from their own stated words (BR.goals-bridge); a failure never stops ingestion.
         await bridgeGoals(userId).catch((err) => console.warn(`[goals-bridge] user=${userId} ${(err as Error).message}`));
+        // Q2 / M1: this branch is the master off OR the person's own switch off. The goal read here is only for
+        // ids the founder listed by hand (GOAL_READ_USER_IDS) while the MASTER is off; readGoals reads each
+        // person's own switch itself and turns away anyone who switched ambient off, listed or not.
+        await readGoals(userId)
+          .then((r) => { if (r.skipped !== 'off' && r.skipped !== 'not_allowed') console.log(`[goal-read] user=${userId} goals=${r.goals} read=${r.read} skipped=${r.skipped ?? 'none'}`); })
+          .catch((err) => console.warn(`[goal-read] user=${userId} failed ${(err as { code?: string }).code ?? (err as Error).name}`));
         continue;
       }
       const result = await runIngest({ userId, daysBack: 7, triggeredBy: 'cron' });
@@ -60,7 +66,8 @@ export async function runDailyIngestion(): Promise<void> {
       await bridgeGoals(userId).catch((err) => console.warn(`[goals-bridge] user=${userId} ${(err as Error).message}`));
       // Goals merge and expire (goal 7); deterministic, no model cost.
       await applyGoalLifecycle(userId);
-      // The goal read (BR.goal-read): off unless ENABLE_GOAL_READ=true; a failure never stops ingestion. Logs carry counts only.
+      // The goal read (BR.goal-read): off unless ENABLE_GOAL_READ=true, then for everyone with ambient on (Q2);
+      // a failure never stops ingestion. Logs carry counts only.
       await readGoals(userId)
         .then((r) => { if (r.skipped !== 'off' && r.skipped !== 'not_allowed') console.log(`[goal-read] user=${userId} goals=${r.goals} read=${r.read} skipped=${r.skipped ?? 'none'}`); })
         .catch((err) => console.warn(`[goal-read] user=${userId} failed ${(err as { code?: string }).code ?? (err as Error).name}`));

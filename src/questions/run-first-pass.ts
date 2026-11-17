@@ -61,6 +61,13 @@ export interface FirstPassDeps {
   modelName?: string;
   /** Vet and report, but save nothing. For reading the guesses before trusting them. */
   dryRun?: boolean;
+  /**
+   * Only these domains are asked, vetted and saved; every other domain's answers are left exactly as
+   * they are. The re-run after the first Google sync passes the background domains (review of PR #176,
+   * H1; F391): mail, documents and calendar may fill in who the person is and what they do, never what
+   * they want or what is in the way.
+   */
+  domains?: readonly string[];
 }
 
 export interface FirstPassReport {
@@ -82,7 +89,8 @@ export async function runFirstPass(userId: string, deps: FirstPassDeps = {}): Pr
   const model: FirstPassModel = deps.model
     ?? ((system, user) => claudeJsonCompletion<{ answers?: unknown }>(system, user, { maxTokens: 6000, model: modelName }));
 
-  const [questions, domains] = await Promise.all([loadQuestions(db), loadDomains(db)]);
+  const [questions, allDomains] = await Promise.all([loadQuestions(db), loadDomains(db)]);
+  const domains = deps.domains ? allDomains.filter((d) => deps.domains!.includes(d.id)) : allDomains;
   const pool = await buildPool(userId, db);
 
   const outcomes: Outcome[] = [];

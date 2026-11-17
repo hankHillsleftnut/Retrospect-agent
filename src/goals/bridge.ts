@@ -8,7 +8,7 @@
  * no inference beyond the person's stated words (founder: goals are V0).
  *
  *  - Feed A, onboarding: the onboarding answers go through the existing
- *    stated-goals call (at most 5, every quote verified) exactly once per
+ *    stated-goals call (at most 8, every quote verified) exactly once per
  *    person; each goal is a row keyed 'onboarding:<sha1 of lowercased title>'.
  *    The answers row is stamped metadata.goals_bridged_at once every goal is
  *    in, zero goals included, and the stamp alone says it was read. All the
@@ -36,7 +36,7 @@ import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { chunks } from '../db/paged';
 import { generateEmbedding } from '../services/embeddings';
-import { extractStatedGoals, type StatedGoalsModel } from '../onboarding/stated-goals';
+import { extractStatedGoals, type StatedGoal, type StatedGoalsModel } from '../onboarding/stated-goals';
 import { checkDailySpend, type SpendDecision } from '../pipelines/spend-guard';
 import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
@@ -84,6 +84,26 @@ export function titleFromFact(objectValue: unknown): string | null {
   const pick = [o.raw, o.normalized, o.text].find((v) => typeof v === 'string' && v.trim().length > 0);
   if (typeof pick !== 'string') return null;
   return pick.trim().slice(0, MAX_TITLE);
+}
+
+/**
+ * A goal row's description (Q6). `goals` has no column for "why" or "what done looks like", and adding
+ * one is not worth a migration before the goal tree replaces this shape, so what the person said is
+ * kept after the description. Everything that reads a goal's description (the goal read's evidence, the
+ * understanding, the app's goal list) gets it with no change.
+ *
+ * M3 (review of PR #176): `why` and `doneLooksLike` are the person's own verified words (stated-goals.ts),
+ * and they are stored as exactly that, in quotation marks and labelled as theirs. The goal read quotes
+ * from this text as "You said", so a model's paraphrase must never stand here.
+ */
+export function goalDescription(g: Pick<StatedGoal, 'description' | 'why' | 'doneLooksLike'>): string | null {
+  const said = (label: string, words: string | undefined) => (words?.trim() ? `${label} (your words): "${words.trim()}"` : '');
+  const parts = [
+    g.description.trim(),
+    said('Why', g.why),
+    said('Done looks like', g.doneLooksLike),
+  ].filter(Boolean);
+  return parts.length ? parts.join(' ') : null;
 }
 
 export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promise<BridgeSummary> {
@@ -180,7 +200,7 @@ async function bridgeOnboardingGoals(
   for (const [i, g] of pending.entries()) {
     const key = onboardingKey(g.title);
     if (existing.has(key)) continue; // the same title twice in one answer
-    const r = await insertGoal(db, userId, { title: g.title, description: g.description || null, origin_key: key }, async () => vectors[i]!);
+    const r = await insertGoal(db, userId, { title: g.title, description: goalDescription(g), origin_key: key }, async () => vectors[i]!);
     if (r === 'inserted') summary.onboarding += 1;
     existing.add(key); // inserted now or by another run: either way the row is there
   }
