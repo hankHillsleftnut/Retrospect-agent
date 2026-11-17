@@ -6,6 +6,9 @@ import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 import { advanceTowardEpisode, loadOnboardingFacts, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
+import { chunks, selectAll } from '../db/paged';
+import { peopleWithMaterialSince } from './people-with-material';
+import { withLease, type WithLeaseOptions } from './job-lease';
 
 export interface FirstPassStepDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
@@ -196,32 +199,82 @@ export async function advanceOnce<T>(userId: string, run: () => Promise<T>, busy
  * someone invited after waiting more than three days answers long after their
  * account was made, and would otherwise never be stepped (review, #144).
  */
-async function peopleMidOnboarding(since: string): Promise<string[] | null> {
+export async function peopleMidOnboarding(since: string, db: typeof supabase = supabase): Promise<string[] | null> {
+  // Both reads page: more than 1,000 sign-ups, or answers, in three days used to be cut off silently (audit C2, B201).
   const [accounts, answering] = await Promise.all([
-    supabase.from(Tables.USERS).select('id').gte('created_at', since),
-    supabase.from(Tables.RAW_CONTENT).select('user_id').eq('content_type', 'onboarding_profile').gte('created_at', since),
+    selectAll<{ id: string }>((from, to) => db.from(Tables.USERS).select('id').gte('created_at', since).order('id').range(from, to))
+      .then((rows) => ({ rows, error: null as string | null }), (err: Error) => ({ rows: [] as Array<{ id: string }>, error: err.message })),
+    peopleWithMaterialSince(since, { contentType: 'onboarding_profile', db })
+      .then((ids) => ({ ids, error: null as string | null }), (err: Error) => ({ ids: [] as string[], error: err.message })),
   ]);
   if (accounts.error) {
-    console.error('[onboarding-pipeline] could not list new accounts:', accounts.error.message);
+    console.error('[onboarding-pipeline] could not list new accounts:', accounts.error);
     return null;
   }
-  if (answering.error) console.error(`[onboarding-pipeline] could not list recent answers code=${answering.error.code ?? 'unknown'}`);
-  const ids = new Set(((accounts.data ?? []) as Array<{ id: string }>).map((r) => r.id));
-  for (const r of (answering.data ?? []) as Array<{ user_id: string }>) ids.add(r.user_id);
+  if (answering.error) console.error(`[onboarding-pipeline] could not list recent answers: ${answering.error}`);
+  const ids = new Set(accounts.rows.map((r) => r.id));
+  for (const id of answering.ids) ids.add(id);
   return [...ids];
 }
 
 /**
- * Every minute: move each person mid-onboarding along (the first pass and the
- * episode in one go, F341). One person at a time per tick, and never two ticks on the same person at once.
+ * The people this tick can do nothing for: a first episode is ready, or it
+ * ended quiet and nothing has arrived since (onboarding_settled, migration 166).
+ * Asked in one call so they are not each read with 13 queries every minute for
+ * three days (audit C11). Anyone the call does not name is stepped the long
+ * way, and when the call fails nobody is dropped.
  */
-export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDeps): Promise<void> {
+export async function settledPeople(people: string[], db: typeof supabase = supabase): Promise<Set<string>> {
+  const settled = new Set<string>();
+  for (const part of chunks(people, 500)) {
+    const { data, error }: { data: unknown; error: { code?: string } | null } = await Promise.resolve()
+      .then(() => db.rpc('onboarding_settled', { p_users: part }))
+      .then((r) => r, () => ({ data: null, error: { code: 'call_failed' } }));
+    if (error) {
+      console.warn(`[onboarding-pipeline] could not ask who is settled code=${error.code ?? 'unknown'}; stepping everyone`);
+      return new Set();
+    }
+    for (const r of (data ?? []) as Array<{ user_id: string }>) settled.add(r.user_id);
+  }
+  return settled;
+}
+
+/** One instance steps a person at a time; a step can run a first pass and an episode, so the lease is renewed while it works. */
+const PERSON_LEASE_SECONDS = 300;
+
+export interface OnboardingTickOptions {
+  /** Who is mid-onboarding; the database by default. */
+  people?: () => Promise<string[] | null>;
+  /** Who of them is finished; the database by default. */
+  settled?: (people: string[]) => Promise<Set<string>>;
+  lease?: WithLeaseOptions;
+}
+
+/**
+ * Every minute: move each person mid-onboarding along (the first pass and the
+ * episode in one go, F341). One person at a time per tick, and never two ticks on the same person at once:
+ * not in this process (advanceOnce) and not across instances (a lease per person, audit C5, B204: during a
+ * deploy the old and the new instance both tick, and both used to run the first pass and the first episode).
+ *
+ * There is no tick-wide guard on purpose: a tick spends minutes on one person's episode, and the next
+ * tick is what moves everyone else on meanwhile.
+ */
+export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDeps, options: OnboardingTickOptions = {}): Promise<void> {
   const since = new Date(Date.now() - ONBOARDING_WINDOW_MS).toISOString();
-  const people = await peopleMidOnboarding(since);
-  if (!people) return;
-  for (const id of people) {
+  const everyone = await (options.people ?? (() => peopleMidOnboarding(since)))();
+  if (!everyone) return;
+  const settled = everyone.length > 0 ? await (options.settled ?? ((ids: string[]) => settledPeople(ids)))(everyone) : new Set<string>();
+  for (const id of everyone) {
+    if (settled.has(id)) continue;
     try {
-      const stepped = await advanceOnce(id, () => advanceTowardEpisode(id, deps), () => null);
+      const stepped = await advanceOnce(
+        id,
+        async () => {
+          const leased = await withLease(`onboarding:${id}`, () => advanceTowardEpisode(id, deps), { ttlSeconds: PERSON_LEASE_SECONDS, ...options.lease });
+          return leased.ran ? leased.value : null;
+        },
+        () => null,
+      );
       if (stepped && stepped.action !== 'nothing_to_do' && stepped.action !== 'waiting_for_reading') {
         console.log(`[onboarding-pipeline] user=${id} stage=${stepped.stage} -> ${stepped.action}`);
       }

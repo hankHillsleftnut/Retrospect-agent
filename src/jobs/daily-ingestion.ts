@@ -1,5 +1,4 @@
-import { supabase } from '../db/supabase';
-import { Tables } from '../db/tables';
+import { peopleWithMaterialSince } from './people-with-material';
 import { runIngest } from '../pipelines/ingest';
 import { embedMissing } from '../pipelines/batch-outputs';
 import { runLint, persistFindings } from '../brain/lint';
@@ -29,17 +28,14 @@ export async function runDailyIngestion(): Promise<void> {
   // Look back 7 days so entries that failed while the agent was down get retried.
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-  const { data: rows, error } = await supabase
-    .from(Tables.RAW_CONTENT)
-    .select('user_id')
-    .gte('created_at', since);
-
-  if (error) {
-    console.error('[daily-ingestion] Failed to query users with new content:', error.message);
+  // Every person with new material, not the first 1,000 rows of it (audit C2, B201).
+  let userIds: string[];
+  try {
+    userIds = await peopleWithMaterialSince(since);
+  } catch (err) {
+    console.error('[daily-ingestion] Failed to query users with new content:', err instanceof Error ? err.message : err);
     return;
   }
-
-  const userIds = Array.from(new Set((rows ?? []).map((r) => r.user_id)));
   console.log(`[daily-ingestion] ${userIds.length} users with new content`);
 
   for (const userId of userIds) {

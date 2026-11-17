@@ -10,7 +10,6 @@ import { runIntegrationTests } from '../pipelines/integration-tests';
 import {
   completeIntegrationJob,
   failIntegrationJob,
-  heartbeatIntegrationJob,
   leaseIntegrationJobs,
   newWorkerId,
 } from '../services/integration-queue';
@@ -25,7 +24,18 @@ export interface StartIntegrationWorkerOptions {
   workerId?: string;
   concurrency?: number;
   pollMs?: number;
+  /** The longest wait between asks when the queue is empty (audit C19). */
+  idleMaxMs?: number;
   leaseSeconds?: number;
+  /** Tests pass their own queue and job runner. */
+  lease?: typeof leaseIntegrationJobs;
+  run?: (job: IntegrationJob, runtime: JobRuntime) => Promise<void>;
+}
+
+export interface JobRuntime {
+  workerId: string;
+  leaseSeconds: number;
+  heartbeatMs: number;
 }
 
 let connectorsRegistered = false;
@@ -153,22 +163,68 @@ export async function executeJob(job: IntegrationJob): Promise<void> {
   throw new Error(`Unsupported integration job type: ${job.job_type}`);
 }
 
-async function runOne(job: IntegrationJob, runtime: {
-  workerId: string;
-  leaseSeconds: number;
-  heartbeatMs: number;
-}): Promise<void> {
-  const { workerId, leaseSeconds, heartbeatMs } = runtime;
-  let leaseLost = false;
-  const heartbeat = setInterval(() => {
-    heartbeatIntegrationJob(job.id, workerId, leaseSeconds).catch((error) => {
-      leaseLost = true;
-      captureException(error, { jobId: job.id, jobType: job.job_type, phase: 'lease_heartbeat' });
+export type Beat = 'kept' | 'lost' | 'unknown';
+
+/**
+ * One heartbeat. 'lost' only when the database says the lease is no longer this worker's; a call that
+ * could not be made is 'unknown' (audit C18): one network blip used to count as a lost lease, and the
+ * finished job was then left to be run a second time when its lease ran out.
+ */
+export async function beatOnce(jobId: string, workerId: string, leaseSeconds: number, db: typeof supabase = supabase): Promise<Beat> {
+  try {
+    const { data, error } = await db.rpc('heartbeat_integration_job', { p_job_id: jobId, p_worker_id: workerId, p_lease_seconds: leaseSeconds });
+    if (error) return 'unknown';
+    return data === true ? 'kept' : 'lost';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export interface LeaseWatch {
+  /** True once the lease is known to be gone, or has gone unconfirmed for its whole length. */
+  lost(): boolean;
+  stop(): void;
+}
+
+/**
+ * Keeps one job's lease alive. A beat that could not be made is tried again on the next beat; the lease
+ * counts as lost when the database says so, or when no beat has been confirmed for as long as the lease
+ * lasts (by then it has run out and another worker may hold the job).
+ */
+export function watchLease(
+  job: Pick<IntegrationJob, 'id' | 'job_type'>,
+  runtime: JobRuntime,
+  deps: { beat?: (jobId: string, workerId: string, leaseSeconds: number) => Promise<Beat>; now?: () => number } = {},
+): LeaseWatch {
+  const beat = deps.beat ?? beatOnce;
+  const now = deps.now ?? Date.now;
+  let saidLost = false;
+  let lastKept = now();
+  let reported = false;
+  const timer = setInterval(() => {
+    void beat(job.id, runtime.workerId, runtime.leaseSeconds).then((result) => {
+      if (result === 'kept') { lastKept = now(); reported = false; }
+      else if (result === 'lost') saidLost = true;
+      else if (!reported) {
+        // Once per run of failures, not once per beat.
+        reported = true;
+        captureException(new Error('integration job heartbeat could not be sent; trying again'), { jobId: job.id, jobType: job.job_type, phase: 'lease_heartbeat' });
+      }
     });
-  }, heartbeatMs);
+  }, runtime.heartbeatMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  return {
+    lost: () => saidLost || now() - lastKept >= runtime.leaseSeconds * 1000,
+    stop: () => clearInterval(timer),
+  };
+}
+
+async function runOne(job: IntegrationJob, runtime: JobRuntime): Promise<void> {
+  const { workerId } = runtime;
+  const watch = watchLease(job, runtime);
   try {
     await executeJob(job);
-    if (leaseLost) {
+    if (watch.lost()) {
       throw new Error(`Integration job lease was lost before completion: ${job.id}`);
     }
     await completeIntegrationJob(job.id, workerId);
@@ -191,7 +247,7 @@ async function runOne(job: IntegrationJob, runtime: {
       type: job.job_type,
       error: error instanceof Error ? error.message : String(error),
     }));
-    if (leaseLost) {
+    if (watch.lost()) {
       console.warn(JSON.stringify({
         event: 'integration_job_lease_lost_skip_fail',
         workerId,
@@ -202,29 +258,77 @@ async function runOne(job: IntegrationJob, runtime: {
       await failIntegrationJob(job, workerId, error);
     }
   } finally {
-    clearInterval(heartbeat);
+    watch.stop();
   }
 }
 
+/**
+ * The worker: up to `concurrency` jobs at once, each in its own slot.
+ *
+ * A slot that finishes is refilled at once (audit C9, B212). Before, three jobs were leased together and
+ * the next three only once all of them had finished, so one 30-minute backfill left two slots idle and a
+ * phone's Health or Screen Time batch waited behind it.
+ *
+ * An empty queue is asked less and less often, up to idleMaxMs (audit C19): every 3 seconds, always, was
+ * about 29,000 calls a day per instance for nothing. Any job found or finished brings the pace back.
+ */
 export function startIntegrationWorkerLoop(options: StartIntegrationWorkerOptions = {}): IntegrationWorkerHandle {
-  ensureConnectorsRegistered();
+  const lease = options.lease ?? leaseIntegrationJobs;
+  const run = options.run ?? runOne;
+  if (!options.run) ensureConnectorsRegistered();
   const workerId = options.workerId ?? newWorkerId();
   const concurrency = options.concurrency ?? readPositiveInt('INTEGRATION_WORKER_CONCURRENCY', 3);
   const pollMs = options.pollMs ?? readPositiveInt('INTEGRATION_WORKER_POLL_MS', 3000);
+  const idleMaxMs = Math.max(pollMs, options.idleMaxMs ?? readPositiveInt('INTEGRATION_WORKER_IDLE_MAX_MS', 15_000));
   const leaseSeconds = options.leaseSeconds ?? readPositiveInt('INTEGRATION_WORKER_LEASE_SECONDS', 15 * 60);
   const heartbeatMs = Math.max(30_000, Math.floor(leaseSeconds * 1000 / 3));
+  const running = new Set<Promise<void>>();
   let stopping = false;
+  let wake: (() => void) | null = null;
+
+  /** Sleeps, but a finished job or stop() ends the sleep early. */
+  const rest = (ms: number) => new Promise<void>((resolve) => {
+    const timer = setTimeout(() => { wake = null; resolve(); }, ms);
+    wake = () => { clearTimeout(timer); wake = null; resolve(); };
+  });
+
+  const start = (job: IntegrationJob) => {
+    const slot: Promise<void> = run(job, { workerId, leaseSeconds, heartbeatMs })
+      .catch((error) => {
+        // run() reports the job's own failure; this is a failure to report it (e.g. the lease was lost).
+        captureException(error, { workerId, jobId: job.id, phase: 'integration_worker_slot' });
+        console.error(JSON.stringify({ event: 'integration_worker_slot_error', workerId, jobId: job.id, error: error instanceof Error ? error.message : String(error) }));
+      })
+      .finally(() => {
+        running.delete(slot);
+        wake?.();
+      });
+    running.add(slot);
+  };
 
   const done = (async () => {
     console.log(JSON.stringify({ event: 'integration_worker_started', workerId, concurrency }));
+    let idleMs = pollMs;
     while (!stopping) {
+      const free = concurrency - running.size;
+      if (free <= 0) {
+        await Promise.race(running);
+        continue;
+      }
       try {
-        const jobs = await leaseIntegrationJobs(workerId, concurrency, leaseSeconds);
-        if (jobs.length === 0) {
-          await sleep(pollMs);
+        const jobs = await lease(workerId, free, leaseSeconds);
+        for (const job of jobs) start(job);
+        if (jobs.length >= free) {
+          // Every slot is busy: the next ask is when one frees up.
+          idleMs = pollMs;
           continue;
         }
-        await Promise.all(jobs.map((job) => runOne(job, { workerId, leaseSeconds, heartbeatMs })));
+        // The queue is empty (it gave fewer than asked for).
+        if (jobs.length > 0) idleMs = pollMs;
+        const before = running.size;
+        await rest(idleMs);
+        // A job that finished means there may be more work now; otherwise wait longer next time.
+        idleMs = running.size < before ? pollMs : Math.min(idleMaxMs, idleMs * 2);
       } catch (error) {
         captureException(error, { workerId, phase: 'integration_worker_loop' });
         console.error(JSON.stringify({
@@ -232,9 +336,11 @@ export function startIntegrationWorkerLoop(options: StartIntegrationWorkerOption
           workerId,
           error: error instanceof Error ? error.message : String(error),
         }));
-        await sleep(pollMs);
+        await rest(pollMs);
       }
     }
+    // Stopped: no new jobs; the ones running finish (or the process is killed and their leases run out).
+    await Promise.allSettled([...running]);
     console.log(JSON.stringify({ event: 'integration_worker_stopped', workerId }));
   })();
 
@@ -242,6 +348,7 @@ export function startIntegrationWorkerLoop(options: StartIntegrationWorkerOption
     workerId,
     stop: () => {
       stopping = true;
+      wake?.();
     },
     done,
   };

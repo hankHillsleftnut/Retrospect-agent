@@ -47,11 +47,46 @@ function sumSources(traces: TraceRow[], research: ResearchRow[], ledger: LedgerR
 }
 
 /**
- * The three sources, read in full. PostgREST answers at most 1,000 rows per
- * request, so every read pages (db/paged.ts); a sum over the first page alone
- * would silently undercount a busy day, and the staging cap most of all.
+ * The three sources, summed in the database (audit C15): spend_since
+ * (migration 166) answers one row per source and kind. This check runs before
+ * every conversation, claim, onboarding step, teaser and brief; it used to
+ * page every trace's cost JSON from three tables to add them up here.
+ *
+ * Without the function (code deployed before the SQL), or when the call
+ * fails, the rows are read and summed here as before: a spend check that
+ * cannot be made would stop every reply.
  */
 async function readSources(since: string, db: typeof supabase, userId?: string) {
+  const summed: { data: unknown; error: { code?: string } | null } = await Promise.resolve()
+    .then(() => db.rpc('spend_since', { p_user: userId ?? null, p_since: since }))
+    .then((r) => r, () => ({ data: null, error: { code: 'call_failed' } }));
+  if (summed.error) {
+    if (!warnedNoFunction) {
+      warnedNoFunction = true;
+      console.warn(`[spend-guard] spend_since could not be used code=${summed.error.code ?? 'unknown'}; summing rows in the service. Is migration 166 applied?`);
+    }
+    return readSourcesByRow(since, db, userId);
+  }
+  const byKind: Record<string, number> = {};
+  for (const row of (summed.data ?? []) as Array<{ source: string; kind: string; usd: number | string | null }>) {
+    const usd = Number(row.usd ?? 0);
+    // As the row-by-row sum did: research appears only when it cost something.
+    if (row.source === 'research' && !(usd > 0)) continue;
+    byKind[row.kind] = (byKind[row.kind] ?? 0) + (Number.isFinite(usd) ? usd : 0);
+  }
+  const totalUsd = Object.values(byKind).reduce((a, b) => a + b, 0);
+  return { byKind, totalUsd };
+}
+
+let warnedNoFunction = false;
+
+/**
+ * The fallback: the three sources, read in full. PostgREST answers at most
+ * 1,000 rows per request, so every read pages (db/paged.ts); a sum over the
+ * first page alone would silently undercount a busy day, and the staging cap
+ * most of all.
+ */
+async function readSourcesByRow(since: string, db: typeof supabase, userId?: string) {
   const [traces, research, ledger] = await Promise.all([
     selectAll<TraceRow>((f, t) => {
       const q = db.from(Tables.PIPELINE_RUN_TRACES).select('kind,cost_breakdown').gte('started_at', since).order('id').range(f, t);

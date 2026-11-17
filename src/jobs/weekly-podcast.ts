@@ -1,5 +1,4 @@
-import { supabase } from '../db/supabase';
-import { Tables } from '../db/tables';
+import { peopleWithMaterialSince } from './people-with-material';
 import { runPodcast } from '../pipelines/podcast';
 import { checkDailySpend } from '../pipelines/spend-guard';
 
@@ -14,17 +13,14 @@ import { checkDailySpend } from '../pipelines/spend-guard';
 export async function runWeeklyPodcasts(): Promise<void> {
   const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
 
-  const { data: rows, error } = await supabase
-    .from(Tables.RAW_CONTENT)
-    .select('user_id')
-    .gte('created_at', since);
-
-  if (error) {
-    console.error('[weekly-podcast] Failed to query users:', error.message);
+  // Every person with new material, not the first 1,000 rows of it (audit C2, B201).
+  let userIds: string[];
+  try {
+    userIds = await peopleWithMaterialSince(since);
+  } catch (err) {
+    console.error('[weekly-podcast] Failed to query users:', err instanceof Error ? err.message : err);
     return;
   }
-
-  const userIds = Array.from(new Set((rows ?? []).map((r) => r.user_id)));
   console.log(`[weekly-podcast] ${userIds.length} eligible users`);
 
   for (const userId of userIds) {

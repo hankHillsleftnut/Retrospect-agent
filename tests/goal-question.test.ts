@@ -170,6 +170,8 @@ test('daily ingestion continues after a question failure and logs only a code', 
   runInNewContext(output, { exports, Date, Set, console: { log: (s: string) => logs.push(s), warn: (s: string) => logs.push(s), error: (s: string) => logs.push(s) }, require: (name: string) => {
     if (name === '../db/tables') return { Tables: { RAW_CONTENT: 'raw_content' } };
     if (name === '../db/supabase') return { supabase: { from: () => ({ select: () => ({ gte: async () => ({ data: [{ user_id: 'fixture-user' }], error: null }) }) }) } };
+    // Who has new material is asked through one helper since audit C2 (every person, not the first 1,000 rows).
+    if (name === './people-with-material') return { peopleWithMaterialSince: async () => ['fixture-user'] };
     return new Proxy({}, { get: (_target, key: string) => async () => {
       calls.push(key);
       if (key === 'askGoalQuestion') throw new Error('private fixture content');

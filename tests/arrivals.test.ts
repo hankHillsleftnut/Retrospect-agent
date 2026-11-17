@@ -10,8 +10,10 @@ const claim = (user_id: string): Claim => ({ user_id, claimed_at: '2026-10-19T00
 
 function fakes(over: Partial<ArrivalDeps> = {}) {
   const calls: string[] = [];
+  const waiting = [claim('a'), claim('b')];
   const deps: ArrivalDeps = {
-    claim: async () => [claim('a'), claim('b')],
+    // A queue, as the database is: a person is handed out once, `limit` at a time.
+    claim: async (limit = 20) => waiting.splice(0, limit),
     finish: async (c, ok) => { calls.push(`finish ${c.user_id} ${ok}`); return ok ? 'done' : 'released'; },
     mayRun: async () => true,
     read: async (u) => { calls.push(`read ${u}`); },
@@ -23,21 +25,21 @@ function fakes(over: Partial<ArrivalDeps> = {}) {
 
 test('each claimed person is read, then researched, then the event is spent', async () => {
   const { deps, calls } = fakes();
-  const r = await handleArrivals(deps);
+  const r = await handleArrivals(deps, { concurrency: 1 });
   assert.deepEqual(calls, ['read a', 'research a', 'finish a true', 'read b', 'research b', 'finish b true']);
   assert.deepEqual(r.map((x) => x.outcome), ['done', 'done']);
 });
 
 test('a failure for one person releases their claim and does not stop the others', async () => {
   const { deps, calls } = fakes({ read: async (u) => { calls.push(`read ${u}`); if (u === 'a') throw new Error('boom'); } });
-  const r = await handleArrivals(deps);
+  const r = await handleArrivals(deps, { concurrency: 1 });
   assert.deepEqual(r, [{ userId: 'a', outcome: 'released', error: 'boom' }, { userId: 'b', outcome: 'done' }]);
   assert.ok(!calls.includes('research a'), 'no research on unread material');
 });
 
 test('over the daily spend cap: nothing runs, and the claim is left to lapse', async () => {
   const { deps, calls } = fakes({ mayRun: async (u) => u !== 'a' });
-  const r = await handleArrivals(deps);
+  const r = await handleArrivals(deps, { concurrency: 1 });
   assert.equal(r[0]!.outcome, 'deferred');
   assert.ok(!calls.some((c) => c.endsWith(' a') || c.includes(' a ')));
 });

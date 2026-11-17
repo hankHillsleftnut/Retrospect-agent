@@ -23,7 +23,8 @@ export interface Claim { user_id: string; claimed_at: string; arrivals: number }
 export type Outcome = 'done' | 'more_arrived' | 'released' | 'deferred';
 
 export interface ArrivalDeps {
-  claim(): Promise<Claim[]>;
+  /** Up to `limit` people whose material has settled; each is claimed from this moment. */
+  claim(limit?: number): Promise<Claim[]>;
   finish(c: Claim, succeeded: boolean): Promise<Outcome>;
   /** False when today's spend cap is reached: the claim is left to lapse and retried later. */
   mayRun(userId: string): Promise<boolean>;
@@ -31,30 +32,92 @@ export interface ArrivalDeps {
   research(userId: string): Promise<void>;
 }
 
-export async function handleArrivals(deps: ArrivalDeps): Promise<Array<{ userId: string; outcome: Outcome; error?: string }>> {
-  const results: Array<{ userId: string; outcome: Outcome; error?: string }> = [];
-  for (const c of await deps.claim()) {
-    if (!(await deps.mayRun(c.user_id))) {
-      results.push({ userId: c.user_id, outcome: 'deferred' });
-      continue;
-    }
-    try {
-      await deps.read(c.user_id);
-      await deps.research(c.user_id);
-      results.push({ userId: c.user_id, outcome: await deps.finish(c, true) });
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      // Releasing can fail too; that must not stop everyone after this person
-      // (their claim then lapses after LEASE and is retried; review, 19 Oct).
-      const outcome = await deps.finish(c, false).catch(() => 'deferred' as const);
-      results.push({ userId: c.user_id, outcome, error });
-    }
+/** People read at once. Each reading is up to six model calls, so this stays small. */
+export const ARRIVALS_CONCURRENCY = 2;
+/** People one tick reads at most; the rest are picked up by the next tick, a minute later. */
+export const ARRIVALS_PER_TICK = 20;
+
+export interface ArrivalOptions {
+  concurrency?: number;
+  perTick?: number;
+}
+
+type ArrivalResult = { userId: string; outcome: Outcome; error?: string };
+
+async function handleOne(c: Claim, deps: ArrivalDeps): Promise<ArrivalResult> {
+  if (!(await deps.mayRun(c.user_id))) return { userId: c.user_id, outcome: 'deferred' };
+  try {
+    await deps.read(c.user_id);
+    await deps.research(c.user_id);
+    return { userId: c.user_id, outcome: await deps.finish(c, true) };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    // Releasing can fail too; that must not stop everyone after this person
+    // (their claim then lapses after LEASE and is retried; review, 19 Oct).
+    const outcome = await deps.finish(c, false).catch(() => 'deferred' as const);
+    return { userId: c.user_id, outcome, error };
   }
+}
+
+/**
+ * Read and research for everyone whose material has settled.
+ *
+ * A person is claimed only when a reader is free to start on them (audit C10,
+ * B213). Before, 20 people were claimed at once and read one after another:
+ * the last waited for the other 19, and since a claim older than LEASE counts
+ * as abandoned, people still waiting in that queue were claimed again by the
+ * next tick and read twice. Now `concurrency` readers each claim one person,
+ * read them, and claim the next, up to `perTick` people.
+ *
+ * Someone this tick already handled (released after a failure, or with more
+ * material since) is not handled again in the same tick: their fresh claim is
+ * given back and the next tick takes it.
+ */
+export async function handleArrivals(deps: ArrivalDeps, options: ArrivalOptions = {}): Promise<ArrivalResult[]> {
+  const concurrency = Math.max(1, options.concurrency ?? ARRIVALS_CONCURRENCY);
+  const perTick = Math.max(1, options.perTick ?? ARRIVALS_PER_TICK);
+  const results: ArrivalResult[] = [];
+  const seen = new Set<string>();
+  const active = new Set<string>();
+  let failure: unknown = null;
+
+  const reader = async () => {
+    while (failure === null && seen.size < perTick) {
+      let claims: Claim[];
+      try {
+        claims = await deps.claim(1);
+      } catch (err) {
+        failure = err;
+        return;
+      }
+      if (claims.length === 0) return;
+      const fresh: Claim[] = [];
+      const again: Claim[] = [];
+      for (const c of claims) {
+        if (seen.has(c.user_id)) again.push(c);
+        else { seen.add(c.user_id); active.add(c.user_id); fresh.push(c); }
+      }
+      // Given back for the next tick, unless a reader here is still on them (a reading that outlasted
+      // LEASE): that new claim is left in place, so nobody else starts on them meanwhile.
+      for (const c of again) if (!active.has(c.user_id)) await deps.finish(c, false).catch(() => {});
+      if (fresh.length === 0) return;
+      for (const c of fresh) {
+        try {
+          results.push(await handleOne(c, deps));
+        } finally {
+          active.delete(c.user_id);
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, reader));
+  // Nobody was read and the queue could not be asked: the caller hears about it, as before.
+  if (failure !== null && results.length === 0) throw failure;
   return results;
 }
 
-export const claimFromDb = async (db: typeof supabase = supabase): Promise<Claim[]> => {
-  const { data, error } = await db.rpc('claim_material_arrivals', { p_quiet: QUIET, p_max_wait: MAX_WAIT, p_lease: LEASE });
+export const claimFromDb = async (db: typeof supabase = supabase, limit = 20): Promise<Claim[]> => {
+  const { data, error } = await db.rpc('claim_material_arrivals', { p_quiet: QUIET, p_max_wait: MAX_WAIT, p_lease: LEASE, p_limit: limit });
   if (error) throw new Error(`claim_material_arrivals: ${error.message}`);
   return (data ?? []) as Claim[];
 };
