@@ -8,7 +8,9 @@ import {
   parseWhen, peopleWords, personOffset, readEvent, readMail,
   type Candidate, type ReadEvent, type ReadMail, type ReadRow, type RoundModels,
 } from '../src/onboarding/dreaming';
-import { ROUND_MARK, claimRoundIn, connectedRows, loadConnectedRows, makeDreamer, roundDue, type DreamerDeps } from '../src/onboarding/dreamer';
+import { ROUND_MARK, claimRoundIn, connectedRows, glanceRows, loadConnectedRows, makeDreamer, roundDue, sourcesOf, type DreamerDeps } from '../src/onboarding/dreamer';
+import { DREAM_MAX_TOKENS, dreamGuardOptions, dreamPrivacyOptions } from '../src/onboarding/dreaming';
+import { MAX_TOKENS as TEASER_MAX_TOKENS } from '../src/notifications/teaser';
 import * as dreamingModule from '../src/onboarding/dreaming';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
@@ -537,7 +539,8 @@ test('PR #174 M2: after the caps, reading and sources stay the database\'s; only
   const l = ledger();
   const models: RoundModels = { ...alwaysSafe, privacy: async () => { privacyCalls++; return { data: { private: false }, usage }; } };
   const make = () => makeDreamer({
-    loadRows: async () => { loads++; return rows; }, readingNow: async () => reading, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    loadRows: async () => { loads++; return rows; }, glance: async () => ({ rows: rows.length, sources: sourcesOf(rows) }),
+    readingNow: async () => reading, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
     ...l.deps, models, now: () => t, log: () => {},
   });
   const dreamer = make();
@@ -559,10 +562,10 @@ test('PR #174 M2: after the caps, reading and sources stay the database\'s; only
   const after = await dreamer.poll('u-m2');
   assert.equal(after.reading, false, 'not "still reading" for good');
   assert.deepEqual(after.lines, shown, 'the lines keep their place');
-  // the rows are not read on every ask after the cap, only once a minute for the sources
+  // after the cap the rows are never read again: the counts say what has arrived
   const loadsBefore = loads;
   for (let i = 0; i < 5; i++) { t += 10_000; await (await dreamer.poll('u-m2')).settled; }
-  assert.ok(loads - loadsBefore <= 1, `${loads - loadsBefore} row reads in 50 s after the cap`);
+  assert.equal(loads, loadsBefore, 'no row read after the cap');
   assert.equal(privacyCalls, paidBefore, 'no paid check after the cap');
   assert.equal(l.marks, marksBefore, 'no new round after the cap');
 
@@ -571,6 +574,7 @@ test('PR #174 M2: after the caps, reading and sources stay the database\'s; only
   const restarted = make();
   const first = await restarted.poll('u-m2');
   assert.deepEqual([...first.sources].sort(), ['calendar', 'mail'], 'never "nothing connected" when sources have arrived');
+  assert.equal(loads, loadsBefore, 'a restart with every round used reads counts, not rows');
   assert.equal(first.reading, true);
   assert.deepEqual(first.lines, [], 'a restarted brain has no lines in memory, and makes none');
   await first.settled;
@@ -579,8 +583,105 @@ test('PR #174 M2: after the caps, reading and sources stay the database\'s; only
 
   // A failed read after the cap keeps the last answer instead of failing the ask.
   const flaky = makeDreamer({
-    loadRows: async () => { throw new Error('db'); }, readingNow: async () => { throw new Error('db'); }, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    loadRows: async () => { throw new Error('db'); }, glance: async () => { throw new Error('db'); }, readingNow: async () => { throw new Error('db'); }, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
     ...l.deps, models, now: () => t, log: () => {},
   });
   assert.deepEqual({ ...(await flaky.poll('u-m2')), settled: undefined }, { lines: [], sources: [], reading: false, settled: undefined });
+});
+
+// MARK: - PR #174 threads: the checks' limits, and counting before reading
+
+test('PR #174: the dreaming checks have room to answer; the privacy check is asked not to think first', () => {
+  // The teaser's limits are sized with thinking on (it counts against the limit): a cut-off check ends the round with no lines.
+  assert.deepEqual(dreamPrivacyOptions('claude-haiku-5-5'), { model: 'claude-haiku-5-5', maxTokens: DREAM_MAX_TOKENS.privacy, thinking: { type: 'disabled' } });
+  assert.deepEqual(dreamPrivacyOptions('claude-sonnet-5-5'), { model: 'claude-sonnet-5-5', maxTokens: DREAM_MAX_TOKENS.privacy, thinking: { type: 'between_tools' } });
+  // A model the switch does not know keeps its default thinking, and still fits: about 550 thinking tokens plus a 20-token answer.
+  assert.deepEqual(dreamPrivacyOptions('claude-some-later-model'), { model: 'claude-some-later-model', maxTokens: DREAM_MAX_TOKENS.privacy });
+  assert.ok(DREAM_MAX_TOKENS.privacy >= 550 + 20 + 300);
+  // The guard keeps its thinking (it weighs a line against its evidence) and gets room for it and two verdicts.
+  assert.deepEqual(dreamGuardOptions('claude-haiku-5-5'), { model: 'claude-haiku-5-5', maxTokens: DREAM_MAX_TOKENS.guard });
+  assert.ok(DREAM_MAX_TOKENS.privacy > TEASER_MAX_TOKENS.privacy && DREAM_MAX_TOKENS.guard > TEASER_MAX_TOKENS.guard, 'never back to the teaser\'s limits');
+});
+
+test('PR #174: an ask reads counts; the rows (and their text) are read only when a round is due', async () => {
+  let t = NOW.getTime();
+  let rows = busyWeek();
+  let loads = 0, glances = 0;
+  const l = ledger();
+  const dreamer = makeDreamer({
+    loadRows: async () => { loads++; return rows; },
+    glance: async () => { glances++; return { rows: rows.length, sources: sourcesOf(rows) }; },
+    readingNow: async () => true, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    ...l.deps, models: alwaysSafe, now: () => t, log: () => {},
+  });
+  const first = await dreamer.poll('u-count');
+  assert.deepEqual(first.sources, ['calendar'], 'sources come from the counts');
+  await first.settled;
+  assert.equal(loads, 1, 'the first round reads the rows once');
+  assert.equal(l.marks, 1);
+
+  // Thirty asks (five minutes on the page) with nothing new: thirty counts, not one row read.
+  for (let i = 0; i < 30; i++) { t += 10_000; await (await dreamer.poll('u-count')).settled; }
+  assert.equal(loads, 1, 'nothing new arrived, so the rows were not read again');
+  assert.equal(glances, 31);
+  assert.equal(l.marks, 1);
+
+  // A few new rows, fewer than a round needs: still counts only.
+  rows = [...rows, ...Array.from({ length: 3 }, () => mail(['CATEGORY_UPDATES']))];
+  t += 10_000;
+  const some = await dreamer.poll('u-count');
+  await some.settled;
+  assert.equal(loads, 1);
+  assert.deepEqual([...some.sources].sort(), ['calendar', 'mail'], 'mail shows as arrived at once, without a row read');
+
+  // Enough new rows: the round is due, so the rows are read, once.
+  rows = [...rows, ...Array.from({ length: 12 }, () => mail(['CATEGORY_UPDATES']))];
+  t += 25_000;
+  await (await dreamer.poll('u-count')).settled;
+  assert.equal(loads, 2);
+  assert.equal(l.marks, 2);
+
+  // Two asks at once when a round is due start one round, not two.
+  rows = [...rows, ...Array.from({ length: 12 }, () => mail(['CATEGORY_UPDATES']))];
+  t += 25_000;
+  const [a, b] = await Promise.all([dreamer.poll('u-count'), dreamer.poll('u-count')]);
+  await Promise.all([a.settled, b.settled]);
+  assert.equal(loads, 3);
+  assert.equal(l.marks, 3);
+});
+
+test('PR #174: rows that are counted but belong to a disconnected source give no round and are not read again every ask', async () => {
+  let t = NOW.getTime();
+  let loads = 0;
+  const l = ledger();
+  const dreamer = makeDreamer({
+    loadRows: async () => { loads++; return []; }, // every row's source has been disconnected
+    glance: async () => ({ rows: 40, sources: ['mail'] }),
+    readingNow: async () => false, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    ...l.deps, models: alwaysSafe, now: () => t, log: () => {},
+  });
+  for (let i = 0; i < 6; i++) { t += 10_000; await (await dreamer.poll('u-gone')).settled; }
+  assert.equal(loads, 1);
+  assert.equal(l.marks, 0, 'no round was claimed or paid for');
+});
+
+test('PR #174: glanceRows asks for counts only (head), per kind, for that person', async () => {
+  const selects: Array<{ cols: unknown; head: boolean }> = [];
+  const base = fakeDb({ raw_content: [
+    { id: 'r1', user_id: 'u1', content_type: 'calendar', content: 'text' },
+    { id: 'r2', user_id: 'u1', content_type: 'gmail', content: 'text' },
+    { id: 'r3', user_id: 'u1', content_type: 'gmail', content: 'text' },
+    { id: 'r4', user_id: 'u1', content_type: 'journal_entry', content: 'text' },
+    { id: 'r5', user_id: 'u2', content_type: 'calendar', content: 'text' },
+  ] }) as unknown as { from: (t: string) => Record<string, (...a: unknown[]) => unknown> };
+  const db = { from: (table: string) => {
+    const q = base.from(table);
+    const select = q.select!;
+    q.select = (cols?: unknown, o?: unknown) => { selects.push({ cols, head: Boolean((o as { head?: boolean } | undefined)?.head) }); return select(cols, o); };
+    return q;
+  } } as unknown as Parameters<typeof glanceRows>[0];
+  assert.deepEqual(await glanceRows(db, 'u1'), { rows: 3, sources: ['calendar', 'mail'] });
+  assert.deepEqual(await glanceRows(db, 'u2'), { rows: 1, sources: ['calendar'] });
+  assert.deepEqual(await glanceRows(db, 'nobody'), { rows: 0, sources: [] });
+  assert.ok(selects.length === 6 && selects.every((x) => x.head && x.cols === 'id'), 'every read is a count: no row and no text comes back');
 });

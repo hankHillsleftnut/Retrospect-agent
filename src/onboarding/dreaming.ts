@@ -47,13 +47,12 @@
 
 import { createHash } from 'node:crypto';
 import { config } from '../config';
-import type { ClaudeUsage } from '../services/anthropic';
+import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { usageLines } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import {
-  PRIVACY_SYSTEM, indexSource, teaserIssue,
-  defaultGuard as teaserGuard, defaultPrivacy as teaserPrivacy, type PrivacyModel,
+  PRIVACY_SYSTEM, FENCE_NOTE, indexSource, teaserIssue, writerThinking, type PrivacyModel,
 } from '../notifications/teaser';
 
 export type DreamSource = 'calendar' | 'mail';
@@ -411,6 +410,30 @@ export function dreamLineIssue(text: string, evidence: string, people: Set<strin
 
 // MARK: - A round
 
+/**
+ * The most each check may answer with (PR #174 thread; the reply writer's fix, audit C3, applied here).
+ * The teaser's own limits (400 and 1000) are sized for its $0.02 bar with the model's thinking left on,
+ * and thinking counts against the limit: a check cut off mid-answer does not parse, and one check that
+ * does not answer ends the round with no lines, so the page would show nothing. Here:
+ *   - the privacy check answers one small object ({"private": false}); it is asked not to think first
+ *     (`writerThinking`, the same switch as the teaser's and the reply's writer) and has room if it does;
+ *   - the guard weighs each line against its evidence, so it keeps its thinking and gets room for it.
+ * Only what is written is billed; a round stays at most `perRound` privacy calls and one guard call.
+ */
+export const DREAM_MAX_TOKENS = { privacy: 1000, guard: 3000 } as const;
+/** Pure: the privacy check's request settings for this model. */
+export function dreamPrivacyOptions(model: string): { model: string; maxTokens: number; thinking?: { type: string } } {
+  const thinking = writerThinking(model);
+  return { model, maxTokens: DREAM_MAX_TOKENS.privacy, ...(thinking ? { thinking } : {}) };
+}
+/** Pure: the guard's request settings for this model (its thinking is left as the model's default). */
+export function dreamGuardOptions(model: string): { model: string; maxTokens: number } {
+  return { model, maxTokens: DREAM_MAX_TOKENS.guard };
+}
+export const dreamPrivacy: PrivacyModel = (s, p) => claudeJsonCompletion<{ private?: unknown }>(s, p, dreamPrivacyOptions(config.anthropic.guardModel));
+/** The teaser guard's prompt, unchanged; only the limit differs. */
+export const dreamGuard: GuardModel = (s, p) => claudeJsonCompletion(`${s}\n${FENCE_NOTE}`, p, dreamGuardOptions(config.anthropic.guardModel));
+
 export interface RoundModels { privacy?: PrivacyModel; guard?: GuardModel }
 export interface RoundResult { lines: Candidate[]; cost: CostLine[]; refused: number; reason: string | null; calls: { privacy: number; guard: number } }
 
@@ -420,8 +443,8 @@ export interface RoundResult { lines: Candidate[]; cost: CostLine[]; refused: nu
  * no lines. `seen` keys are skipped.
  */
 export async function checkRound(input: { candidates: Candidate[]; people: Set<string>; seen: Set<string>; asOf: string }, models: RoundModels = {}): Promise<RoundResult> {
-  const privacy = models.privacy ?? teaserPrivacy;
-  const guard = models.guard ?? teaserGuard;
+  const privacy = models.privacy ?? dreamPrivacy;
+  const guard = models.guard ?? dreamGuard;
   const checkUsage: ClaudeUsage = { inputTokens: 0, outputTokens: 0 };
   const calls = { privacy: 0, guard: 0 };
   let refused = 0;

@@ -51,13 +51,8 @@ interface PersonState {
   running: boolean;
   touchedAt: number;
   sources: DreamSource[];
-  /** When the sources were last read from the rows (0: never). */
-  sourcesAt: number;
   reading: boolean;
 }
-
-/** After the caps, how often the rows are read again just to say which sources have arrived. */
-export const SOURCES_EVERY_MS = 60_000;
 
 /** Pure: which of calendar and mail these rows hold anything from. */
 export function sourcesOf(rows: ReadRow[]): DreamSource[] {
@@ -67,8 +62,29 @@ export function sourcesOf(rows: ReadRow[]): DreamSource[] {
   ];
 }
 
+export interface Glance { rows: number; sources: DreamSource[] }
+
+/**
+ * Counts only (no row, no text): one exact count per kind. Counts every stored row, connected or not; whether a
+ * source is still connected is checked when the rows are read for a round (`loadConnectedRows`).
+ */
+export async function glanceRows(db: Db, userId: string): Promise<Glance> {
+  const count = async (type: 'calendar' | 'gmail') => {
+    const { count: n, error } = await db.from(Tables.RAW_CONTENT).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('content_type', type);
+    if (error) throw new Error(`could not count the rows code=${error.code ?? 'unknown'}`);
+    return n ?? 0;
+  };
+  const [calendar, mail] = await Promise.all([count('calendar'), count('gmail')]);
+  return { rows: calendar + mail, sources: [...(calendar > 0 ? ['calendar' as const] : []), ...(mail > 0 ? ['mail' as const] : [])] };
+}
+
 export interface DreamerDeps {
   loadRows: (userId: string) => Promise<ReadRow[]>;
+  /**
+   * What has arrived, without reading it: how many calendar and mail rows are stored, and from which. Asked on every
+   * poll, so it must be counts only. Left out (tests), it is worked out from `loadRows`.
+   */
+  glance?: (userId: string) => Promise<Glance>;
   readingNow: (userId: string) => Promise<boolean>;
   checkSpend: (userId: string) => Promise<{ allowed: boolean }>;
   recordSpend: (userId: string, cost: RoundResult['cost']) => Promise<unknown>;
@@ -86,6 +102,7 @@ export interface DreamerDeps {
 
 export const defaultDreamerDeps: DreamerDeps = {
   loadRows: (userId) => loadConnectedRows(supabase, userId),
+  glance: (userId) => glanceRows(supabase, userId),
   readingNow: async (userId) => {
     const { count, error } = await supabase.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running']);
     if (error) return false;
@@ -190,6 +207,7 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
   const people = new Map<string, PersonState>();
   const now = deps.now ?? (() => Date.now());
   const log = deps.log ?? ((l: string) => console.log(l));
+  const glance = deps.glance ?? (async (userId: string): Promise<Glance> => { const rows = await deps.loadRows(userId); return { rows: rows.length, sources: sourcesOf(rows) }; });
 
   function sweep(t: number) {
     for (const [id, s] of people) if (!s.running && t - s.touchedAt > DREAM_TTL_MS) people.delete(id);
@@ -232,7 +250,7 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
     sweep(t);
     let s = people.get(userId);
     if (!s) {
-      s = { lines: [], seen: new Set(), rounds: 0, rowsCounted: 0, lastRoundAt: 0, running: false, touchedAt: t, sources: [], sourcesAt: 0, reading: false };
+      s = { lines: [], seen: new Set(), rounds: 0, rowsCounted: 0, lastRoundAt: 0, running: false, touchedAt: t, sources: [], reading: false };
       people.set(userId, s);
       // the cap is the ledger's, not this memory's: a person met again after a restart starts where they were
       try {
@@ -244,31 +262,43 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
     }
     s.touchedAt = t;
     let settled: Promise<void> = Promise.resolve();
+    // Every ask is cheap (PR #174 thread): one count for `reading` and two for what has arrived (`glance`),
+    // never the rows. The rows (up to 600, with their text) are read only when a round is really due.
+    // A failed count keeps the last answer instead of failing the ask.
+    const [reading, seen] = await Promise.all([
+      deps.readingNow(userId).catch(() => s!.reading),
+      glance(userId).catch(() => null),
+    ]);
+    s.reading = reading;
+    if (seen) s.sources = seen.sources;
     // Every round used, or every line shown: no new line can come, so no round starts and nothing is paid for.
-    // `reading` and `sources` are still the database's (PR #174 review M2): a cap reached while the read was going
-    // must not leave the page on "still reading" for good, and a person met again after a restart with every round
-    // used must not look as if nothing is connected. `reading` is one count, asked every time; the sources need
-    // the rows, so they are read again only when unknown or older than SOURCES_EVERY_MS. A failed read keeps the last answer.
-    if (s.rounds >= DREAM_LIMITS.rounds || s.lines.length >= DREAM_LIMITS.lines) {
-      const stale = s.sourcesAt === 0 || t - s.sourcesAt >= SOURCES_EVERY_MS;
-      const [reading, rows] = await Promise.all([
-        deps.readingNow(userId).catch(() => s!.reading),
-        stale ? deps.loadRows(userId).catch(() => null) : Promise.resolve(null),
-      ]);
-      s.reading = reading;
-      if (rows) { s.sources = sourcesOf(rows); s.sourcesAt = t; }
+    // `reading` and `sources` above are still the database's (PR #174 review M2): a cap reached while the read
+    // was going must not leave the page on "still reading" for good, and a person met again after a restart
+    // with every round used must not look as if nothing is connected.
+    if (!seen || s.rounds >= DREAM_LIMITS.rounds || s.lines.length >= DREAM_LIMITS.lines || !roundDue(s, seen.rows, t)) {
       return { lines: [...s.lines], sources: s.sources, reading: s.reading, settled };
     }
-    const [rows, reading] = await Promise.all([deps.loadRows(userId), deps.readingNow(userId)]);
-    s.reading = reading;
-    s.sources = sourcesOf(rows);
-    s.sourcesAt = t;
-    if (roundDue(s, rows.length, t)) {
+    // A round is due by the counts: now the rows, from connected sources only. `running` is set first, so a
+    // second ask that arrives while the rows are being read does not start a second round.
+    s.running = true;
+    let rows: ReadRow[];
+    try {
+      rows = await deps.loadRows(userId);
+    } catch {
+      s.running = false;
+      log('[dreaming] rows unreadable: no round this ask');
+      return { lines: [...s.lines], sources: s.sources, reading: s.reading, settled };
+    }
+    // The counts are remembered either way, so rows that give no round (a source since disconnected) are not read again every ask.
+    s.rowsCounted = seen.rows;
+    if (rows.length === 0) {
+      s.running = false;
+      return { lines: [...s.lines], sources: s.sources, reading: s.reading, settled };
+    }
+    {
       const state = s;
-      state.running = true;
       state.rounds += 1;
       state.lastRoundAt = t;
-      state.rowsCounted = rows.length;
       settled = (async () => {
         // claim the round in the ledger first: another instance may be running one too
         if (!(await deps.claimRound(userId))) {
