@@ -17,18 +17,26 @@
 --      sums in one call instead of paging every row to the service.
 --   5. onboarding_settled                         C11: the people the minute
 --      tick has nothing left to do for, in one call instead of 13 per person.
+--   6. material_arrivals back-off                  C10 (review of #175): a person
+--      whose reading failed waits before the next try (2, 4, 8 ... 60 minutes)
+--      instead of going straight back to the head of the queue every minute.
 --
--- Idempotent: safe to run twice. Adds one small table, one partial index and
--- functions; changes no existing column and deletes nothing. The one data
--- write stamps integration_jobs.metadata on rows already dead-lettered.
+-- Idempotent: safe to run twice. Adds one small table, one partial index, two
+-- columns on material_arrivals and functions; changes no existing column and
+-- deletes nothing. The one data write stamps integration_jobs.metadata on rows
+-- already dead-lettered. claim_material_arrivals and finish_material_arrival
+-- (132) are replaced with the same signatures, so the previous brain runs
+-- against them unchanged.
 -- Files only; never applied by an agent.
 --
 -- Rollback (deploy the previous brain first): DROP FUNCTION try_job_lease(TEXT, TEXT, INTEGER),
 -- renew_job_lease(TEXT, TEXT, INTEGER), release_job_lease(TEXT, TEXT),
--- people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT), mark_dead_lettered_connections(),
+-- people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ), mark_dead_lettered_connections(),
 -- spend_since(UUID, TIMESTAMPTZ), onboarding_settled(UUID[]); DROP TABLE job_leases;
--- DROP INDEX idx_integration_jobs_dead_unmarked. The brain runs without any of
--- them (each caller falls back), so the order of code and SQL does not matter.
+-- DROP INDEX idx_integration_jobs_dead_unmarked; re-run 132's two functions and
+-- ALTER TABLE material_arrivals DROP COLUMN failures, DROP COLUMN next_attempt_at.
+-- The brain runs without any of them (each caller falls back), so the order of
+-- code and SQL does not matter.
 -- ============================================================================
 
 SET lock_timeout = '3s';
@@ -100,20 +108,26 @@ GRANT EXECUTE ON FUNCTION release_job_lease(TEXT, TEXT) TO service_role;
 
 -- ── 2. Who has new material ─────────────────────────────────────────────────
 
--- DISTINCT people with raw_content created since p_since, in id order, after
--- p_after (keyset paging: the caller passes the last id it got). p_limit is
--- capped at 1,000, PostgREST's own ceiling, so a page is never cut silently.
+-- DISTINCT people with raw_content created since p_since (and before p_before,
+-- when given: the weekly catch-up asks who was due at the week's start), in id
+-- order, after p_after (keyset paging: the caller passes the last id it got).
+-- p_limit is capped at 1,000, PostgREST's own ceiling, so a page is never cut silently.
+-- Drops the four-argument form if this unapplied file was replayed locally before p_before existed.
+DROP FUNCTION IF EXISTS people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT);
+
 CREATE OR REPLACE FUNCTION people_with_material_since(
   p_since TIMESTAMPTZ,
   p_after UUID DEFAULT NULL,
   p_limit INTEGER DEFAULT 1000,
-  p_content_type TEXT DEFAULT NULL
+  p_content_type TEXT DEFAULT NULL,
+  p_before TIMESTAMPTZ DEFAULT NULL
 )
 RETURNS TABLE (user_id UUID)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT DISTINCT r.user_id
   FROM raw_content r
   WHERE r.created_at >= p_since
+    AND (p_before IS NULL OR r.created_at < p_before)
     AND r.user_id IS NOT NULL
     AND (p_after IS NULL OR r.user_id > p_after)
     AND (p_content_type IS NULL OR r.content_type = p_content_type)
@@ -121,8 +135,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 1000), 1000));
 $$;
 
-REVOKE ALL ON FUNCTION people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT) TO service_role;
+REVOKE ALL ON FUNCTION people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION people_with_material_since(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ) TO service_role;
 
 -- ── 3. Dead letters mark a source once ──────────────────────────────────────
 
@@ -222,3 +236,52 @@ $$;
 
 REVOKE ALL ON FUNCTION onboarding_settled(UUID[]) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION onboarding_settled(UUID[]) TO service_role;
+
+-- ── 6. A failed reading waits before it is tried again ──────────────────────
+
+ALTER TABLE material_arrivals
+  ADD COLUMN IF NOT EXISTS failures INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ;
+
+-- As 132, plus: someone whose last reading failed is not claimed before next_attempt_at.
+CREATE OR REPLACE FUNCTION claim_material_arrivals(p_quiet INTERVAL, p_max_wait INTERVAL, p_lease INTERVAL, p_limit INTEGER DEFAULT 20)
+RETURNS TABLE (user_id UUID, claimed_at TIMESTAMPTZ, arrivals INTEGER)
+LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
+  UPDATE material_arrivals m SET claimed_at = now()
+  WHERE m.user_id IN (
+    SELECT a.user_id FROM material_arrivals a
+    WHERE (a.claimed_at IS NULL OR a.claimed_at < now() - p_lease)
+      AND (a.next_attempt_at IS NULL OR a.next_attempt_at <= now())
+      AND (a.last_arrival_at <= now() - p_quiet OR a.first_pending_at <= now() - p_max_wait)
+    ORDER BY a.first_pending_at
+    LIMIT p_limit
+    FOR UPDATE SKIP LOCKED)
+  RETURNING m.user_id, m.claimed_at, m.arrivals;
+$$;
+
+-- As 132, plus: a failure sets the wait (2 minutes, doubling, at most an hour);
+-- a success clears it.
+CREATE OR REPLACE FUNCTION finish_material_arrival(p_user UUID, p_claimed_at TIMESTAMPTZ, p_succeeded BOOLEAN)
+RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF p_succeeded THEN
+    DELETE FROM material_arrivals WHERE user_id = p_user AND claimed_at = p_claimed_at AND last_arrival_at < p_claimed_at;
+    IF FOUND THEN RETURN 'done'; END IF;
+    UPDATE material_arrivals SET claimed_at = NULL, first_pending_at = p_claimed_at, arrivals = 0, failures = 0, next_attempt_at = NULL
+      WHERE user_id = p_user AND claimed_at = p_claimed_at;
+    RETURN 'more_arrived';
+  END IF;
+  UPDATE material_arrivals
+    SET claimed_at = NULL,
+        failures = failures + 1,
+        next_attempt_at = now() + LEAST(INTERVAL '60 minutes', INTERVAL '1 minute' * power(2, LEAST(failures + 1, 10)))
+    WHERE user_id = p_user AND claimed_at = p_claimed_at;
+  RETURN 'released';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION claim_material_arrivals(INTERVAL, INTERVAL, INTERVAL, INTEGER) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION finish_material_arrival(UUID, TIMESTAMPTZ, BOOLEAN) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION claim_material_arrivals(INTERVAL, INTERVAL, INTERVAL, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION finish_material_arrival(UUID, TIMESTAMPTZ, BOOLEAN) TO service_role;

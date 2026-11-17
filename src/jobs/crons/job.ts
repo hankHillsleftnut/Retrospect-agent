@@ -9,6 +9,11 @@ export interface CronJob {
   readonly flag: string;
   readonly schedule: string;
   readonly label: string;
+  /**
+   * The lease a tick takes (jobs/cron-runner.ts): `name` unless said. Two
+   * entries that must never run at once (a job and its catch-up) name the same one.
+   */
+  readonly lease?: string;
   run(): Promise<unknown>;
 }
 

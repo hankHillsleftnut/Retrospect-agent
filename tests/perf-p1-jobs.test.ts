@@ -22,11 +22,13 @@ import { supabaseOnPglite, MAX_ROWS } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 import { markDeadLetteredConnections, scheduleDueConnections } from '../src/jobs/integration-scheduler';
 import { peopleWithMaterialSince } from '../src/jobs/people-with-material';
-import { leasesInDb, withLease, heldLeases, releaseHeldLeases, type LeaseApi } from '../src/jobs/job-lease';
+import { leasesInDb, withLease, heldLeases, releaseHeldLeases, LeaseCallError, type LeaseApi } from '../src/jobs/job-lease';
 import { runTick, startCrons, GUARDS_ITSELF } from '../src/jobs/cron-runner';
 import { runOnboardingPipeline, settledPeople, peopleMidOnboarding } from '../src/jobs/onboarding-pipeline';
 import { startIntegrationWorkerLoop, watchLease, beatOnce, type Beat } from '../src/jobs/integration-worker';
-import { handleArrivals, claimFromDb, type Claim } from '../src/events/arrivals';
+import { handleArrivals, claimFromDb, finishInDb, type Claim } from '../src/events/arrivals';
+import { runWeeklyPodcasts, weekStart, doneThisWeek } from '../src/jobs/weekly-podcast';
+import { weeklyPodcast, weeklyPodcastCatchUp } from '../src/jobs/crons/weekly-podcast';
 import { startHeartbeat, heartbeatsRunning } from '../src/brain/lease';
 import { runIngest } from '../src/pipelines/ingest';
 import { spendSince, projectSpendSince } from '../src/pipelines/spend-guard';
@@ -162,9 +164,10 @@ test('166: every new function is for the service only', async () => {
             has_function_privilege('service_role', p.oid, 'EXECUTE') AS service
      FROM pg_proc p
      WHERE p.proname IN ('try_job_lease', 'renew_job_lease', 'release_job_lease', 'people_with_material_since',
-                         'mark_dead_lettered_connections', 'spend_since', 'onboarding_settled')`,
+                         'mark_dead_lettered_connections', 'spend_since', 'onboarding_settled',
+                         'claim_material_arrivals', 'finish_material_arrival')`,
   );
-  assert.equal(rows.length, 7);
+  assert.equal(rows.length, 9, 'one of each: no old overload left behind');
   for (const r of rows) assert.deepEqual({ anon: r.anon, authed: r.authed, service: r.service }, { anon: false, authed: false, service: true }, r.proname);
 });
 
@@ -303,12 +306,42 @@ test('C5: two instances fire the same tick; one runs it, the other steps aside, 
   assert.equal(heldLeases(), 0);
 });
 
-test('C5: when the lease cannot be asked for, the job still runs (unguarded), as before leases existed', async () => {
-  const down: LeaseApi = { take: async () => { throw new Error('try_job_lease failed code=PGRST202'); }, renew: async () => true, release: async () => {} };
+test('C5 (review of #175): only a MISSING lease table or function runs the job unguarded; any other failure to ask skips it, and says so every time', async () => {
   let runs = 0;
-  const outcome = await withLease('daily-ingestion', async () => { runs += 1; return 'done'; }, { api: down, log: () => {} });
-  assert.deepEqual(outcome, { ran: true, value: 'done', guarded: false });
-  assert.equal(runs, 1);
+  const work = async () => { runs += 1; return 'done'; };
+  for (const code of ['PGRST202', 'PGRST205', '42883', '42P01']) {
+    const missing: LeaseApi = { take: async () => { throw new LeaseCallError('try_job_lease', code); }, renew: async () => true, release: async () => {} };
+    assert.deepEqual(await withLease('daily-ingestion', work, { api: missing, log: () => {} }), { ran: true, value: 'done', guarded: false }, code);
+  }
+  assert.equal(runs, 4, 'code deployed before migration 166: the jobs run as they always did');
+
+  const logs: string[] = [];
+  for (const failing of [
+    async () => { throw new LeaseCallError('try_job_lease', '57014'); }, // statement timeout
+    async () => { throw new LeaseCallError('try_job_lease', 'unknown'); },
+    async () => { throw new TypeError('fetch failed'); }, // the network
+  ]) {
+    const blip: LeaseApi = { take: failing, renew: async () => true, release: async () => {} };
+    assert.deepEqual(await withLease('weekly-podcast', work, { api: blip, log: (l) => logs.push(l) }), { ran: false, why: 'unavailable' });
+  }
+  assert.equal(runs, 4, 'nothing ran on a blip: unguarded, both instances of a deploy would have run it');
+  assert.equal(logs.length, 3, 'each skip is logged, not just the first');
+  assert.ok(logs.every((l) => l.includes('not run this time')));
+
+  const lines: string[] = [];
+  const job: CronJob = { name: 'weekly-podcast', flag: 'X', schedule: '0 6 * * 0', label: 'weekly', run: async () => { runs += 1; } };
+  const down: LeaseApi = { take: async () => { throw new LeaseCallError('try_job_lease', '57014'); }, renew: async () => true, release: async () => {} };
+  assert.equal(await runTick(job, { instance: 'srv-a', lease: { api: down, log: () => {} }, log: (l) => lines.push(l) }), 'lease_unavailable');
+  assert.ok(lines.includes('[cron] weekly-podcast skipped instance=srv-a: the lease could not be asked for'));
+  assert.equal(runs, 4);
+
+  // The same for one person's onboarding step: skipped this minute, tried again the next.
+  const stepped: string[] = [];
+  await runOnboardingPipeline(
+    { loadFacts: async (id) => { stepped.push(id); return facts(); }, firstPass: async () => null, makeEpisode: async () => null, mayMakeEpisode: async () => false },
+    { people: async () => ['someone'], settled: async () => new Set(), lease: { api: down, log: () => {} } },
+  );
+  assert.deepEqual(stepped, []);
 });
 
 test('C5: a long run renews its lease, and shutdown hands back what is still held', async () => {
@@ -357,10 +390,12 @@ test('C5: stopping the crons stops the ticks (shutdown used to leave them firing
   assert.equal(runner.inFlight(), 0);
 });
 
-const facts = (over: Partial<OnboardingFacts> = {}): OnboardingFacts => ({
-  outstandingJobs: 0, outstandingRows: 0, lastArrivalAt: null, startedAt: new Date(Date.now() - 3600_000).toISOString(),
-  answers: 0, firstPassRuns: 0, episodesReady: 0, episodeRunning: false, firstEpisodeQuiet: false, firstEpisodeTries24h: 0, access: 'member', ...over,
-});
+function facts(over: Partial<OnboardingFacts> = {}): OnboardingFacts {
+  return {
+    outstandingJobs: 0, outstandingRows: 0, lastArrivalAt: null, startedAt: new Date(Date.now() - 3600_000).toISOString(),
+    answers: 0, firstPassRuns: 0, episodesReady: 0, episodeRunning: false, firstEpisodeQuiet: false, firstEpisodeTries24h: 0, access: 'member', ...over,
+  };
+}
 
 test('C5: the onboarding tick leases each person, so the other instance of a deploy does not run their first pass too', async () => {
   assert.ok(GUARDS_ITSELF.has('onboarding-pipeline'), 'no tick-wide lease: one long episode must not hold everyone else up');
@@ -595,8 +630,188 @@ test('C10: a tick reads at most perTick people, and someone handled this tick is
     finish: async (c, ok) => { finishes.push(`${c.claimed_at} ${ok}`); return 'released'; },
   }, { concurrency: 1 });
   assert.deepEqual(reads, ['again'], 'read once this tick');
-  assert.deepEqual(finishes, ['t1 false', 't2 false'], 'the second claim is given back for the next tick');
+  assert.deepEqual(finishes, ['t1 false', 't2 false', 't3 false'], 'every claim on them is given back, at the end of the tick');
   assert.deepEqual(r, [{ userId: 'again', outcome: 'released', error: 'boom' }]);
+});
+
+test('C10 (review of #175): one person whose reading always fails no longer stops the readers; everyone behind them is read in the same tick', async () => {
+  // The queue as migration 132 had it: a released person goes straight back to the HEAD.
+  const queue: Claim[] = [{ user_id: 'always-fails', claimed_at: 't', arrivals: 1 }, ...Array.from({ length: 12 }, (_, i) => ({ user_id: `ok${i}`, claimed_at: 't', arrivals: 1 }))];
+  const reads: string[] = [];
+  let releasedDuringTick = 0;
+  let tickOver = false;
+  const r = await handleArrivals({
+    claim: async (limit = 20) => queue.splice(0, limit),
+    mayRun: async () => true,
+    read: async (u) => { reads.push(u); await sleep(1); if (u === 'always-fails') throw new Error('bad row'); },
+    research: async () => {},
+    finish: async (c, ok) => {
+      if (ok) return 'done';
+      if (!tickOver) releasedDuringTick += 1;
+      queue.unshift(c);
+      return 'released';
+    },
+  }, { concurrency: 2 }).finally(() => { tickOver = true; });
+  assert.equal(reads.filter((u) => u === 'always-fails').length, 1, 'tried once');
+  assert.equal(reads.length, 13, 'all 12 others were read; before, the tick stopped at about 2');
+  assert.deepEqual(r.filter((x) => x.outcome === 'done').length, 12);
+  assert.deepEqual(r.find((x) => x.userId === 'always-fails'), { userId: 'always-fails', outcome: 'released', error: 'bad row' });
+  assert.deepEqual(queue.map((c) => c.user_id), ['always-fails'], 'released only once the readers were done');
+  assert.equal(releasedDuringTick, 1);
+});
+
+test('C10 (review of #175): in the database a failed reading waits before the next try, longer each time, and a success clears the wait', async () => {
+  const { db: own } = await freshDatabase();
+  const client = supabaseOnPglite(own) as unknown as typeof supabase;
+  const failing = await insertUser(own);
+  const fine = await insertUser(own);
+  for (const id of [failing, fine]) await own.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'x')`, [id]);
+  await own.query(`UPDATE material_arrivals SET last_arrival_at = now() - interval '3 minutes', first_pending_at = now() - interval '3 minutes'`);
+  // The failing person is first in line.
+  await own.query(`UPDATE material_arrivals SET first_pending_at = now() - interval '9 minutes' WHERE user_id = $1`, [failing]);
+  const row = async () => (await own.query<{ failures: number; wait: number | null; claimed_at: Date | null }>(
+    `SELECT failures, EXTRACT(EPOCH FROM next_attempt_at - now())::float AS wait, claimed_at FROM material_arrivals WHERE user_id = $1`, [failing])).rows[0]!;
+
+  const first = await claimFromDb(client, 1);
+  assert.equal(first[0]!.user_id, failing);
+  assert.equal(await finishInDb(first[0]!, false, client), 'released');
+  let state = await row();
+  assert.equal(state.failures, 1);
+  assert.ok(state.wait! > 110 && state.wait! <= 120, `waits 2 minutes (${state.wait})`);
+  assert.equal(state.claimed_at, null);
+
+  // The very next ask goes to the person behind them, not back to them.
+  const next = await claimFromDb(client, 1);
+  assert.deepEqual(next.map((c) => c.user_id), [fine]);
+  assert.deepEqual(await claimFromDb(client, 20), [], 'and the failing one is not handed out while they wait');
+
+  // The wait passes; they fail again; the next wait is twice as long.
+  await own.query(`UPDATE material_arrivals SET next_attempt_at = now() - interval '1 second' WHERE user_id = $1`, [failing]);
+  const second = await claimFromDb(client, 1);
+  assert.equal(second[0]!.user_id, failing);
+  await finishInDb(second[0]!, false, client);
+  state = await row();
+  assert.equal(state.failures, 2);
+  assert.ok(state.wait! > 230 && state.wait! <= 240, `then 4 minutes (${state.wait})`);
+
+  // Many failures: never more than an hour.
+  await own.query(`UPDATE material_arrivals SET failures = 40, next_attempt_at = NULL WHERE user_id = $1`, [failing]);
+  const third = await claimFromDb(client, 1);
+  await finishInDb(third[0]!, false, client);
+  assert.ok((await row()).wait! <= 3600);
+
+  // More arrives while a later reading succeeds: the wait and the count are cleared.
+  await own.query(`UPDATE material_arrivals SET next_attempt_at = NULL WHERE user_id = $1`, [failing]);
+  const fourth = await claimFromDb(client, 1);
+  await own.query(`UPDATE material_arrivals SET last_arrival_at = now() + interval '1 second' WHERE user_id = $1`, [failing]);
+  assert.equal(await finishInDb(fourth[0]!, true, client), 'more_arrived');
+  state = await row();
+  assert.deepEqual({ failures: state.failures, wait: state.wait }, { failures: 0, wait: null });
+  await own.close();
+});
+
+// ── Weekly episode, resumable (review of #175) ──────────────────────────────
+
+test('weekly: the week starts on the latest Sunday 06:00 UTC', () => {
+  assert.equal(weekStart(new Date('2026-11-22T06:00:00Z')).toISOString(), '2026-11-22T06:00:00.000Z');
+  assert.equal(weekStart(new Date('2026-11-22T15:30:00Z')).toISOString(), '2026-11-22T06:00:00.000Z');
+  assert.equal(weekStart(new Date('2026-11-22T05:59:00Z')).toISOString(), '2026-11-15T06:00:00.000Z', 'before 6am on a Sunday it is still last week');
+  assert.equal(weekStart(new Date('2026-11-25T12:00:00Z')).toISOString(), '2026-11-22T06:00:00.000Z');
+  assert.equal(weekStart(new Date('2027-01-02T23:00:00Z')).toISOString(), '2026-12-27T06:00:00.000Z', 'across a year end');
+});
+
+test('weekly: who the run is finished with', () => {
+  const now = new Date('2026-11-22T08:00:00Z');
+  const at = (minutesAgo: number) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+  const done = doneThisWeek([
+    { user_id: 'made', status: 'completed', started_at: at(100), notes: null },
+    { user_id: 'in-progress', status: 'running', started_at: at(5), notes: null },
+    { user_id: 'cut-off', status: 'running', started_at: at(45), notes: null },
+    { user_id: 'failed-once', status: 'failed', started_at: at(90), notes: null },
+    { user_id: 'failed-twice', status: 'failed', started_at: at(90), notes: null },
+    { user_id: 'failed-twice', status: 'failed', started_at: at(30), notes: null },
+    { user_id: 'first-episode-only', status: 'completed', started_at: at(20), notes: 'v2: first episode (onboarding pipeline)' },
+  ], now);
+  assert.deepEqual([...done].sort(), ['failed-twice', 'in-progress', 'made']);
+});
+
+test('weekly (review of #175): a run cut off by a deploy is finished by the next tick; people already done are skipped, and a complete week makes nothing more', async () => {
+  const { db: own } = await freshDatabase();
+  const fake = supabaseOnPglite(own);
+  const real = { from: supabase.from, rpc: supabase.rpc };
+  Object.assign(supabase, { from: fake.from, rpc: fake.rpc });
+  const realLog = console.log;
+  console.log = () => {};
+  try {
+    const sunday6 = new Date('2026-11-22T06:00:00Z');
+    const now = new Date('2026-11-22T07:00:00Z'); // the first catch-up tick
+    const person = async (materialAt: string) => {
+      const id = await insertUser(own);
+      await own.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'x', $2)`, [id, materialAt]);
+      return id;
+    };
+    const run = (id: string, status: string, startedAt: string, notes: string | null = null) => own.query(
+      `INSERT INTO pipeline_run_traces (user_id, kind, status, triggered_by, started_at, notes) VALUES ($1, 'podcast', $2, 'cron', $3, $4)`, [id, status, startedAt, notes]);
+    const lastWeek = '2026-11-18T10:00:00Z';
+
+    // The 6am run got through two people, was on the third when the deploy killed it, and never reached the rest.
+    const made = await person(lastWeek);
+    const quietWeek = await person(lastWeek);
+    const cutOff = await person(lastWeek);
+    const neverReached = [await person(lastWeek), await person(lastWeek)];
+    await run(made, 'completed', '2026-11-22T06:01:00Z');
+    await run(quietWeek, 'completed', '2026-11-22T06:04:00Z');
+    await run(cutOff, 'running', '2026-11-22T06:07:00Z');
+    // Had an episode LAST week, and a first episode this morning: neither is this week's run.
+    await run(neverReached[0]!, 'completed', '2026-11-15T06:02:00Z');
+    await run(neverReached[1]!, 'completed', '2026-11-22T06:30:00Z', 'first episode (onboarding pipeline)');
+    // Signed up after the run began: not this week's.
+    const newToday = await person('2026-11-22T06:40:00Z');
+    // Nothing new for three weeks.
+    const dormant = await person('2026-10-28T10:00:00Z');
+
+    const makes: string[] = [];
+    const deps = {
+      now: () => now,
+      maySpend: async () => ({ allowed: true }),
+      make: async (id: string) => { makes.push(id); await run(id, 'completed', now.toISOString()); return { episodeId: 'e', title: 't' }; },
+    };
+    assert.deepEqual(await runWeeklyPodcasts(deps), { eligible: 5, alreadyDone: 2, ran: 3 });
+    assert.deepEqual([...makes].sort(), [cutOff, ...neverReached].sort(), 'the three the cut-off run left');
+    assert.ok(!makes.includes(newToday) && !makes.includes(dormant) && !makes.includes(made) && !makes.includes(quietWeek));
+
+    // The next hourly tick: the week is complete.
+    makes.length = 0;
+    assert.deepEqual(await runWeeklyPodcasts({ ...deps, now: () => new Date('2026-11-22T08:00:00Z') }), { eligible: 5, alreadyDone: 5, ran: 0 });
+    assert.deepEqual(makes, []);
+
+    // Next Sunday is a new week: everyone with material in its 14 days is due again.
+    const nextWeek = await runWeeklyPodcasts({ ...deps, now: () => new Date(sunday6.getTime() + 7 * 24 * 3600_000) });
+    assert.deepEqual({ eligible: nextWeek.eligible, alreadyDone: nextWeek.alreadyDone }, { eligible: 6, alreadyDone: 0 });
+  } finally {
+    console.log = realLog;
+    Object.assign(supabase, real);
+    await own.close();
+  }
+});
+
+test('weekly: the catch-up is on the cron table for the rest of Sunday and shares the 6am job\'s lease, so the two never run at once', async () => {
+  assert.equal(weeklyPodcastCatchUp.schedule, '0 7-23 * * 0');
+  assert.equal(weeklyPodcastCatchUp.flag, weeklyPodcast.flag);
+  assert.equal(weeklyPodcastCatchUp.lease, weeklyPodcast.name);
+
+  let runs = 0;
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  const main: CronJob = { ...weeklyPodcast, run: async () => { runs += 1; await gate; } };
+  const catchUp: CronJob = { ...weeklyPodcastCatchUp, run: async () => { runs += 1; } };
+  const sixAm = runTick(main, { log: () => {} });
+  await until(() => runs === 1);
+  assert.equal(await runTick(catchUp, { log: () => {} }), 'held_elsewhere', 'the 6am run is still going at 7');
+  finish();
+  await sixAm;
+  assert.equal(await runTick(catchUp, { log: () => {} }), 'ran');
+  assert.equal(runs, 2);
 });
 
 test('C10: against the database, an ask for one claims one and leaves the rest unclaimed', async () => {

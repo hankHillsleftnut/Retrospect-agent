@@ -132,8 +132,9 @@ test('the cron table has the 8 current ENABLE_* flags: five cron jobs plus the i
     'ENABLE_AGENT_CRONS',
     'ENABLE_AGENT_CRONS',
     'ENABLE_QUESTION_RESEARCH',
-  ], 'eight schedules behind five flags, with catch-up and watchdog after the daily brief');
-  assert.deepEqual(crons.map((c) => c.schedule), ['0 8 * * *', '0 9 * * *', '0 10 * * *', '* * * * *', '* * * * *', '0 5 * * *', '0 6 * * 0', '0 7 * * *']);
+    'ENABLE_AGENT_CRONS',
+  ], 'nine schedules behind five flags, with catch-up and watchdog after the daily brief, and the weekly catch-up added last (review of #175)');
+  assert.deepEqual(crons.map((c) => c.schedule), ['0 8 * * *', '0 9 * * *', '0 10 * * *', '* * * * *', '* * * * *', '0 5 * * *', '0 6 * * 0', '0 7 * * *', '0 7-23 * * 0']);
   for (const c of crons) assert.equal(typeof c.run, 'function', c.name);
   assert.deepEqual(runtimeLoops.map((l) => [l.flag, l.fallbackFlag]), [
     ['ENABLE_INTEGRATION_WORKER', 'ENABLE_INTEGRATION_RUNTIME'],

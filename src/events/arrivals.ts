@@ -44,18 +44,15 @@ export interface ArrivalOptions {
 
 type ArrivalResult = { userId: string; outcome: Outcome; error?: string };
 
-async function handleOne(c: Claim, deps: ArrivalDeps): Promise<ArrivalResult> {
+/** Reads one person. A failure is not released here: the caller does that when the tick ends. */
+async function handleOne(c: Claim, deps: ArrivalDeps): Promise<ArrivalResult | { failed: string }> {
   if (!(await deps.mayRun(c.user_id))) return { userId: c.user_id, outcome: 'deferred' };
   try {
     await deps.read(c.user_id);
     await deps.research(c.user_id);
     return { userId: c.user_id, outcome: await deps.finish(c, true) };
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    // Releasing can fail too; that must not stop everyone after this person
-    // (their claim then lapses after LEASE and is retried; review, 19 Oct).
-    const outcome = await deps.finish(c, false).catch(() => 'deferred' as const);
-    return { userId: c.user_id, outcome, error };
+    return { failed: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -69,9 +66,16 @@ async function handleOne(c: Claim, deps: ArrivalDeps): Promise<ArrivalResult> {
  * next tick and read twice. Now `concurrency` readers each claim one person,
  * read them, and claim the next, up to `perTick` people.
  *
- * Someone this tick already handled (released after a failure, or with more
- * material since) is not handled again in the same tick: their fresh claim is
- * given back and the next tick takes it.
+ * A failed reading keeps its claim until the tick ends and is released then
+ * (review of #175). Released at once, the person went straight back to the
+ * head of the queue, every reader claimed them, gave them back and stopped,
+ * and one person who kept failing cut a tick from 20 people to about 2. Held,
+ * the queue cannot hand them out again and the readers go on to the next
+ * person. Migration 166 then makes the released person wait before the next
+ * try (2 minutes, doubling), so they are not first in line every minute.
+ *
+ * Someone this tick already finished who is handed out again (more arrived
+ * while they were read) is held the same way and left for a later tick.
  */
 export async function handleArrivals(deps: ArrivalDeps, options: ArrivalOptions = {}): Promise<ArrivalResult[]> {
   const concurrency = Math.max(1, options.concurrency ?? ARRIVALS_CONCURRENCY);
@@ -79,10 +83,14 @@ export async function handleArrivals(deps: ArrivalDeps, options: ArrivalOptions 
   const results: ArrivalResult[] = [];
   const seen = new Set<string>();
   const active = new Set<string>();
+  /** Claims to give back when the tick ends: failed readings (with their place in the answer) and repeats. */
+  const held: Array<{ claim: Claim; slot?: ArrivalResult }> = [];
   let failure: unknown = null;
+  // A stop for a queue that never runs dry of repeats (a test double; the database cannot hand a held claim out).
+  let repeats = 0;
 
   const reader = async () => {
-    while (failure === null && seen.size < perTick) {
+    while (failure === null && seen.size < perTick && repeats < perTick * 2) {
       let claims: Claim[];
       try {
         claims = await deps.claim(1);
@@ -92,18 +100,22 @@ export async function handleArrivals(deps: ArrivalDeps, options: ArrivalOptions 
       }
       if (claims.length === 0) return;
       const fresh: Claim[] = [];
-      const again: Claim[] = [];
       for (const c of claims) {
-        if (seen.has(c.user_id)) again.push(c);
-        else { seen.add(c.user_id); active.add(c.user_id); fresh.push(c); }
+        if (!seen.has(c.user_id)) { seen.add(c.user_id); active.add(c.user_id); fresh.push(c); continue; }
+        repeats += 1;
+        // Still being read by a reader here (a reading that outlasted LEASE): the new claim is left in
+        // place, so nobody else starts on them meanwhile. Otherwise it is held to the end of the tick.
+        if (!active.has(c.user_id)) held.push({ claim: c });
       }
-      // Given back for the next tick, unless a reader here is still on them (a reading that outlasted
-      // LEASE): that new claim is left in place, so nobody else starts on them meanwhile.
-      for (const c of again) if (!active.has(c.user_id)) await deps.finish(c, false).catch(() => {});
-      if (fresh.length === 0) return;
       for (const c of fresh) {
         try {
-          results.push(await handleOne(c, deps));
+          const result = await handleOne(c, deps);
+          if ('failed' in result) {
+            // Its place in the answer is kept; the outcome is filled in when the claim is released.
+            const slot: ArrivalResult = { userId: c.user_id, outcome: 'deferred', error: result.failed };
+            results.push(slot);
+            held.push({ claim: c, slot });
+          } else results.push(result);
         } finally {
           active.delete(c.user_id);
         }
@@ -111,6 +123,13 @@ export async function handleArrivals(deps: ArrivalDeps, options: ArrivalOptions 
     }
   };
   await Promise.all(Array.from({ length: concurrency }, reader));
+
+  for (const h of held) {
+    // Releasing can fail too; that must not stop everyone after this person
+    // (their claim then lapses after LEASE and is retried; review, 19 Oct).
+    const outcome = await deps.finish(h.claim, false).catch(() => 'deferred' as const);
+    if (h.slot) h.slot.outcome = outcome;
+  }
   // Nobody was read and the queue could not be asked: the caller hears about it, as before.
   if (failure !== null && results.length === 0) throw failure;
   return results;

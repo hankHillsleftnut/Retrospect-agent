@@ -26,6 +26,8 @@ const MAX_PAGES = 1000;
 export interface PeopleOptions {
   /** Only this kind of material (e.g. 'onboarding_profile'). */
   contentType?: string;
+  /** Only material created before this moment. */
+  before?: string;
   db?: typeof supabase;
   pageSize?: number;
   warn?: (line: string) => void;
@@ -40,7 +42,7 @@ export async function peopleWithMaterialSince(since: string, options: PeopleOpti
   let after: string | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {
     const { data, error }: { data: unknown; error: { code?: string } | null } = await db.rpc('people_with_material_since', {
-      p_since: since, p_after: after, p_limit: pageSize, p_content_type: options.contentType ?? null,
+      p_since: since, p_after: after, p_limit: pageSize, p_content_type: options.contentType ?? null, p_before: options.before ?? null,
     });
     if (error) {
       if (page === 0 && NO_FUNCTION.has(String(error.code ?? ''))) {
@@ -60,7 +62,8 @@ export async function peopleWithMaterialSince(since: string, options: PeopleOpti
 
 async function fromRows(since: string, options: PeopleOptions, db: typeof supabase, warn: (line: string) => void): Promise<string[]> {
   const rows = await selectAll<{ user_id: string | null }>((from, to) => {
-    const q = db.from(Tables.RAW_CONTENT).select('user_id').gte('created_at', since).order('id').range(from, to);
+    let q = db.from(Tables.RAW_CONTENT).select('user_id').gte('created_at', since).order('id').range(from, to);
+    if (options.before) q = q.lt('created_at', options.before);
     return options.contentType ? q.eq('content_type', options.contentType) : q;
   }, ROW_FALLBACK_MAX);
   if (rows.length >= ROW_FALLBACK_MAX) warn(`[people-with-material] more than ${ROW_FALLBACK_MAX} rows in the window; some people may be missing until migration 166 is applied`);

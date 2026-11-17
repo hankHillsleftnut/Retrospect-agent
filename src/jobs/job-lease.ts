@@ -12,9 +12,13 @@
  * between calls. The holder renews while it works and deletes the row when
  * done; a holder that died is replaced once its expiry passes.
  *
- * Fails open: when the lease cannot be asked for (the migration is not applied
- * yet, the database is unreachable), the work runs unguarded, as it did before
- * leases existed. A missed weekly episode is worse than the rare double.
+ * Fails open in one case only: the lease table or its functions are not there
+ * (migration 166 is not applied yet). Then the work runs unguarded, as it did
+ * before leases existed, so deploying the code before the SQL stops nothing.
+ * Any other failure to ask (a network error, a timeout) skips the work and is
+ * logged every time (review of #175): run unguarded on a blip, both instances
+ * of a deploy would do the job, which is what the lease is there to prevent.
+ * The minute jobs come round again; the weekly episode has its catch-up ticks.
  */
 import { randomUUID } from 'crypto';
 import { supabase } from '../db/supabase';
@@ -30,9 +34,25 @@ export interface LeaseApi {
   release(job: string, holder: string): Promise<void>;
 }
 
+/** A lease call that did not get an answer. `code` is the database's (or PostgREST's) error code. */
+export class LeaseCallError extends Error {
+  constructor(fn: string, readonly code: string) {
+    super(`${fn} failed code=${code}`);
+  }
+}
+
+/**
+ * "It is not there": PostgREST has no such function / table in its schema cache (PGRST202, PGRST205),
+ * Postgres has no such function / table (42883, 42P01). Only these mean migration 166 is not applied.
+ */
+const NOT_THERE = new Set(['PGRST202', 'PGRST205', '42883', '42P01']);
+export function leaseIsMissing(err: unknown): boolean {
+  return err instanceof LeaseCallError && NOT_THERE.has(err.code);
+}
+
 async function call(db: typeof supabase, fn: string, args: Record<string, unknown>): Promise<boolean> {
   const { data, error } = await db.rpc(fn, args);
-  if (error) throw new Error(`${fn} failed code=${error.code ?? 'unknown'}`);
+  if (error) throw new LeaseCallError(fn, String(error.code ?? 'unknown'));
   return data === true;
 }
 
@@ -47,7 +67,10 @@ export function leasesInDb(db: typeof supabase = supabase): LeaseApi {
 /** This process, as the logs and the lease table name it. */
 export const INSTANCE = process.env.RENDER_INSTANCE_ID ?? process.env.HOSTNAME ?? 'local';
 
-export type LeaseOutcome<T> = { ran: true; value: T; guarded: boolean } | { ran: false };
+export type LeaseOutcome<T> =
+  | { ran: true; value: T; guarded: boolean }
+  /** `held`: someone else has it. `unavailable`: the lease could not be asked for, so the work was not started. */
+  | { ran: false; why: 'held' | 'unavailable' };
 
 export interface WithLeaseOptions {
   api?: LeaseApi;
@@ -77,14 +100,18 @@ export async function withLease<T>(job: string, work: () => Promise<T>, options:
   try {
     taken = await api.take(job, holder, ttl);
   } catch (err) {
+    if (!leaseIsMissing(err)) {
+      log(`[lease] ${job}: could not ask for the lease (${err instanceof Error ? err.message : String(err)}); not run this time`);
+      return { ran: false, why: 'unavailable' };
+    }
     // Said once per process, not once a minute.
     if (!warnedUnguarded) {
       warnedUnguarded = true;
-      log(`[lease] ${job}: could not ask for the lease (${err instanceof Error ? err.message : String(err)}); running unguarded. Is migration 166 applied?`);
+      log(`[lease] ${job}: the lease table or function is missing (${(err as Error).message}); running unguarded. Is migration 166 applied?`);
     }
     return { ran: true, value: await work(), guarded: false };
   }
-  if (!taken) return { ran: false };
+  if (!taken) return { ran: false, why: 'held' };
 
   held.set(holder, { job, holder, api });
   const timer = setInterval(() => {

@@ -22,7 +22,7 @@ import { INSTANCE, withLease, type WithLeaseOptions } from './job-lease';
  */
 export const GUARDS_ITSELF: ReadonlySet<string> = new Set(['onboarding-pipeline']);
 
-export type TickOutcome = 'ran' | 'held_elsewhere' | 'failed';
+export type TickOutcome = 'ran' | 'held_elsewhere' | 'lease_unavailable' | 'failed';
 
 export interface CronRunnerDeps {
   schedule(expression: string, tick: () => void): { stop(): void };
@@ -43,8 +43,13 @@ export async function runTick(job: CronJob, deps: Pick<CronRunnerDeps, 'lease' |
       await job.run();
       return 'ran';
     }
-    const outcome = await withLease(job.name, () => job.run(), { instance, ...deps.lease });
+    // Two table entries that are one job (the weekly episode and its catch-up) share a lease.
+    const outcome = await withLease(job.lease ?? job.name, () => job.run(), { instance, ...deps.lease });
     if (!outcome.ran) {
+      if (outcome.why === 'unavailable') {
+        log(`[cron] ${job.name} skipped instance=${instance}: the lease could not be asked for`);
+        return 'lease_unavailable';
+      }
       log(`[cron] ${job.name} skipped instance=${instance}: another run holds it`);
       return 'held_elsewhere';
     }
