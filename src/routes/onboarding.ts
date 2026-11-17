@@ -149,6 +149,10 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
    * The goals the person stated in onboarding, from one model call over their
    * answers (src/onboarding/stated-goals.ts). Seconds, not the minutes the full
    * pipeline took. Saves nothing: the backend stores the goals it shows.
+   *
+   * Reply: { goals: [{ title, description, reasoning, quote, why?, whyQuote?, doneLooksLike?, doneQuote? }], dropped, cost }.
+   * Up to 8 goals (5 before Q6). title, description, reasoning and quote are always strings, as before; the
+   * four new keys are present only when the person said so, so an older backend or app reads the reply unchanged.
    */
   onboardingRouter.post('/goals', async (req, res) => {
     const { userId, answersText } = req.body ?? {};

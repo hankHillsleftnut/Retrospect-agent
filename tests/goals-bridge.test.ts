@@ -56,7 +56,7 @@ async function goals(user: string) {
 }
 
 /** Deps with counters; embeddings by title so a test can make two goals near-identical. */
-function deps(opts: { vectors?: Record<string, number[]>; failEmbed?: boolean; failEmbedFor?: string[]; allowed?: boolean; goals?: Array<{ title: string; description: string; quote: string }> } = {}) {
+function deps(opts: { vectors?: Record<string, number[]>; failEmbed?: boolean; failEmbedFor?: string[]; allowed?: boolean; goals?: Array<{ title: string; description: string; quote: string; why?: string; whyQuote?: string; doneLooksLike?: string; doneQuote?: string }> } = {}) {
   const calls = { model: 0, embed: 0, spend: 0 };
   let nextAxis = 100;
   return {
@@ -192,7 +192,7 @@ test('(c3) a quit never overwrites a goal that is no longer active', async () =>
   assert.equal(rows.filter((g) => g.status === 'merged').length, 1);
 });
 
-test('(d) onboarding answers -> up to 5 rows once; the model is called once across two runs; over cap, zero times', async () => {
+test('(d) onboarding answers -> rows once (verified quotes only); the model is called once across two runs; over cap, zero times', async () => {
   const { user } = await person();
   const answers = 'I want to get fitter this year. I also want to write a novel. And I want to call my parents more often.';
   await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', $2)`, [user, answers]);
@@ -213,7 +213,6 @@ test('(d) onboarding answers -> up to 5 rows once; the model is called once acro
   assert.equal(rows.length, 4);
   assert.ok(rows.every((g) => g.origin_key?.startsWith('onboarding:') && g.status === 'active'));
   assert.ok(rows.every((g) => /^onboarding:[0-9a-f]{40}$/.test(g.origin_key!)), 'the key is a hash, never the words');
-  assert.ok(rows.length <= 5);
 
   const r2 = await bridgeGoals(user, d.deps);
   assert.equal(r2.onboarding, 0);
@@ -408,4 +407,31 @@ test('a title longer than 120 characters is trimmed; an empty one is skipped', a
   const r = await bridgeGoals(user, deps().deps);
   assert.equal(r.facts, 1);
   assert.equal((await goals(user))[0]!.title.length, 120);
+});
+
+// ── Q6 (F390): up to 8 stated goals, each with "why" and "what done looks like" when the person said so ──
+
+test('(q6) eight onboarding goals become eight rows; a ninth is left out; why and done-looks-like ride in the description', async () => {
+  const { user } = await person();
+  const wants = ['run a marathon', 'write a novel', 'learn Spanish', 'call my parents weekly', 'save for a flat', 'sleep eight hours', 'cook at home', 'read more books', 'paint again'];
+  const answers = wants.map((w) => `I want to ${w}.`).join(' ') + ' The marathon is because my dad ran one at my age. I will know I got there when I cross the line in Berlin next September.';
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'onboarding_profile', $2)`, [user, answers]);
+  const stated = wants.map((w, i) => ({ title: `Goal ${i}: ${w}`, description: `About ${w}.`, quote: `I want to ${w}` }));
+  Object.assign(stated[0]!, {
+    why: 'Your dad ran one at your age.', whyQuote: 'because my dad ran one at my age',
+    doneLooksLike: 'You cross the line in Berlin next September.', doneQuote: 'when I cross the line in Berlin next September',
+  });
+  // A "why" the person never said: the goal is kept, the invented reason is not.
+  Object.assign(stated[1]!, { why: 'You want to prove something.', whyQuote: 'to prove everyone wrong' });
+  const d = deps({ goals: stated });
+  const r = await bridgeGoals(user, d.deps);
+  assert.equal(r.onboarding, 8);
+  const rows = (await db.query<{ title: string; description: string | null }>(`SELECT title, description FROM goals WHERE user_id = $1 ORDER BY title`, [user])).rows;
+  assert.equal(rows.length, 8);
+  assert.ok(!rows.some((g) => g.title.includes('paint again')), 'the ninth is over the cap');
+  assert.equal(rows[0]!.description, 'About run a marathon. Why: Your dad ran one at your age. Done looks like: You cross the line in Berlin next September.');
+  assert.equal(rows[1]!.description, 'About write a novel.', 'no verified words, no "why"');
+  assert.equal(rows[2]!.description, 'About learn Spanish.', 'a goal with neither reads exactly as it did before');
+  assert.equal((await bridgeGoals(user, d.deps)).onboarding, 0);
+  assert.equal(d.calls.model, 1, 'still read once, ever');
 });
