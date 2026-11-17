@@ -28,6 +28,12 @@ export interface ClaudeOptions {
   timeoutMs?: number;
   /** How many times the SDK may try again by itself. Unset: the SDK's default (2). */
   maxRetries?: number;
+  /**
+   * The request's `thinking` field, passed through as given; omitted, the model's default applies
+   * (current models think by default, and that thinking is billed as output and counts against
+   * `maxTokens`). A short, capped call sets this so its answer is not crowded out (N.teaser).
+   */
+  thinking?: { type: string };
 }
 
 /**
@@ -66,6 +72,10 @@ export async function claudeCompletion(
   };
   if (options.temperature !== undefined) {
     params.temperature = options.temperature;
+  }
+  if (options.thinking !== undefined) {
+    // Newer modes (`between_tools`) are not in every SDK version's types; the API validates the value.
+    (params as unknown as { thinking: { type: string } }).thinking = options.thinking;
   }
   const res = await client().messages.create(params, claudeRequestOptions(options));
 
