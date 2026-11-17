@@ -113,6 +113,9 @@ const LAST_WORDS: Record<ConverseResult['intent'], string[]> = {
     'I\'m with you. Tell me more when you feel like it.',
   ],
 };
+/** Said when the writer cannot be reached: no intent is known, so it claims nothing was read, kept or changed. */
+export const WRITER_DOWN = 'I can\'t reply properly right now. Nothing has been changed; send that again in a moment and I will.';
+
 export function lastWords(intent: ConverseResult['intent'], message: string): string {
   const lines = LAST_WORDS[intent] ?? LAST_WORDS.chat;
   let h = 0;
@@ -360,8 +363,9 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
   const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
   const out = await inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
-  // F358: the writer could not be reached twice. Still never silence: a question is told so, anything else is acknowledged.
-  if (!out) { const i = theyAsked ? 'question' : 'fyi'; return save({ intent: i, reply: lastWords(i, text), cut: [], used: [] }); }
+  // The writer could not be reached twice, so what they meant is not known (PR #173 thread): it may be
+  // a correction, and nothing was changed. The line claims no action and takes nothing in; it says so.
+  if (!out) return save({ intent: 'chat', reply: WRITER_DOWN, cut: [], used: [] });
   const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
 
   if (intent === 'correction') {

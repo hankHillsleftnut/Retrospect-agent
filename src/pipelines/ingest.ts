@@ -7,7 +7,7 @@ import { config } from '../config';
 import { INGESTION_SYSTEM_PROMPT } from '../prompts/ingestion';
 import { RequestTooLargeError } from '../services/openai';
 import { JsonReplyError } from '../services/anthropic';
-import { packForFacts, ownWordsFirst, isOwnWords, runPool, serial, INGEST_CONCURRENCY, FACTS_PACK_TOKENS } from './ingest-packing';
+import { packForFacts, ownWordsFirst, isOwnWords, runPool, serial, withRateLimitRetry, INGEST_CONCURRENCY, FACTS_PACK_TOKENS } from './ingest-packing';
 import { countTokens, contentTokenBudget } from '../services/token-budget';
 import { writeLegacyOutputs } from './legacy-writes';
 import { writeBatchFacts, embedSources } from './batch-outputs';
@@ -337,8 +337,9 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
 
       let result: IngestionResult & { fact_candidates?: unknown[]; processingNotes?: string };
       try {
-        result = !factsMode
-          ? await runIngestionAgent({
+        // A rate limit or an overloaded provider makes this pack wait and try again; the others carry on.
+        result = await withRateLimitRetry(async () => (!factsMode
+          ? runIngestionAgent({
               newRawContent: batch,
               recentInsights,
               activeGoals,
@@ -348,7 +349,8 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
             })
           : factsOnlyResult(batch, batch.length === 1
               ? await extractLongEntry(batch, trace)
-              : await extractFacts({ items: batch, trace, model: config.extraction.model }));
+              : await extractFacts({ items: batch, trace, model: config.extraction.model }))),
+          { onWait: (attempt, waitMs) => console.warn(`[ingest]   a batch of ${batch.length} was rate-limited (try ${attempt}); waiting ${Math.round(waitMs / 1000)}s`) });
       } catch (err) {
         // A reply that could not be read was still paid for (up to the whole reply limit): it goes on
         // the trace like any other call, so the spending cap sees it (PR #173 review, finding 3).

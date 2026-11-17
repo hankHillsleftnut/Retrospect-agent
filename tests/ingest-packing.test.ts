@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { packForFacts, ownWordsFirst, isOwnWords, runPool, serial } from '../src/pipelines/ingest-packing';
+import { packForFacts, ownWordsFirst, isOwnWords, runPool, serial, withRateLimitRetry, isRateLimited, retryAfterMs } from '../src/pipelines/ingest-packing';
 import { splitBatch, chargeUnreadReply } from '../src/pipelines/ingest';
 import { JsonReplyError } from '../src/services/anthropic';
 import { Trace, costLines } from '../src/pipelines/trace';
@@ -148,4 +148,44 @@ test('#173 finding 3: a cut-off reply that makes a pack split is still charged t
   assert.equal(cost.anthropic_tokens_input, 4_500);
   assert.equal(cost.anthropic_tokens_output, 32_000);
   assert.ok(costLines(cost).some((l) => l.usd > 0), 'and it is priced, so the cap counts it');
+});
+
+// ── PR #173 thread: one 429 with four calls in flight must not end the whole read ──
+
+const limited = (status = 429, headers: Record<string, string> = {}) => Object.assign(new Error(`${status} rate_limit_error`), { status, headers });
+
+test('#173: a rate-limited pack waits and is tried again; the other packs keep going and the read finishes', async () => {
+  const waits: number[] = [];
+  const attempts = new Map<number, number>();
+  const done: number[] = [];
+  await runPool([1, 2, 3, 4, 5, 6], 4, async (n) => {
+    await withRateLimitRetry(async () => {
+      const k = (attempts.get(n) ?? 0) + 1; attempts.set(n, k);
+      if (n === 2 && k <= 2) throw limited(429);
+      if (n === 5 && k === 1) throw limited(529);
+    }, { sleep: async (ms) => { waits.push(ms); } });
+    done.push(n);
+  });
+  assert.deepEqual([...done].sort(), [1, 2, 3, 4, 5, 6]);
+  assert.equal(attempts.get(2), 3);
+  assert.deepEqual([...waits].sort((a, b) => a - b), [2_000, 2_000, 4_000], 'back-off doubles per pack');
+});
+
+test('#173: retry-after is respected; the read fails only after the last try; other errors are not retried', async () => {
+  const waits: number[] = [];
+  let calls = 0;
+  await assert.rejects(withRateLimitRetry(async () => { calls += 1; throw limited(429, { 'retry-after': '7' }); }, { tries: 3, sleep: async (ms) => { waits.push(ms); } }), /429/);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [7_000, 7_000]);
+  assert.equal(retryAfterMs(limited(429, { 'retry-after-ms': '1500' })), 1_500);
+  assert.equal(retryAfterMs({ headers: new Headers({ 'retry-after': '3' }) }), 3_000);
+  waits.length = 0;
+  await assert.rejects(withRateLimitRetry(async () => { throw limited(429, { 'retry-after': '9999' }); }, { tries: 2, sleep: async (ms) => { waits.push(ms); } }));
+  assert.deepEqual(waits, [60_000], 'never more than a minute');
+  calls = 0;
+  await assert.rejects(withRateLimitRetry(async () => { calls += 1; throw new Error('bad json'); }, { sleep: async () => undefined }), /bad json/);
+  assert.equal(calls, 1);
+  assert.equal(isRateLimited(Object.assign(new Error('Request too large for model'), { status: 429 })), false, 'too large is split, not waited on');
+  assert.equal(isRateLimited(Object.assign(new Error('x'), { name: 'RequestTooLargeError' })), false);
+  assert.equal(isRateLimited(limited(503)), true);
 });

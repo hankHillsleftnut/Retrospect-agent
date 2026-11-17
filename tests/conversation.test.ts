@@ -1,7 +1,7 @@
 /** Gate F-V (goal 18): continuous across a day, quiet when it should be, bounded, honest. */
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { converse, buildContext, citable, lastWords, stockAck, CONVERSE_SYSTEM, CITATION_KINDS } from '../src/conversation/reply';
+import { converse, buildContext, citable, lastWords, stockAck, WRITER_DOWN, CONVERSE_SYSTEM, CITATION_KINDS } from '../src/conversation/reply';
 import type { UnderstandingContract } from '../src/understanding/read';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
@@ -76,13 +76,26 @@ test('F358: a stock acknowledgement from the writer is cut, for every intent, an
   for (const fine of ['Take the day.', 'Telling Maya sounds like a weight off.', 'Thanks for telling me about Maya; that took some nerve.']) assert.equal(stockAck(fine), null, fine);
 });
 
-test('F358: no reply is ever empty, whatever the writer does: no sentences, every sentence cut, or the writer down twice', async () => {
+test('#173 thread: with the writer down twice the intent is unknown, so the line claims no action, even for a correction', async () => {
+  for (const text of ['That is wrong, I never said I quit the gym.', 'How am I doing?', 'Went for a run before work.']) {
+    const user = await insertUser(db);
+    let corrected = false;
+    const r = await converse(user, text, { now, contract, search: async () => [], guard: allSupported, model: async () => { throw new Error('down'); },
+      correct: async () => { corrected = true; throw new Error('must not run'); } });
+    assert.equal(r.reply, WRITER_DOWN);
+    assert.equal(r.intent, 'chat');
+    assert.deepEqual(r.used, []);
+    assert.equal(corrected, false);
+    assert.doesNotMatch(r.reply, /taken|read this|kept|changed that|glad you wrote|stays with me|noted/i);
+    assert.match(r.reply, /Nothing has been changed/);
+  }
+});
+
+test('F358: no reply is ever empty, whatever the writer does: no sentences or every sentence cut', async () => {
   const cases: Array<{ name: string; text: string; model: () => Promise<{ data: { intent?: string; sentences?: string[] }; usage: typeof u }>; intent: string }> = [
     { name: 'fyi, no sentences', text: 'sending you this article', model: async () => ({ data: { intent: 'fyi', sentences: [] }, usage: u }), intent: 'fyi' },
     { name: 'question, no sentences', text: 'What did I say about the move?', model: async () => ({ data: { intent: 'question', sentences: [] }, usage: u }), intent: 'question' },
     { name: 'chat, all cut', text: 'hey', model: async () => ({ data: { intent: 'chat', sentences: ['Be kind to yourself.'] }, usage: u }), intent: 'chat' },
-    { name: 'writer down, a question', text: 'How am I doing?', model: async () => { throw new Error('down'); }, intent: 'question' },
-    { name: 'writer down, an entry', text: 'Went for a run before work.', model: async () => { throw new Error('down'); }, intent: 'fyi' },
   ];
   for (const c of cases) {
     const user = await insertUser(db);

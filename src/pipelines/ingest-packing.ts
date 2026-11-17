@@ -122,3 +122,50 @@ export function serial(): <R>(fn: () => Promise<R>) => Promise<R> {
     return run;
   };
 }
+
+/** Tries one pack gets when the provider says "slow down" or "overloaded", before the read fails. */
+export const RATE_LIMIT_TRIES = envInt('INGEST_RATE_LIMIT_TRIES', 5);
+/** The first wait; doubled each time, never past RATE_LIMIT_MAX_WAIT_MS. A retry-after from the provider wins. */
+export const RATE_LIMIT_BASE_MS = 2_000;
+export const RATE_LIMIT_MAX_WAIT_MS = 60_000;
+
+/** "Slow down" (429) or "overloaded" (529, 503): worth waiting for. Never "too large", which waiting cannot fix. */
+export function isRateLimited(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: unknown; status?: unknown; message?: unknown };
+  if (e.name === 'RequestTooLargeError') return false;
+  if (e.status === 429 && /request too large|reduce the length|maximum context length/i.test(String(e.message ?? ''))) return false;
+  return e.status === 429 || e.status === 529 || e.status === 503 || e.name === 'RateLimitError' || /overloaded_error|rate_limit_error/i.test(String(e.message ?? ''));
+}
+
+/** The provider's retry-after, in ms, when it sent one (seconds, or `retry-after-ms`). */
+export function retryAfterMs(err: unknown): number | null {
+  const h = (err as { headers?: unknown } | null)?.headers;
+  if (!h || typeof h !== 'object') return null;
+  const get = (k: string): unknown => (typeof (h as { get?: unknown }).get === 'function' ? (h as { get: (k: string) => unknown }).get(k) : (h as Record<string, unknown>)[k]);
+  const ms = Number(get('retry-after-ms'));
+  if (Number.isFinite(ms) && ms > 0) return ms;
+  const s = Number(get('retry-after'));
+  return Number.isFinite(s) && s > 0 ? s * 1000 : null;
+}
+
+/**
+ * One pack's model call, tried again when the provider is rate-limiting or overloaded (PR #173
+ * thread): with four calls at once a single 429 used to end the whole read and hand every entry
+ * back. Now only that pack waits (the provider's retry-after, else 2 s doubling, at most a minute)
+ * while the others carry on; the read fails only after RATE_LIMIT_TRIES. Any other error is thrown at once.
+ */
+export async function withRateLimitRetry<R>(call: () => Promise<R>, options: { tries?: number; baseMs?: number; sleep?: (ms: number) => Promise<void>; onWait?: (attempt: number, waitMs: number) => void } = {}): Promise<R> {
+  const tries = Math.max(1, options.tries ?? RATE_LIMIT_TRIES);
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call();
+    } catch (err) {
+      if (!isRateLimited(err) || attempt >= tries) throw err;
+      const wait = Math.min(RATE_LIMIT_MAX_WAIT_MS, retryAfterMs(err) ?? (options.baseMs ?? RATE_LIMIT_BASE_MS) * 2 ** (attempt - 1));
+      options.onWait?.(attempt, wait);
+      await sleep(wait);
+    }
+  }
+}
