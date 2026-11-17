@@ -16,7 +16,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
 import type { Server } from 'node:http';
-import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError, tombstoneBlock, TOMBSTONE_LINES } from '../src/conversation/reply';
+import { converse, NotTheirEntryError, rpcThreadContext, ThreadContextUnavailableError, tombstoneBlock, TOMBSTONE_LINES, lastWords } from '../src/conversation/reply';
 import { threadHistory, parseThreadTurns, THREAD_BUDGET, type ThreadTurn } from '../src/conversation/history';
 import { makeConversationRouter } from '../src/routes/conversation';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -112,7 +112,10 @@ test('restating Retro\'s own earlier words is not "restating their words"; resta
     model: async () => ({ data: { intent: 'chat', sentences: ['It sounds like you are exhausted because the launch went out today.'] }, usage: u }),
     guard: async (_s, p) => ({ data: { sentences: p.split('SENTENCE ').slice(1).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u }),
   });
-  assert.equal(r.reply, '');
+  // F358: the restating sentence is cut, and the reply is still never empty: the net line, which claims and cites nothing.
+  assert.doesNotMatch(r.reply, /exhausted|launch/);
+  assert.equal(r.reply, lastWords('chat', 'Anyway, back to work tomorrow.'));
+  assert.deepEqual(r.used, []);
   assert.match(r.cut[0]!.reason, /restates their own words/);
 });
 
@@ -208,7 +211,7 @@ test('H1b: the entry being answered deleted mid-reply: nothing saved either; a l
   const e2 = await storedEntry(user, 'Being answered');
   const thread: ThreadTurn[] = [{ id: M1, position: 1, role: 'person', text: 'Earlier words', at: '2026-11-14T17:00:00Z', entryId: e1 }];
   const gone = await converse(user, 'Being answered', { now, contract, rawContentId: e2, thread: { id: THREAD, beforePosition: 2 }, threadContext: async () => thread, search: async () => [],
-    model: async () => { await db.query(`DELETE FROM raw_content WHERE id = $1`, [e2]); return { data: { intent: 'chat', sentences: ['Okay.'] }, usage: u }; }, guard: okGuard });
+    model: async () => { await db.query(`DELETE FROM raw_content WHERE id = $1`, [e2]); return { data: { intent: 'chat', sentences: ['Take the day.'] }, usage: u }; }, guard: okGuard });
   assert.equal(gone.reply, '');
   assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 0);
   const e3 = await storedEntry(user, 'Still here');
@@ -306,7 +309,7 @@ test('L7: the reply has a total deadline; a writer or guard that runs past it sa
   assert.equal(hung.reply, '');
   assert.ok(Date.now() - started < 2000, 'returns at the deadline, not when the model gives up');
   const slowGuard = await converse(user, 'Slow day', { now, contract, rawContentId: e, search: async () => [], deadlineMs: 50,
-    model: async () => ({ data: { intent: 'chat', sentences: ['Okay.'] }, usage: u }),
+    model: async () => ({ data: { intent: 'chat', sentences: ['Take the day.'] }, usage: u }),
     guard: async (s, p) => { await new Promise((r) => setTimeout(r, 120)); return okGuard(s, p); } });
   assert.equal(slowGuard.reply, '');
   assert.equal((await db.query(`SELECT 1 FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows.length, 0);
@@ -376,8 +379,8 @@ test('merge with main (brain 165): a thread reply with a request key is saved an
   const entry = await storedEntry(user, 'Should I take Friday off?');
   const said = await converse(user, 'Should I take Friday off?', {
     now, contract, rawContentId: entry, clientTurnId: CLIENT_TURN, thread: { id: THREAD, beforePosition: 3 }, threadContext: async () => turns, search: async () => [],
-    model: async () => ({ data: { intent: 'question', sentences: ['Okay.'] }, usage: u }), guard: okGuard });
-  assert.equal(said.reply, 'Okay.');
+    model: async () => ({ data: { intent: 'question', sentences: ['Take the day.'] }, usage: u }), guard: okGuard });
+  assert.equal(said.reply, 'Take the day.');
   const done = await personTurn(user, entry);
   assert.equal(done.reply_state, 'complete');
   assert.ok(done.reply_turn_id, 'the saved reply is linked to the turn it answers');
@@ -393,7 +396,7 @@ test('PR #172 review: a deadline miss still counts what the model calls cost, on
   const user = await insertUser(db);
   const e = await storedEntry(user, 'Slow day');
   const r = await converse(user, 'Slow day', { now, contract, rawContentId: e, search: async () => [], deadlineMs: 50,
-    model: async () => ({ data: { intent: 'chat', sentences: ['Okay.'] }, usage: { inputTokens: 7, outputTokens: 3 } }),
+    model: async () => ({ data: { intent: 'chat', sentences: ['Take the day.'] }, usage: { inputTokens: 7, outputTokens: 3 } }),
     guard: async (s, p) => { await wait(120); return { ...(await okGuard(s, p)), usage: { inputTokens: 5, outputTokens: 2 } }; } });
   assert.equal(r.reply, '');
   assert.deepEqual(r.usage, { inputTokens: 7, outputTokens: 3 }, 'the writer finished before the deadline: its tokens are on the answer');
