@@ -124,15 +124,24 @@ export type SpendDecision =
   | { allowed: true; spentUsd: number; capUsd: number }
   | { allowed: false; spentUsd: number; capUsd: number; scope: 'person' | 'project'; message: string };
 
-/** May this person start something expensive now? */
+/**
+ * May this person start something expensive now?
+ *
+ * `reserveUsd`: money already promised to work that is running for this person right now and has not
+ * recorded its cost yet (review of PR #176, L2). Two calls that start side by side both read the same
+ * total, so each alone would pass and together they could end one call over the cap. The one that starts
+ * beside the other counts the other's expected cost as spent; refused, it is tried again once that cost is
+ * on the books. The figures answered are still what was really spent.
+ */
 export async function checkDailySpend(
   userId: string,
-  options: { capUsd?: number; now?: Date; db?: typeof supabase; env?: NodeJS.ProcessEnv } = {},
+  options: { capUsd?: number; now?: Date; db?: typeof supabase; env?: NodeJS.ProcessEnv; reserveUsd?: number } = {},
 ): Promise<SpendDecision> {
   const capUsd = options.capUsd ?? DAILY_SPEND_CAP_USD;
   const since = new Date((options.now ?? new Date()).getTime() - 24 * 60 * 60 * 1000).toISOString();
   const { totalUsd } = await spendSince(userId, since, options.db);
-  if (capUsd > 0 && totalUsd >= capUsd) {
+  const reserved = Number.isFinite(options.reserveUsd) && options.reserveUsd! > 0 ? options.reserveUsd! : 0;
+  if (capUsd > 0 && totalUsd + reserved >= capUsd) {
     return {
       allowed: false,
       spentUsd: totalUsd,

@@ -179,3 +179,44 @@ export const SELF_PREDICATES_BY_CLASS: Record<Exclude<TrustClass, 'own_words'>, 
 export function selfClaimAllowed(trustClass: TrustClass, predicate: string): boolean {
   return trustClass === 'own_words' || SELF_PREDICATES_BY_CLASS[trustClass].has(predicate);
 }
+
+/**
+ * Said or typed to Retrospect itself: a journal entry, a voice note, a conversation, an onboarding answer.
+ * This is narrower than `own_words` on purpose (F391, "Suggest, you confirm"; review of PR #176, flag 4).
+ * Sent mail and a person's own Google Doc are their words, so they are `own_words` above, but they were
+ * written to someone else, for something else, and reached us through a connector. A sentence in an email
+ * is not the person telling Retrospect what they want. Only what is listed here may become an accepted
+ * goal or be quoted back as "You said"; everything a connector brought in can at most SUGGEST a goal.
+ * A new way of telling us is added here by name; a type not listed is never "told to us".
+ */
+const SAID_TO_RETRO_TYPES = new Set([
+  'journal_entry', 'voice_journal', 'voice_recording', 'text_entry', 'video_entry',
+  'conversation', 'onboarding_profile', 'onboarding_answer', 'note', 'manual_journal',
+]);
+
+type SourceRow = { content_type: string; authorship?: string | null; content?: string | null; metadata?: unknown };
+
+/** True only for the person's own words, said or typed to Retrospect (never mail, documents, calendar or any record). */
+export function saidToRetro(row: SourceRow): boolean {
+  return SAID_TO_RETRO_TYPES.has(row.content_type) && trustForRow(row) === 'own_words';
+}
+
+/** Where a suggested goal came from, in the words the app shows beside it (F391: "a guess from your email"). */
+export interface GuessSource { source: string; label: string }
+
+const GUESS_LABELS: Record<string, string> = {
+  gmail: 'a guess from your email',
+  google_docs: 'a guess from your documents',
+  document: 'a guess from your documents',
+  file_upload: 'a guess from your documents',
+  upload: 'a guess from your documents',
+  resume: 'a guess from your documents',
+  linkedin: 'a guess from your profile',
+  calendar: 'a guess from your calendar',
+  google_calendar: 'a guess from your calendar',
+};
+
+/** The source and label of a guess made from an item that was not said or typed to Retrospect. */
+export function guessSource(contentType: string): GuessSource {
+  return { source: contentType, label: GUESS_LABELS[contentType] ?? 'a guess from your connected data' };
+}

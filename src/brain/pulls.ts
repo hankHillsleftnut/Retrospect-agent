@@ -14,6 +14,7 @@
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
+import { splitTold } from '../goals/evidence-source';
 
 export interface FactRow {
   id: string;
@@ -170,10 +171,14 @@ export async function goalsVsBehavior(userId: string): Promise<{
   const { data: abandoned } = await supabase.from(Tables.ASSERTIONS).select('*')
     .eq('user_id', userId).eq('predicate', 'stated_goal').eq('status', 'superseded');
 
+  // SHA-108 (F391): "what they say they want" is what they told Retrospect, or confirmed. A goal found only
+  // in mail, a document or calendar is a guess, and is never set against what they did as something they said.
+  const all = [...stated, ...((abandoned ?? []) as FactRow[])];
+  const own = new Set((await splitTold(userId, all)).told.map((f) => f.id));
   return {
-    stated,
+    stated: stated.filter((f) => own.has(f.id)),
     quit: quitRows,
-    abandonedGoals: (abandoned ?? []) as FactRow[],
+    abandonedGoals: ((abandoned ?? []) as FactRow[]).filter((f) => own.has(f.id)),
   };
 }
 

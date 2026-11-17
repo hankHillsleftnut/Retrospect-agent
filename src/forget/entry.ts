@@ -77,6 +77,15 @@ export const HANDLED_ON_FORGET: readonly string[] = [
 ];
 
 /**
+ * Tables that reference raw_content and go with it by themselves: every foreign key they hold to raw_content
+ * (and to a claim table) is ON DELETE CASCADE, so forget_entry's own deletes remove their rows and the
+ * function need not name them. tests/forget-entry.test.ts checks the cascade is really there.
+ */
+export const GONE_BY_CASCADE: Record<string, string> = {
+  goal_suggestions: "168 (SHA-108): a goal a connector suggested, with words from the person's mail or documents. It goes when its fact goes (assertion_id, cascade). When the item it was read from goes, the link is nulled and a trigger deletes the row unless the person accepted it: an accepted yes keeps no words beyond the goal's own title, and losing it would ask them again (review L1)",
+};
+
+/**
  * The tables whose rows are things retro learned (claims and what is built from them). The schema sweep
  * follows their links, not only foreign keys to raw_content (security sweep P2): a table one of these
  * references, or one that keeps a non-cascading reference to one of them, is derived and must be

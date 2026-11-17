@@ -685,3 +685,55 @@ test('PR #174: glanceRows asks for counts only (head), per kind, for that person
   assert.deepEqual(await glanceRows(db, 'nobody'), { rows: 0, sources: [] });
   assert.ok(selects.length === 6 && selects.every((x) => x.head && x.cols === 'id'), 'every read is a count: no row and no text comes back');
 });
+
+// MARK: - POST /onboarding/advance holds the tick's per-person lease (review of PR #176, L1)
+
+test('POST /onboarding/advance takes the same per-person lease as the minute tick: held elsewhere, it starts nothing; free, it runs once and lets go', async () => {
+  const taken = new Map<string, string>();
+  const asked: string[] = [];
+  const api = {
+    take: async (job: string, holder: string) => { asked.push(job); if (taken.has(job)) return false; taken.set(job, holder); return true; },
+    renew: async () => true,
+    release: async (job: string, holder: string) => { if (taken.get(job) === holder) taken.delete(job); },
+  };
+  let steps = 0;
+  const facts = { answersReady: true } as never;
+  const app = express();
+  app.use(express.json());
+  app.use('/onboarding', makeOnboardingRouter({ advance: {
+    lease: { api },
+    busyStage: async () => 'making_episode',
+    deps: { loadFacts: async () => facts, firstPass: async () => { steps += 1; }, makeEpisode: async () => { steps += 1; }, mayMakeEpisode: async () => true, now: () => new Date('2026-11-17T10:00:00Z') },
+  } }));
+  const server = app.listen(0);
+  const post = async (userId: string) => {
+    const port = (server.address() as AddressInfo).port;
+    const r = await fetch(`http://127.0.0.1:${port}/onboarding/advance`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId }) });
+    return { status: r.status, body: await r.json() as { stage: string; action: string } };
+  };
+  try {
+    // Another instance's tick is stepping this person: the route starts nothing and says where they are.
+    taken.set('onboarding:u-leased', 'other-instance:tick');
+    const held = await post('u-leased');
+    assert.equal(held.status, 200);
+    assert.deepEqual(held.body, { stage: 'making_episode', action: 'already_advancing' });
+    assert.equal(steps, 0, 'no first pass, no episode, no goals step while the tick holds the person');
+    assert.deepEqual(asked, ['onboarding:u-leased'], 'the same lease name the tick uses');
+
+    // Free: the route runs under the lease and releases it.
+    taken.clear();
+    const ran = await post('u-leased');
+    assert.equal(ran.status, 200);
+    assert.notEqual(ran.body.action, 'already_advancing');
+    assert.equal(taken.size, 0, 'released when done');
+
+    // The lease cannot be asked for (a database blip): nothing is started unguarded.
+    api.take = async () => { throw new Error('network'); };
+    const before = steps;
+    const blip = await post('u-leased');
+    assert.equal(blip.body.action, 'already_advancing');
+    assert.equal(steps, before);
+  } finally {
+    server.close();
+  }
+});

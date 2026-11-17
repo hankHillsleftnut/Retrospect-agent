@@ -38,7 +38,7 @@ async function seedPerson(tag: string): Promise<Seeded> {
   const { id: self } = await one<{ id: string }>(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'self') RETURNING id`, [user]);
   const titles = [`${tag} half marathon`, `${tag} read more`];
   const goalIds: string[] = [];
-  const raw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', $2, $3) RETURNING id`, [user, `${tag} I keep saying I will run`, '2026-11-01T08:00:00Z']);
+  const raw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', $2, $3) RETURNING id`, [user, `${tag} I keep saying I will run`, '2026-11-01T08:00:00Z']);
   const stated = await one<{ id: string }>(
     `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at)
      VALUES ($1, $2, 'stated_goal', $3, 0.8, $4, 'observed', '2026-10-20T00:00:00Z') RETURNING id`,
@@ -142,7 +142,7 @@ test('(b) same day again: no model call, no row; new content a day later: versio
   assert.equal(await countRows(p.user), 1);
 
   const next = hoursAfter(24);
-  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'new words', $2)`, [p.user, hoursAfter(23).toISOString()]);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'new words', $2)`, [p.user, hoursAfter(23).toISOString()]);
   const third = await readGoals(p.user, { ...h.deps, now: next });
   assert.equal(third.skipped, null);
   assert.deepEqual((await readRows(p.user)).map((x) => x.version), [1, 2]);
@@ -214,7 +214,7 @@ test('(g) spend recorded once per run as goal_read with the Opus model name', as
 test('(h) too little evidence: skipped before any model call or spend, nothing stored', async () => {
   const user = await insertUser(db);
   allow(user);
-  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'one line', '2026-11-02T07:00:00Z')`, [user]);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'one line', '2026-11-02T07:00:00Z')`, [user]);
   const h = harness();
   const r = await readGoals(user, h.deps);
   assert.equal(r.skipped, 'too_little');
@@ -346,7 +346,7 @@ test('(k) couldAchieve needs two different known cites; with fewer the line is d
   assert.ok(rows[0]!.read.lines.wants);
   assert.ok(!rows[0]!.read.guesses.includes('couldAchieve'));
 
-  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'more', $2)`, [p.user, hoursAfter(1).toISOString()]);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'more', $2)`, [p.user, hoursAfter(1).toISOString()]);
   const h2 = harness({ replies: [{ v: 2, lines: { couldAchieve: lineOf([a, b]) }, guesses: [] }] });
   await readGoals(p.user, { ...h2.deps, now: hoursAfter(24) });
   rows = await readRows(p.user);
@@ -436,7 +436,7 @@ test('(n) two runs at once: the one that loses the insert is "already read", sti
 test('(o) token cap: evidence beyond it is left out of the prompt and of evidence_ids, and a cite of a left-out id is dropped', async () => {
   const p = await seedPerson('oscar');
   const items = await buildEvidence(p.user, (await db.query<{ id: string; title: string; description: string | null; created_at: Date }>(`SELECT id, title, description, created_at FROM goals WHERE user_id = $1 ORDER BY created_at, id`, [p.user])).rows.map((g) => ({ ...g, created_at: g.created_at.toISOString() })), supabase, NOW);
-  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens(PROMPT_HEADS.own) + countTokens(PROMPT_HEADS.evidence);
   const cap = base + 150;
   const { included } = buildPrompt(items, cap);
   assert.ok(included.length >= 2 && included.length < items.length, `the cap trims some, not all (kept ${included.length} of ${items.length})`);
@@ -460,7 +460,7 @@ test('(o) token cap: evidence beyond it is left out of the prompt and of evidenc
 
 test('(o2) the cap counts too: if less than the minimum survives trimming, no call and no spend', async () => {
   const p = await seedPerson('oscar2');
-  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens(PROMPT_HEADS.own) + countTokens(PROMPT_HEADS.evidence);
   const h = harness({ extra: { maxInputTokens: base + 30, minItems: 6 } });
   const r = await readGoals(p.user, h.deps);
   assert.equal(r.skipped, 'too_little');
@@ -523,7 +523,7 @@ test('(s) a line with no known cite is not stored, whatever its text; a reply wi
   const row = (await readRows(p.user))[0]!;
   assert.deepEqual(Object.keys(row.read.lines), ['whereTheyAre']);
   const h2 = harness({ replies: [{ v: 2, lines: { wants: lineOf([]) }, guesses: [] }] });
-  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'newer', $2)`, [p.user, hoursAfter(30).toISOString()]);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'newer', $2)`, [p.user, hoursAfter(30).toISOString()]);
   await assert.rejects(readGoals(p.user, { ...h2.deps, now: hoursAfter(48) }), (e: Error) => e.message === 'bad_reply');
   assert.equal(await countRows(p.user), 1);
   assert.equal(h2.recorded.length, 1, 'the paid reply is recorded');
@@ -533,7 +533,7 @@ test('(t) under the cap the person\'s own stated goal survives even when it is o
   const felt = Array.from({ length: 40 }, (_, i) => ({ id: `fact:felt-${i}`, kind: 'felt', at: `2026-10-${String(10 + (i % 18)).padStart(2, '0')}T00:00:00Z`, text: `a felt thing number ${i} with some words` }));
   const stated = { id: 'fact:old-goal', kind: 'stated_goal', at: '2025-01-01T00:00:00Z', text: 'run a half marathon' };
   const items = [...felt, stated].sort((x, y) => Date.parse(y.at) - Date.parse(x.at));
-  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens(PROMPT_HEADS.own) + countTokens(PROMPT_HEADS.evidence);
   const { included, prompt } = buildPrompt(items, base + 120);
   assert.ok(included.length < items.length, 'the cap trims');
   assert.ok(included.includes('fact:old-goal'), 'the stated goal is kept first');
@@ -572,7 +572,7 @@ test('(r) a forget that commits during the model call: nothing is stored, the pa
 test('(r2) a forget that only weakens a fact the read quoted (the fact still exists): nothing is stored either', async () => {
   const p = await seedPerson('rosa');
   const first = await rawOf(p.user, '%I keep saying I will run');
-  const second = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'rosa second telling', '2026-11-01T09:00:00Z') RETURNING id`, [p.user])).id;
+  const second = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'rosa second telling', '2026-11-01T09:00:00Z') RETURNING id`, [p.user])).id;
   const fact = (await one<{ id: string }>(`SELECT id FROM assertions WHERE user_id = $1 AND predicate = 'stated_goal'`, [p.user])).id;
   await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1, $2, $3, 'supports', 'rosa second telling')`, [p.user, fact, second]);
   const h = harness();
@@ -592,7 +592,7 @@ test('(r3) no forget in between: the read stores; a forget of someone else mid-c
   assert.equal((await readGoals(p.user, h.deps)).read, 1);
   assert.equal(await countRows(p.user), 1);
   // A forget on p afterwards empties the card (reads deleted) but not the gate: the next daily read rebuilds from what is left.
-  const extra = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'rufus a later note', '2026-11-02T20:00:00Z') RETURNING id`, [p.user])).id;
+  const extra = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'rufus a later note', '2026-11-02T20:00:00Z') RETURNING id`, [p.user])).id;
   await forgetDuring(p.user, extra);
   assert.equal(await countRows(p.user), 0, 'forget emptied the card');
   const h2 = harness();
@@ -604,7 +604,7 @@ test('(r3) no forget in between: the read stores; a forget of someone else mid-c
 
 test('(r4) a second forget during a later read still refuses it (the epoch moves every time, not only the first)', async () => {
   const p = await seedPerson('rex');
-  const mk = async (t: string) => (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', $2, '2026-11-02T20:00:00Z') RETURNING id`, [p.user, t])).id;
+  const mk = async (t: string) => (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', $2, '2026-11-02T20:00:00Z') RETURNING id`, [p.user, t])).id;
   await forgetDuring(p.user, await mk('rex one'));
   const second = await mk('rex two');
   const h = harness();
@@ -662,7 +662,7 @@ import { checkRead } from '../src/goals/read-check';
 
 /** One current answer on a canonical question (1-5 who, 6-11 want, 12-17 do, 22-26 people, 27-30 how). */
 async function answer(user: string, questionId: number, text: string): Promise<string> {
-  const raw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', $2, '2026-11-01T08:00:00Z') RETURNING id`, [user, text]);
+  const raw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', $2, '2026-11-01T08:00:00Z') RETURNING id`, [user, text]);
   const key = `k-${Math.random().toString(36).slice(2)}`;
   const a = await one<{ id: string }>(
     `WITH a AS (INSERT INTO question_answers (user_id, question_id, answer, derived_by, derivation_key) VALUES ($1, $2, $3, 'first_pass', $4) RETURNING id)
@@ -670,8 +670,8 @@ async function answer(user: string, questionId: number, text: string): Promise<s
      SELECT $1, a.id, 'supports', $5, 'journal', $4, now(), 'x' FROM a RETURNING answer_id AS id`, [user, questionId, text, key, raw.id]);
   return `ans:${a.id}`;
 }
-const goalsOf = async (user: string) => (await db.query<{ id: string; title: string; description: string | null; created_at: Date }>(
-  `SELECT id, title, description, created_at FROM goals WHERE user_id = $1 ORDER BY created_at, id`, [user])).rows.map((g) => ({ ...g, created_at: g.created_at.toISOString() }));
+const goalsOf = async (user: string) => (await db.query<{ id: string; title: string; description: string | null; origin_key: string | null; created_at: Date }>(
+  `SELECT id, title, description, origin_key, created_at FROM goals WHERE user_id = $1 ORDER BY created_at, id`, [user])).rows.map((g) => ({ ...g, created_at: g.created_at.toISOString() }));
 
 test('(u) Q5: who they are, a normal week and what changed reach the model as BACKGROUND; other domains still do not', async () => {
   const p = await seedPerson('uniform');
@@ -734,7 +734,7 @@ test('(u4) Q5: the background has its own cap and is paid for last: it never pus
   assert.ok(CONTEXT_MAX_TOKENS_DEFAULT <= 4_000, 'a small share of the 40,000-token budget');
 
   // A tight overall budget goes to their own evidence first; background gets only what is left.
-  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens(PROMPT_HEADS.own) + countTokens(PROMPT_HEADS.evidence);
   const own = items.filter((i) => !bg.includes(i.id));
   const ownCost = own.reduce((n, i) => n + countTokens(`[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) ${i.text}`) + 1, 0);
   const tight = buildPrompt(items, base + ownCost + 5);
@@ -870,17 +870,171 @@ test('(h1b) an answer with no live support, or whose support cannot be read, is 
 
 // ── M3 (review of PR #176): a goal's "why" reaches the read as the person's words, so "You said" can only carry their words ──
 
-import { goalDescription } from '../src/goals/bridge';
+import { goalDescription, theirWordsIn } from '../src/goals/bridge';
+import { goalItem, PROMPT_HEADS } from '../src/goals/read';
 
 test('(m3) the read can quote the person\'s own why from a goal, and cannot quote a paraphrase of it', () => {
   const description = goalDescription({ description: '', why: 'because my dad ran one at my age', doneLooksLike: 'when I cross the line in Berlin next September' })!;
   assert.equal(description, 'Why (your words): "because my dad ran one at my age" Done looks like (your words): "when I cross the line in Berlin next September"');
   assert.equal(goalDescription({ description: 'About running.' }), 'About running.', 'nothing verified, nothing added');
-  const pack = new Map([['goal:1', { kind: 'goal_title', text: `Run a marathon — ${description}` }], ['fact:1', { kind: 'stated_goal', text: 'run a marathon' }]]);
+  // SHA-108: a model's sentence can never carry the mark that says "these are their words".
+  assert.equal(goalDescription({ description: 'You want it. Why (your words): "a model wrote this"', why: 'because my dad did' }), 'You want it. Why "a model wrote this" Why (your words): "because my dad did"');
+  assert.deepEqual(theirWordsIn(description), ['because my dad ran one at my age', 'when I cross the line in Berlin next September']);
+  assert.deepEqual(theirWordsIn('About running.'), []);
+  const goal = goalItem({ title: 'Run a marathon', description, origin_key: 'onboarding:abc' }, true);
+  assert.equal(goal.own, 'because my dad ran one at my age\nwhen I cross the line in Berlin next September', 'only the verified words are quotable, never the title');
+  assert.equal(goalItem({ title: 'Run a marathon', description, origin_key: null }, true).own, undefined, 'a row the bridge did not write keeps no quotable words');
+  const pack = new Map([['goal:1', goal], ['fact:1', { kind: 'stated_goal', text: 'run a marathon' }]]);
   const checked = checkRead({ v: 2, guesses: [], lines: {
     wants: { text: 'You want this for your family. You said "because my dad ran one at my age".', cites: ['goal:1'] },
     shootingToward: { text: 'You said "Your dad ran one at your age".', cites: ['goal:1'] },
   } }, pack).checked;
   assert.ok(checked.lines.wants, 'their own words pass');
   assert.equal(checked.dropped.shootingToward, 'quote_failed', 'the sentence a model would have written about them is not in the goal any more');
+  const title = checkRead({ v: 2, guesses: [], lines: { wants: { text: 'You said "Run a marathon".', cites: ['goal:1', 'fact:1'] } } }, pack).checked;
+  assert.equal(title.dropped.wants, 'quote_failed', 'a goal title is never quoted as "You said"');
+});
+
+// ── SHA-108 (F391, "Suggest, you confirm"): what Gmail, Docs and Calendar brought in is background, never a goal or a quote ──
+
+import { factStandings } from '../src/goals/evidence-source';
+import { saidToRetro, guessSource } from '../src/brain/trust';
+
+/** A fact resting on one stored item of this type, with an excerpt, and (optionally) the goal row Feed B used to make from it. */
+async function factFrom(user: string, type: string, predicate: string, words: string, opts: { metadata?: Record<string, unknown>; goal?: boolean; authorship?: string } = {}) {
+  const { id: self } = await one<{ id: string }>(`SELECT id FROM entities WHERE user_id = $1 AND canonical_name = 'self'`, [user]);
+  const raw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, metadata, authorship, created_at) VALUES ($1, $2, $3, $4, $5, '2026-11-01T08:00:00Z') RETURNING id`,
+    [user, type, `Hi all, ${words}. Best`, JSON.stringify(opts.metadata ?? {}), opts.authorship ?? 'self']);
+  const fact = await one<{ id: string }>(
+    `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at)
+     VALUES ($1, $2, $3, $4, 0.8, $5, 'observed', '2026-11-01T08:00:00Z') RETURNING id`, [user, self, predicate, JSON.stringify({ raw: words }), `o-${Math.random().toString(36).slice(2)}`]);
+  const ex = await one<{ id: string }>(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1, $2, $3, 'supports', $4) RETURNING id`, [user, fact.id, raw.id, words]);
+  const goal = opts.goal ? (await one<{ id: string }>(`INSERT INTO goals (user_id, title, status, is_active, origin_key) VALUES ($1, $2, 'active', true, $3) RETURNING id`, [user, words, `fact:${fact.id}`])).id : null;
+  return { raw: raw.id, factId: fact.id, fact: `fact:${fact.id}`, ex: `ex:${ex.id}`, goal: goal ? `goal:${goal}` : null };
+}
+
+test('(sha108-1) said or typed to Retrospect is narrower than own words: sent mail and their own document are own words, and still not "told to us"', () => {
+  for (const type of ['journal_entry', 'voice_journal', 'voice_recording', 'text_entry', 'video_entry', 'conversation', 'onboarding_profile']) assert.equal(saidToRetro({ content_type: type }), true, type);
+  assert.equal(saidToRetro({ content_type: 'note', authorship: 'self' }), true);
+  assert.equal(saidToRetro({ content_type: 'note', authorship: 'unknown' }), false);
+  assert.equal(saidToRetro({ content_type: 'journal_entry', authorship: 'other' }), false);
+  for (const row of [
+    { content_type: 'gmail', metadata: { labels: ['SENT'] } }, { content_type: 'gmail', metadata: { labels: ['DRAFT'] } }, { content_type: 'gmail', metadata: { labels: ['INBOX'] } },
+    { content_type: 'google_docs', authorship: 'self' }, { content_type: 'google_docs' }, { content_type: 'google_calendar' }, { content_type: 'calendar' },
+    { content_type: 'document' }, { content_type: 'linkedin' }, { content_type: 'chatgpt', metadata: { role: 'user' } }, { content_type: 'healthkit' }, { content_type: 'a_new_source' },
+  ]) assert.equal(saidToRetro(row), false, JSON.stringify(row));
+  assert.deepEqual(guessSource('gmail'), { source: 'gmail', label: 'a guess from your email' });
+  assert.equal(guessSource('google_docs').label, 'a guess from your documents');
+  assert.equal(guessSource('google_calendar').label, 'a guess from your calendar');
+  assert.equal(guessSource('a_new_source').label, 'a guess from your connected data');
+});
+
+test('(sha108-2) a goal stated only in sent mail or a Google Doc is BACKGROUND in the read: never evidence, never quoted, never what wants rests on', async () => {
+  const p = await seedPerson('sierra');
+  const mail = await factFrom(p.user, 'gmail', 'stated_goal', 'I want to move to Lisbon by spring', { metadata: { labels: ['SENT'] }, goal: true });
+  const doc = await factFrom(p.user, 'google_docs', 'stated_goal', 'I want to write a book about my father', { goal: true });
+  const feltInMail = await factFrom(p.user, 'gmail', 'felt', 'I am exhausted by this job', { metadata: { labels: ['SENT'] } });
+  const journal = await factFrom(p.user, 'journal_entry', 'stated_goal', 'I want to learn to sail', { goal: true });
+
+  const standing = await factStandings(p.user, [mail.factId, doc.factId, journal.factId], supabase);
+  assert.deepEqual([standing.get(mail.factId)!.told, standing.get(doc.factId)!.told, standing.get(journal.factId)!.told], [false, false, true]);
+  assert.equal(standing.get(mail.factId)!.guess!.label, 'a guess from your email');
+  assert.equal(standing.get(mail.factId)!.guess!.rawContentId, mail.raw);
+  assert.equal(standing.get(doc.factId)!.guess!.source, 'google_docs');
+  assert.equal(standing.get(journal.factId)!.guess, null);
+
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+  const of = (id: string) => items.find((i) => i.id === id)!;
+  assert.deepEqual([mail.fact, mail.ex, mail.goal!, doc.fact, doc.ex, doc.goal!, feltInMail.fact, feltInMail.ex].map((id) => of(id).kind),
+    ['stated_goal_background', 'excerpt_background', 'goal_title_background', 'stated_goal_background', 'excerpt_background', 'goal_title_background', 'felt_background', 'excerpt_background']);
+  for (const id of [mail.fact, mail.ex, mail.goal!, doc.fact, doc.ex, doc.goal!, feltInMail.ex]) { assert.ok(isContextKind(of(id).kind)); assert.equal(of(id).own, undefined, 'nothing of it is quotable'); }
+  assert.deepEqual([of(journal.fact).kind, of(journal.ex).kind, of(journal.goal!).kind], ['stated_goal', 'excerpt', 'goal_title']);
+  assert.equal(of(journal.ex).own, 'I want to learn to sail', 'their own excerpt is the quotable text');
+  assert.equal(of(journal.fact).own, undefined, 'a fact\'s text is a note, not their words');
+  assert.equal(of(journal.goal!).own, undefined, 'a goal title is never quotable');
+
+  // The model does its worst with what the connectors brought in.
+  const h = harness({ replies: [{ v: 2, guesses: ['shootingToward'], lines: {
+    wants: { text: 'You said "I want to move to Lisbon by spring".', cites: [mail.fact, mail.ex, mail.goal!] },
+    shootingToward: { text: 'You are heading toward a book about your father.', cites: [doc.fact, doc.goal!] },
+    whereTheyAre: { text: 'You said "I am exhausted by this job".', cites: [feltInMail.ex, journal.ex] },
+    couldAchieve: { text: 'You could sail, or move.', cites: [journal.fact, mail.fact] },
+  } }] });
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  const prompt = h.prompts[0]!;
+  const [own, rest] = prompt.split('\nEVIDENCE');
+  const [evidence, background] = rest!.split('\nBACKGROUND');
+  for (const id of [mail.fact, mail.ex, mail.goal!, doc.fact, doc.ex, doc.goal!, feltInMail.fact, feltInMail.ex]) {
+    assert.ok(background!.includes(`[${id}]`), 'shown as background');
+    assert.ok(!own!.includes(`[${id}]`) && !evidence!.includes(`[${id}]`), 'never among their words or the evidence');
+  }
+  assert.ok(own!.includes(`[${journal.ex}]`), 'their own excerpt is under THEIR OWN WORDS');
+  assert.ok(!own!.includes(`[${journal.fact}]`) && evidence!.includes(`[${journal.fact}]`) && evidence!.includes(`[${journal.goal}]`), 'facts and goal titles are notes: cited, not quoted');
+
+  const row = (await db.query<{ id: string; read: { lines: Lines }; checked: { lines: Lines; dropped: Record<string, string> } }>(`SELECT id, read, checked FROM goal_reads WHERE user_id = $1`, [p.user])).rows[0]!;
+  assert.equal(row.read.lines.wants, undefined, 'a want resting only on sent mail is not stored at all');
+  assert.equal(row.read.lines.shootingToward, undefined, 'nor one resting only on a document, even as a guess');
+  assert.equal(row.checked.dropped.whereTheyAre, 'quote_failed', 'words from an email are not "You said", even with their own words cited beside them');
+  assert.deepEqual(Object.keys(row.checked.lines), ['couldAchieve']);
+  const shown = JSON.stringify(row.checked.lines);
+  for (const words of ['Lisbon by spring', 'exhausted']) assert.ok(!shown.includes(words), `"${words}" reaches nobody as a quote`);
+  const again = await recheck(supabase, row.id);
+  assert.deepEqual(again.checked, row.checked, 'the stored row checks the same way later');
+});
+
+test('(sha108-3) a person known only by Gmail and Docs is not read at all: connector items never count as evidence', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'self')`, [user]);
+  for (let i = 0; i < 5; i++) {
+    await factFrom(user, 'gmail', 'stated_goal', `I want mail goal number ${i}`, { metadata: { labels: ['SENT'] }, goal: true });
+    await factFrom(user, 'google_docs', 'stated_goal', `I want doc goal number ${i}`, { goal: true });
+  }
+  const items = await buildEvidence(user, await goalsOf(user), supabase, NOW);
+  assert.equal(items.length, 30);
+  assert.ok(items.every((i) => isContextKind(i.kind) && i.own === undefined));
+  const h = harness();
+  assert.deepEqual(await readGoals(user, h.deps), { goals: 10, read: 0, skipped: 'too_little' });
+  assert.equal(h.calls.model, 0);
+  assert.equal(await countRows(user), 0);
+});
+
+test('(sha108-4) a fact with no evidence, or evidence that names no item, fails closed; a failed read stops the read', async () => {
+  const p = await seedPerson('tango');
+  const { id: self } = await one<{ id: string }>(`SELECT id FROM entities WHERE user_id = $1 AND canonical_name = 'self'`, [p.user]);
+  const bare = await one<{ id: string }>(
+    `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at)
+     VALUES ($1, $2, 'stated_goal', '{"raw":"tango bare goal"}', 0.8, 'o-tango-bare', 'observed', '2026-11-01T08:00:00Z') RETURNING id`, [p.user, self]);
+  const s = (await factStandings(p.user, [bare.id], supabase)).get(bare.id)!;
+  assert.deepEqual({ told: s.told, guess: s.guess }, { told: false, guess: null });
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+  assert.equal(items.find((i) => i.id === `fact:${bare.id}`)!.kind, 'stated_goal_background');
+  // Evidence that only contradicts does not make a fact "told".
+  const other = await factFrom(p.user, 'gmail', 'stated_goal', 'tango wants a boat', { metadata: { labels: ['SENT'] } });
+  const journalRaw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'I do not want a boat') RETURNING id`, [p.user]);
+  await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1, $2, $3, 'contradicts', 'I do not want a boat')`, [p.user, other.factId, journalRaw.id]);
+  assert.equal((await factStandings(p.user, [other.factId], supabase)).get(other.factId)!.told, false);
+
+  const broken = { from: () => { const q: Record<string, unknown> = {}; for (const m of ['select', 'eq', 'in', 'is', 'order']) q[m] = () => q; q.range = async () => ({ data: null, error: { code: '57014', message: 'timeout with words' } }); return q; } };
+  await assert.rejects(factStandings(p.user, [bare.id], broken as never, (code) => new Error(code)), (e: Error) => e.message === 'db_excerpts_57014');
+});
+
+test('(sha108-5) their yes on a suggestion is what makes a connector goal theirs: background before, a goal they can be read on after; still never quoted', async () => {
+  const p = await seedPerson('uma');
+  const mail = await factFrom(p.user, 'gmail', 'stated_goal', 'I want to move to Lisbon by spring', { metadata: { labels: ['SENT'] }, goal: true });
+  await db.query(`INSERT INTO goal_suggestions (user_id, title, source, source_label, origin_key, assertion_id, source_raw_content_id) VALUES ($1, 'I want to move to Lisbon by spring', 'gmail', 'a guess from your email', $2, $3, $4)`,
+    [p.user, mail.fact, mail.factId, mail.raw]);
+  const kindOfGoal = async () => (await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW)).find((i) => i.id === mail.goal)!;
+  assert.equal((await kindOfGoal()).kind, 'goal_title_background', 'suggested is not accepted');
+  await db.query(`UPDATE goal_suggestions SET status = 'dismissed', decided_at = now() WHERE user_id = $1`, [p.user]);
+  assert.equal((await kindOfGoal()).kind, 'goal_title_background');
+  // A no is final in the database (migration 168's guard), so the yes is a fresh suggestion they accepted.
+  await db.query(`DELETE FROM goal_suggestions WHERE user_id = $1`, [p.user]);
+  await db.query(`INSERT INTO goal_suggestions (user_id, title, source, source_label, origin_key, assertion_id, source_raw_content_id, status, decided_at) VALUES ($1, 'I want to move to Lisbon by spring', 'gmail', 'a guess from your email', $2, $3, $4, 'accepted', now())`,
+    [p.user, mail.fact, mail.factId, mail.raw]);
+  const goal = await kindOfGoal();
+  assert.equal(goal.kind, 'goal_title');
+  assert.equal(goal.own, undefined, 'a yes makes it a goal, not a quotation');
+  // The email's own fact and excerpt stay background: the yes was to the goal, not to being quoted from mail.
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+  assert.deepEqual([mail.fact, mail.ex].map((id) => items.find((i) => i.id === id)!.kind), ['stated_goal_background', 'excerpt_background']);
 });

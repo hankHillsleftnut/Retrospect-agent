@@ -6,7 +6,10 @@
  *
  * Evidence, every item `{ id, kind, at, text }` with the stored text, never re-worded:
  *  - the person's stated_goal facts, and felt / emotional / said_about_self facts of the last
- *    35 days, with their excerpts;
+ *    35 days, with their excerpts. Each is sorted by where it came from (goals/evidence-source.ts, SHA-108):
+ *    a fact that rests on something they said or typed to Retrospect is evidence; one that rests only on
+ *    mail (sent mail too), a document, calendar or another record is BACKGROUND, and so is each excerpt
+ *    read from such an item (F391: connectors only suggest);
  *  - current answers in the `want` and `in_the_way` domains, when they rest only on what the person said or
  *    typed (journal, conversation, onboarding, a confirmation). One that mail, a document, calendar or any
  *    other record supports is BACKGROUND instead (H1, F391: connectors only suggest);
@@ -14,8 +17,14 @@
  *    changed). Shown so the lines fit the person's life; never quoted, never what a want rests on, never
  *    counted toward "enough evidence", and capped (GOAL_READ_CONTEXT_TOKENS) so it cannot crowd their words out;
  *  - the person's past yes/no on hypotheses;
- *  - active goal titles, as plain items.
+ *  - active goal titles, as plain items. A goal the bridge made from a fact that was not told to us is
+ *    BACKGROUND unless the person accepted it as a suggestion (goal_suggestions, migration 168).
  * The model may cite only these ids; `cites` is filtered to them in code.
+ *
+ * What may be QUOTED as "You said" is narrower than what may be cited (`own` on an item): only an excerpt
+ * read from something they said or typed to us, and the words a goal row keeps as theirs (bridge.ts,
+ * "(your words)"). A fact's text, an answer, a hypothesis and a goal title or description were written by
+ * a model: they can be cited, never quoted.
  *
  * Gates, in order, zero model calls on any skip: flag off (ENABLE_GOAL_READ), not someone who may be
  * read (their own ambient switch off, or the master off and not on the extra list GOAL_READ_USER_IDS; see mayBeRead), a read in the last
@@ -35,6 +44,8 @@ import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledg
 import type { CostLine } from '../pipelines/trace';
 import { checkRead, type CheckResult } from './read-check';
 import { masterOff } from '../ambient/switch';
+import { acceptedFactIds, factStandings } from './evidence-source';
+import { theirWordsIn } from './bridge';
 
 export const READ_INTERVAL_HOURS = 20;
 export const FELT_WINDOW_DAYS = 35;
@@ -65,8 +76,13 @@ export const SPOKEN_OR_TYPED_KINDS: ReadonlySet<string> = new Set(['journal', 'o
 /** The kind of a `want` / `in_the_way` answer that does not rest only on what the person said or typed. */
 export const backgroundAnswerKind = (domainId: string): string => `answer_${domainId}_background`;
 const CONTEXT_KINDS = new Set([...CONTEXT_DOMAINS.map((d) => `answer_${d}`), ...ANSWER_DOMAINS.map(backgroundAnswerKind)]);
+/**
+ * The kind of a fact, excerpt or goal that did not come from something the person said or typed to us
+ * (SHA-108): `stated_goal_background`, `excerpt_background`, `goal_title_background`, ...
+ */
+export const backgroundKind = (kind: string): string => `${kind}_background`;
 /** A background item: shown for context, never the person's own words about what they want. */
-export const isContextKind = (kind: string): boolean => CONTEXT_KINDS.has(kind);
+export const isContextKind = (kind: string): boolean => CONTEXT_KINDS.has(kind) || kind.endsWith('_background');
 
 /**
  * The kind each answer is shown as. `who` / `do` answers are always background. A `want` / `in_the_way`
@@ -103,7 +119,8 @@ export class GoalReadError extends Error {
   constructor(readonly code: string) { super(code); this.name = 'GoalReadError'; }
 }
 
-export interface EvidenceItem { id: string; kind: string; at: string; text: string }
+/** `own`: the part of `text` that is the person's own words, said or typed to us. Only this may be quoted. */
+export interface EvidenceItem { id: string; kind: string; at: string; text: string; own?: string }
 export const LINE_KEYS = ['wants', 'shootingToward', 'whereTheyAre', 'couldAchieve'] as const;
 export type LineKey = (typeof LINE_KEYS)[number];
 export interface ReadLine { text: string; cites: string[] }
@@ -117,7 +134,12 @@ export interface ReadDeps {
   model?: (system: string, prompt: string) => Promise<{ data: ModelReply; usage: ClaudeUsage }>;
   /** The raw model call (text + usage); the default parses it here so a reply that will not parse is still paid for. */
   complete?: (system: string, prompt: string) => Promise<{ text: string; usage: ClaudeUsage }>;
-  checkSpend?: (userId: string) => Promise<SpendDecision>;
+  checkSpend?: (userId: string, reserveUsd?: number) => Promise<SpendDecision>;
+  /**
+   * Dollars to count as already spent when the cap is asked (L2): the expected cost of work running for this
+   * person beside the read that has not recorded its cost yet (the first episode, at onboarding).
+   */
+  reserveUsd?: number;
   recordSpend?: (userId: string, kind: SpendKind, lines: CostLine[]) => Promise<number>;
   maxInputTokens?: number;
   /** Cap on the background section (Q5); defaults to GOAL_READ_CONTEXT_TOKENS, else CONTEXT_MAX_TOKENS_DEFAULT. */
@@ -130,7 +152,7 @@ export interface ReadDeps {
   /** Test seam for the person's own switch alone, asked for ids on GOAL_READ_USER_IDS; defaults to ownAmbientOn. */
   ownAmbientOn?: (userId: string) => Promise<boolean>;
   /** Test seam for the line check (BR.goal-read.check); defaults to checkRead. */
-  check?: (read: GoalRead, items: Map<string, { kind: string; text: string }>) => CheckResult;
+  check?: (read: GoalRead, items: Map<string, { kind: string; text: string; own?: string }>) => CheckResult;
 }
 
 export const GOAL_READ_SYSTEM = `You read one person's own words and what they have done, and say four things in plain words, from their own evidence only:
@@ -140,12 +162,29 @@ export const GOAL_READ_SYSTEM = `You read one person's own words and what they h
 4. couldAchieve: what they could achieve. This is always your guess.
 Each is at most two sentences, in the second person ("you"), plain and warm. No verdicts, no labels or judgements about them, no advice, no instructions.
 Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites".
-wants, shootingToward and whereTheyAre must each include one short quote of their own words, copied EXACTLY (same letters, no changes) from one of the evidence items you cite for that line, inside double quotation marks, in the form: You said "<their exact words>". Never put words in quotation marks that are not copied exactly from a cited item. A line you cannot support with an exact quote goes in "guesses" instead (it still needs a cite).
+wants, shootingToward and whereTheyAre must each include one short quote of their own words, copied EXACTLY (same letters, no changes) from an item under THEIR OWN WORDS that you cite for that line, inside double quotation marks, in the form: You said "<their exact words>". Never put words in quotation marks that are not copied exactly from a cited item under THEIR OWN WORDS. A line you cannot support with an exact quote goes in "guesses" instead (it still needs a cite).
+Items under EVIDENCE are notes about what they said (facts, answers, goal titles), written by someone else: cite them, but never quote them and never present their wording as something the person said. One exception: in a goal item, the text in quotation marks right after "(your words):" is theirs and may be quoted.
 couldAchieve is always your guess: cite at least two different items, no quotation marks needed, and always list it in "guesses".
-Items under BACKGROUND say who they are and what their weeks look like. Use them so each line fits their real life, and cite one where a line rests on it. They are not the person's own words: never quote a BACKGROUND item, and never cite one for wants or shootingToward, which rest on EVIDENCE only.
+Items under BACKGROUND say who they are, what their weeks look like, and what their mail, documents and calendar suggest. Use them so each line fits their real life, and cite one where a line rests on it. They are not something the person told you: never quote a BACKGROUND item, and never cite one for wants or shootingToward, which rest on THEIR OWN WORDS and EVIDENCE only.
 Reply with JSON only: {"v":2,"lines":{"wants":{"text":"","cites":[]},"shootingToward":{"text":"","cites":[]},"whereTheyAre":{"text":"","cites":[]},"couldAchieve":{"text":"","cites":[]}},"guesses":["couldAchieve"]}`;
 
-interface GoalRow { id: string; title: string; description: string | null; created_at: string }
+interface GoalRow { id: string; title: string; description: string | null; created_at: string; origin_key?: string | null }
+
+const FACT_ORIGIN = 'fact:';
+/** The fact a goal row was made from (bridge Feed B, origin_key 'fact:<assertion id>'), if any. */
+export const factOfGoal = (g: { origin_key?: string | null }): string | null => (g.origin_key?.startsWith(FACT_ORIGIN) ? g.origin_key.slice(FACT_ORIGIN.length) : null);
+
+/**
+ * A goal row as an evidence item. Cited, never quoted, except the words it keeps as the person's own
+ * (onboarding goals: `Why (your words): "..."`). A goal made from a fact that was not said or typed to us,
+ * and that the person has not accepted as a suggestion, is background (`toldFact` false).
+ */
+export function goalItem(g: { title: string; description: string | null; origin_key?: string | null }, toldFact: boolean): { kind: string; text: string; own?: string } {
+  const text = g.description ? `${g.title} — ${g.description}` : g.title;
+  if (factOfGoal(g) && !toldFact) return { kind: backgroundKind('goal_title'), text };
+  const own = g.origin_key?.startsWith('onboarding:') ? theirWordsIn(g.description).join('\n') : '';
+  return own ? { kind: 'goal_title', text, own } : { kind: 'goal_title', text };
+}
 type Row = Record<string, unknown>;
 
 async function rows<T = Row>(q: PromiseLike<{ data: unknown; error: { code?: string } | null }>, what: string): Promise<T[]> {
@@ -177,11 +216,19 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
   const stated = await paged<Fact>('stated', (a, b) => live().eq('predicate', 'stated_goal').order('created_at').order('id').range(a, b));
   const felt = await paged<Fact>('felt', (a, b) => live().in('predicate', FELT_PREDICATES).gte('created_at', since).order('created_at').order('id').range(a, b));
   const facts = [...stated, ...felt];
-  for (const f of facts) items.push({ id: `fact:${f.id}`, kind: f.predicate, at: f.created_at, text: factText(f.object_value) });
-  for (const ids of chunks(facts.map((f) => f.id))) {
-    const ev = await paged<{ id: string; assertion_id: string; excerpt: string | null; created_at: string }>('excerpts', (a, b) =>
-      db.from(Tables.ASSERTION_EVIDENCE).select('id,assertion_id,excerpt,created_at').eq('user_id', userId).in('assertion_id', ids).order('created_at').order('id').range(a, b));
-    for (const e of ev) if (e.excerpt) items.push({ id: `ex:${e.id}`, kind: 'excerpt', at: e.created_at, text: e.excerpt });
+  // SHA-108: where each fact came from decides what it may do. Told to us (a journal entry, a voice note, a
+  // conversation, an onboarding answer): evidence. Anything else, sent mail and their own documents included:
+  // background. An excerpt is theirs to quote only when the item it was read from was told to us.
+  const fail = (code: string) => new GoalReadError(code);
+  const goalFacts = goals.map(factOfGoal).filter((id): id is string => Boolean(id));
+  const standing = await factStandings(userId, [...new Set([...facts.map((f) => f.id), ...goalFacts])], db, fail);
+  for (const f of facts) {
+    const s = standing.get(f.id)!;
+    items.push({ id: `fact:${f.id}`, kind: s.told ? f.predicate : backgroundKind(f.predicate), at: f.created_at, text: factText(f.object_value) });
+    for (const e of s.evidence) {
+      if (!e.excerpt) continue;
+      items.push(e.told ? { id: `ex:${e.id}`, kind: 'excerpt', at: e.created_at, text: e.excerpt, own: e.excerpt } : { id: `ex:${e.id}`, kind: backgroundKind('excerpt'), at: e.created_at, text: e.excerpt });
+    }
   }
 
   const answers = await paged<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>('answers', (a, b) =>
@@ -194,11 +241,23 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
     db.from(Tables.HYPOTHESES).select('id,question,status,status_at').eq('user_id', userId).in('status', ['confirmed', 'declined']).order('id').range(a, b));
   for (const h of hyps) items.push({ id: `hyp:${h.id}`, kind: 'hypothesis', at: h.status_at, text: `${h.question} (they said ${h.status === 'confirmed' ? 'yes' : 'no'})` });
 
-  for (const g of goals) items.push({ id: `goal:${g.id}`, kind: 'goal_title', at: g.created_at, text: g.description ? `${g.title} — ${g.description}` : g.title });
+  // A goal made from a fact counts as theirs when the fact was told to us, or when they said yes to it as a suggestion.
+  const accepted = goalFacts.some((id) => !standing.get(id)?.told) ? await acceptedFactIds(userId, db, fail) : new Set<string>();
+  for (const g of goals) {
+    const fact = factOfGoal(g);
+    items.push({ id: `goal:${g.id}`, at: g.created_at, ...goalItem(g, fact ? standing.get(fact)?.told === true || accepted.has(fact) : true) });
+  }
   return items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id));
 }
 
 const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) ${i.text}`;
+
+/** The three sections of the prompt, in order. Only the first holds text a quote may come from. */
+export const PROMPT_HEADS = {
+  own: 'THEIR OWN WORDS (said or typed by them; quote only from these, exactly; cite by id)\n',
+  evidence: '\nEVIDENCE (cite by id; notes about what they said, not their words: never quote)\n',
+  background: '\nBACKGROUND (who they are, what their weeks look like, what their mail, documents and calendar suggest; cite by id, never quote)\n',
+} as const;
 
 /**
  * The prompt, and the ids that made it in under the token cap (newest evidence kept first).
@@ -206,9 +265,8 @@ const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) $
  * evidence left, and never more than `maxContextTokens`: the person's own words always come first.
  */
 export function buildPrompt(items: EvidenceItem[], maxInputTokens: number, maxContextTokens: number = CONTEXT_MAX_TOKENS_DEFAULT): { prompt: string; included: string[] } {
-  const head = 'EVIDENCE (cite by id)\n';
-  const contextHead = '\nBACKGROUND (who they are and what their weeks look like; cite by id, never quote)\n';
-  let budget = maxInputTokens - countTokens(GOAL_READ_SYSTEM) - countTokens(head);
+  const { own: ownHead, evidence: head, background: contextHead } = PROMPT_HEADS;
+  let budget = maxInputTokens - countTokens(GOAL_READ_SYSTEM) - countTokens(ownHead) - countTokens(head);
   // The cap spends its budget on the person's own stated goals and goal titles first (they can be weeks old and
   // are what a read must rest on), then on the rest newest first. The prompt keeps the newest-first order.
   const core = (i: EvidenceItem) => i.kind === 'stated_goal' || i.kind === 'goal_title';
@@ -221,6 +279,9 @@ export function buildPrompt(items: EvidenceItem[], maxInputTokens: number, maxCo
     keep.add(i.id);
   }
   const kept = own.filter((i) => keep.has(i.id));
+  // Their words (the only text a quote may come from) are a section of their own, so the model cannot mistake a note for them.
+  const words = kept.filter((i) => i.kind === 'excerpt');
+  const notes = kept.filter((i) => i.kind !== 'excerpt');
   // Background: newest first, within its own cap and whatever the evidence left over.
   let contextBudget = Math.min(maxContextTokens, budget - countTokens(contextHead));
   const background: EvidenceItem[] = [];
@@ -230,8 +291,8 @@ export function buildPrompt(items: EvidenceItem[], maxInputTokens: number, maxCo
     contextBudget -= cost;
     background.push(i);
   }
-  const prompt = head + kept.map(line).join('\n') + (background.length ? contextHead + background.map(line).join('\n') : '');
-  return { prompt, included: [...kept, ...background].map((i) => i.id) };
+  const prompt = ownHead + words.map(line).join('\n') + head + notes.map(line).join('\n') + (background.length ? contextHead + background.map(line).join('\n') : '');
+  return { prompt, included: [...words, ...notes, ...background].map((i) => i.id) };
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -327,7 +388,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   if (last) fresh = fresh.gt('created_at', last.read_at);
   if (!(await rows(fresh.limit(1), 'fresh')).length) return { goals: 0, read: 0, skipped: 'no_new_content' };
 
-  const goals = await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,created_at').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals');
+  const goals = await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,created_at,origin_key').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals');
   const items = await buildEvidence(userId, goals, db, now);
   const minItems = deps.minItems ?? envInt('GOAL_READ_MIN_ITEMS', MIN_ITEMS_DEFAULT);
   // Background (Q5) never counts as evidence: a person known only by their calendar and profile is not read.
@@ -338,7 +399,8 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000), deps.maxContextTokens ?? envInt('GOAL_READ_CONTEXT_TOKENS', CONTEXT_MAX_TOKENS_DEFAULT));
   if (included.filter((id) => !background.has(id)).length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
-  const decision = await (deps.checkSpend ?? ((u) => checkDailySpend(u, { now, db })))(userId);
+  // The cap is the last thing asked before the call. Beside an episode still being made, its expected cost counts as spent (L2).
+  const decision = await (deps.checkSpend ?? ((u, reserveUsd) => checkDailySpend(u, { now, db, reserveUsd })))(userId, deps.reserveUsd);
   if (!decision.allowed) return { goals: goals.length, read: 0, skipped: 'spend' };
 
   // Money is recorded on EVERY path after the call, including a reply that will not parse: `usage` is set the
@@ -360,7 +422,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     let verdict: CheckResult | null = null;
     try {
       const inPack = new Set(included);
-      const pack = new Map(items.filter((i) => inPack.has(i.id)).map((i) => [i.id, { kind: i.kind, text: i.text }] as const));
+      const pack = new Map(items.filter((i) => inPack.has(i.id)).map((i) => [i.id, { kind: i.kind, text: i.text, own: i.own }] as const));
       verdict = (deps.check ?? checkRead)(read, pack);
     } catch { console.warn(`[goal-read] user=${userId} code=check_failed`); }
 
