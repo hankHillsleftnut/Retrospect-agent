@@ -81,6 +81,20 @@ export async function runCook0Step(input: {
   }
 }
 
+/** Pure: two documents hold the same values, whatever order their keys are in (jsonb does not keep key order). */
+export function sameDocument(a: unknown, b: unknown): boolean {
+  const canon = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      // A key set to undefined is not stored, so it is not a difference.
+      return Object.fromEntries(Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => [k, canon(o[k])]));
+    }
+    return v;
+  };
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
 /**
  * Patterns, then whys, then the portrait -- in that order, because each
  * can only exist once the one before it does. Returns the promoter's result,
@@ -106,12 +120,18 @@ export async function consolidateFacts(userId: string, trace: Trace): Promise<Pr
       .select('document,version').eq('user_id', userId)
       .order('version', { ascending: false }).limit(1).maybeSingle();
     const patched = patchDocument((latest?.document as any) ?? null, portrait);
-    await supabase.from(Tables.USER_UNDERSTANDING).upsert({
-      user_id: userId,
-      document: patched,
-      version: (latest?.version ?? 0) + 1,
-    });
-    console.log(`[ingest] portrait rebuilt (${portrait.emptySlots.length} slot(s) left empty)`);
+    // An ingest that changed nothing in the portrait writes no new version (audit C14): a mailbox
+    // backfill used to add one identical user_understanding row per message.
+    if (latest && sameDocument(latest.document, patched)) {
+      console.log(`[ingest] portrait unchanged at v${latest.version}; no new version written`);
+    } else {
+      await supabase.from(Tables.USER_UNDERSTANDING).upsert({
+        user_id: userId,
+        document: patched,
+        version: (latest?.version ?? 0) + 1,
+      });
+      console.log(`[ingest] portrait rebuilt (${portrait.emptySlots.length} slot(s) left empty)`);
+    }
   } catch (err) {
     console.error(`[ingest] portrait rebuild FAILED: ${(err as Error).message}`);
   }

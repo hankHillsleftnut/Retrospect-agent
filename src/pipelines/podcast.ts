@@ -537,55 +537,70 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
     // The trace keeps what was spoken and saved, not the writer's raw draft (#170).
     trace.setFinalScript(script);
 
-    // Title / description / mood
-    const titleDescRes = await deps.titleDesc(
-      EPISODE_TITLE_DESC_SYSTEM_PROMPT,
-      `Theme: "${outlineV2.theme}"\n\nScript preview:\n${script.slice(0, 600)}`
-    );
-    trace.addCost(
-      {
-        openai_tokens_input: titleDescRes.usage.promptTokens,
-        openai_tokens_output: titleDescRes.usage.completionTokens,
-      },
-      config.openai.chatModel
-    );
-    const titleDesc = titleDescRes.data;
-
-    // Summary (will be embedded and saved)
-    const summaryRes = await deps.summarise(
-      EPISODE_SUMMARY_SYSTEM_PROMPT,
-      `Theme: ${outlineV2.theme}\n\nScript:\n${script}`
-    );
-    trace.addCost(
-      {
-        openai_tokens_input: summaryRes.usage.promptTokens,
-        openai_tokens_output: summaryRes.usage.completionTokens,
-      },
-      config.openai.chatModel
-    );
-    const summary = summaryRes.text.trim();
-    trace.setEpisodeSummary(summary);
-
     // Pick persona
     let persona: VoicePersona = options.persona ?? 'thoughtful_friend';
     if (!options.persona && ctx.user?.voice_persona && ctx.user.voice_persona in VOICE_PERSONAS) {
       persona = ctx.user.voice_persona as VoicePersona;
     }
 
+    // The title, the summary and the audio each need only the script, so they are made together
+    // (audit C17): one after another they added 5 to 15 s to the wait for a first episode. If one
+    // fails the episode fails as before, once the other two have settled; what they cost is still counted.
+    const speaking = !options.skipTTS && !options.dryRun;
+    const [titled, summarised, spokenRes] = await Promise.allSettled([
+      // Title / description / mood
+      deps.titleDesc(
+        EPISODE_TITLE_DESC_SYSTEM_PROMPT,
+        `Theme: "${outlineV2.theme}"\n\nScript preview:\n${script.slice(0, 600)}`
+      ),
+      // Summary (will be embedded and saved)
+      deps.summarise(
+        EPISODE_SUMMARY_SYSTEM_PROMPT,
+        `Theme: ${outlineV2.theme}\n\nScript:\n${script}`
+      ),
+      speaking ? deps.tts(script, { persona }) : Promise.resolve(null),
+    ]);
+    if (titled.status === 'fulfilled') {
+      trace.addCost(
+        {
+          openai_tokens_input: titled.value.usage.promptTokens,
+          openai_tokens_output: titled.value.usage.completionTokens,
+        },
+        config.openai.chatModel
+      );
+    }
+    if (summarised.status === 'fulfilled') {
+      trace.addCost(
+        {
+          openai_tokens_input: summarised.value.usage.promptTokens,
+          openai_tokens_output: summarised.value.usage.completionTokens,
+        },
+        config.openai.chatModel
+      );
+    }
     // TTS: the object path is what is kept; the public URL only for app versions before X07 (BEA.7).
     let audioPath: string | null = null;
     let durationSeconds = estimateDuration(script);
     let timings: EpisodeTimings | null = null;
-    if (!options.skipTTS && !options.dryRun) {
-      const spoken = spokenEpisode(await deps.tts(script, { persona }));
-      const audioBuf = spoken.audio;
+    let audioBuf: Buffer | null = null;
+    if (spokenRes.status === 'fulfilled' && spokenRes.value !== null) {
+      const spoken = spokenEpisode(spokenRes.value);
       timings = spoken.timings;
-      if (audioBuf.length === 0) {
+      if (spoken.audio.length === 0) {
         console.warn('[podcast] TTS returned empty buffer — the episode will have no audio');
       } else {
+        // The audio was made and is paid for, whether or not the title or summary came back.
         trace.addCost({ elevenlabs_chars: script.length });
-        audioPath = await storeEpisodeAudio(episodeAudioPath(options.userId, trace.id ?? Date.now().toString()), audioBuf);
+        audioBuf = spoken.audio;
       }
+    }
+    // The first failure, in the order the steps used to run.
+    for (const r of [titled, summarised, spokenRes]) if (r.status === 'rejected') throw r.reason;
+    const titleDesc = (titled as PromiseFulfilledResult<Awaited<ReturnType<typeof deps.titleDesc>>>).value.data;
+    const summary = (summarised as PromiseFulfilledResult<Awaited<ReturnType<typeof deps.summarise>>>).value.text.trim();
+    trace.setEpisodeSummary(summary);
+    if (audioBuf) {
+      audioPath = await storeEpisodeAudio(episodeAudioPath(options.userId, trace.id ?? Date.now().toString()), audioBuf);
     }
     const audioUrl = audioPath ? legacyPublicAudioUrl(audioPath) : null;
     trace.setAudioUrl(audioUrl);

@@ -90,6 +90,36 @@ export async function writeJournalFacts(options: {
 
   const quoteFloor = options.minTranscriptionConfidenceForQuotes ?? 0.8;
 
+  // Round trips (audit C16). One batch names the same few people over and over, so each name is resolved
+  // once per call (the same entity either way), and a person's bookkeeping (the ambiguous-name note, the
+  // significance recount) runs once, after their facts are written, instead of after every fact: the
+  // recount reads every fact about them, so the last one is the only one that mattered.
+  const people = new Map<string, Promise<string>>();
+  const person = (name: string): Promise<string> => {
+    const canonicalName = name.trim();
+    const alias = journalNameKey(name);
+    const key = `${canonicalName}\u0000${alias}`;
+    let found = people.get(key);
+    if (!found) {
+      found = resolveEntity({
+        userId: options.userId,
+        entityType: 'person',
+        canonicalName,
+        // Namespaced so a journal name never silently merges with an
+        // email or calendar identity. First-name-only merging is exactly
+        // how two different Alexes become one person (05, 01 test 4).
+        aliases: [{ namespace: 'journal:name', alias }],
+      });
+      people.set(key, found);
+      // A failed lookup is not remembered: the next mention asks again.
+      found.catch(() => { if (people.get(key) === found) people.delete(key); });
+    }
+    return found;
+  };
+  /** id + name, in the order first touched. */
+  const touched = new Map<string, { id: string; name: string }>();
+
+  try {
   for (const candidate of options.candidates) {
     const source = options.sources[candidate.source_index];
     if (!source) {
@@ -119,25 +149,12 @@ export async function writeJournalFacts(options: {
     let subjectEntityId = selfEntityId;
     let personTouched: { id: string; name: string } | null = null;
     if (candidate.subject && candidate.subject.toLowerCase() !== 'self') {
-      subjectEntityId = await resolveEntity({
-        userId: options.userId,
-        entityType: 'person',
-        canonicalName: candidate.subject.trim(),
-        // Namespaced so a journal name never silently merges with an
-        // email or calendar identity. First-name-only merging is exactly
-        // how two different Alexes become one person (05, 01 test 4).
-        aliases: [{ namespace: 'journal:name', alias: journalNameKey(candidate.subject) }],
-      });
+      subjectEntityId = await person(candidate.subject);
       personTouched = { id: subjectEntityId, name: candidate.subject.trim() };
     }
     // A person named in the OBJECT counts as an interaction too.
     if (candidate.predicate === 'mentioned_person' && candidate.object) {
-      const mentionedId = await resolveEntity({
-        userId: options.userId,
-        entityType: 'person',
-        canonicalName: candidate.object.trim(),
-        aliases: [{ namespace: 'journal:name', alias: journalNameKey(candidate.object) }],
-      });
+      const mentionedId = await person(candidate.object);
       personTouched = { id: mentionedId, name: candidate.object.trim() };
     }
 
@@ -181,23 +198,27 @@ export async function writeJournalFacts(options: {
     result.written += 1;
     result.assertionIds.push(assertionId);
 
-    if (personTouched) {
-      // A bare first name still resolves -- refusing would fragment every
-      // mention -- but the ambiguity is recorded so a human can split two
-      // Alexes later, instead of the system being silently wrong forever.
-      try {
-        await noteAmbiguousName({
-          userId: options.userId,
-          entityId: personTouched.id,
-          name: personTouched.name,
-        });
-        await refreshSignificance({ userId: options.userId, entityId: personTouched.id });
-        result.peopleTouched.add(personTouched.id);
-      } catch (err) {
-        console.warn(`[facts] people update failed: ${(err as Error).message}`);
-      }
-    }
+    if (personTouched) touched.set(`${personTouched.id}\u0000${personTouched.name}`, personTouched);
     if (candidate.names_own_loop === true) result.selfNamedLoops.push(assertionId);
+  }
+  } finally {
+  // Also when a write above threw: the people whose facts were already written are still recounted, as before.
+  const recounted = new Set<string>();
+  for (const p of touched.values()) {
+    // A bare first name still resolves -- refusing would fragment every
+    // mention -- but the ambiguity is recorded so a human can split two
+    // Alexes later, instead of the system being silently wrong forever.
+    try {
+      await noteAmbiguousName({ userId: options.userId, entityId: p.id, name: p.name });
+      if (!recounted.has(p.id)) {
+        await refreshSignificance({ userId: options.userId, entityId: p.id });
+        recounted.add(p.id);
+      }
+      result.peopleTouched.add(p.id);
+    } catch (err) {
+      console.warn(`[facts] people update failed: ${(err as Error).message}`);
+    }
+  }
   }
 
   return result;

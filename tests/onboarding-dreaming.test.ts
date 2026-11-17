@@ -481,3 +481,50 @@ test('GET /onboarding/dreaming/:userId answers lines, sources and reading; a fai
     server.close();
   }
 });
+
+// MARK: - the app's contract (B203, audit C4)
+
+/**
+ * The backend door's own shape check, copied (app repo backend/src/onboarding/dreaming.ts `shownLine`): a line
+ * that fails it is dropped before the app sees it, so a brain line that fails here would never show.
+ * The app decodes exactly { lines: [{ id, text }], sources: [String], reading: Bool } (OnboardingDreaming.swift).
+ */
+function backendShows(raw: { id: unknown; text: unknown }): boolean {
+  if (typeof raw.id !== 'string' || !/^[0-9a-f]{8,64}$/.test(raw.id) || typeof raw.text !== 'string') return false;
+  const t = raw.text.trim();
+  if (!t || [...t].length > 72) return false;
+  return !(t !== t.toLowerCase() || /[\n\r!@#*_<>{}[\]]|https?:|\p{Extended_Pictographic}/u.test(t));
+}
+
+test('B203: what the route answers is what the backend door passes and the app decodes', async () => {
+  let t = NOW.getTime();
+  let rows = busyWeek();
+  const dreamer = makeDreamer({
+    loadRows: async () => rows, readingNow: async () => true, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    ...ledger().deps, models: alwaysSafe, now: () => t, log: () => {},
+  });
+  const app = express();
+  app.use('/onboarding', makeOnboardingRouter({ dreamer }));
+  const server = app.listen(0);
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/onboarding/dreaming/u-contract`;
+    const first = await (await fetch(url)).json() as Record<string, unknown>;
+    assert.deepEqual(Object.keys(first).sort(), ['lines', 'reading', 'sources'], 'exactly the three fields, nothing internal (no `settled`)');
+    assert.deepEqual(first, { lines: [], sources: ['calendar'], reading: true }, 'the first ask answers at once, before any line is checked');
+    await (await dreamer.poll('u-contract')).settled;
+    rows = [...rows, ...Array.from({ length: 12 }, () => mail(['CATEGORY_UPDATES']))];
+    t += 25_000;
+    await (await dreamer.poll('u-contract')).settled;
+    const res = await fetch(url);
+    assert.equal(res.status, 200);
+    const body = await res.json() as { lines: Array<{ id: unknown; text: unknown }>; sources: unknown[]; reading: unknown };
+    assert.ok(body.lines.length >= 2, 'calendar and mail lines');
+    for (const line of body.lines) assert.ok(backendShows(line), 'a line the backend door would drop');
+    assert.equal(new Set(body.lines.map((l) => l.id)).size, body.lines.length, 'ids are unique (the door drops repeats)');
+    assert.ok(body.sources.every((x) => x === 'calendar' || x === 'mail'));
+    assert.deepEqual([...body.sources].sort(), ['calendar', 'mail']);
+    assert.equal(typeof body.reading, 'boolean');
+  } finally {
+    server.close();
+  }
+});

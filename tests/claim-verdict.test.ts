@@ -57,6 +57,8 @@ function store() {
     };
     return query;
   }, async rpc(name: string, args: Row) {
+    // This fake has no brain 167: PostgREST's own answer for a function it doesn't have, so the read falls back to the views.
+    if (name === 'understanding_scores') return { data: null, error: { code: 'PGRST202', message: 'function not found' } };
     assert.equal(name, 'record_answer_verdict');
     if (failure.write) return { data: null, error: { message: WORDS } };
     const found = rows[Tables.QUESTION_ANSWERS]!.find(r => r.user_id === args.p_user && r.id === args.p_answer);
