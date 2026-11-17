@@ -134,7 +134,12 @@ export interface ReadDeps {
   model?: (system: string, prompt: string) => Promise<{ data: ModelReply; usage: ClaudeUsage }>;
   /** The raw model call (text + usage); the default parses it here so a reply that will not parse is still paid for. */
   complete?: (system: string, prompt: string) => Promise<{ text: string; usage: ClaudeUsage }>;
-  checkSpend?: (userId: string) => Promise<SpendDecision>;
+  checkSpend?: (userId: string, reserveUsd?: number) => Promise<SpendDecision>;
+  /**
+   * Dollars to count as already spent when the cap is asked (L2): the expected cost of work running for this
+   * person beside the read that has not recorded its cost yet (the first episode, at onboarding).
+   */
+  reserveUsd?: number;
   recordSpend?: (userId: string, kind: SpendKind, lines: CostLine[]) => Promise<number>;
   maxInputTokens?: number;
   /** Cap on the background section (Q5); defaults to GOAL_READ_CONTEXT_TOKENS, else CONTEXT_MAX_TOKENS_DEFAULT. */
@@ -394,7 +399,8 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000), deps.maxContextTokens ?? envInt('GOAL_READ_CONTEXT_TOKENS', CONTEXT_MAX_TOKENS_DEFAULT));
   if (included.filter((id) => !background.has(id)).length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
-  const decision = await (deps.checkSpend ?? ((u) => checkDailySpend(u, { now, db })))(userId);
+  // The cap is the last thing asked before the call. Beside an episode still being made, its expected cost counts as spent (L2).
+  const decision = await (deps.checkSpend ?? ((u, reserveUsd) => checkDailySpend(u, { now, db, reserveUsd })))(userId, deps.reserveUsd);
   if (!decision.allowed) return { goals: goals.length, read: 0, skipped: 'spend' };
 
   // Money is recorded on EVERY path after the call, including a reply that will not parse: `usage` is set the

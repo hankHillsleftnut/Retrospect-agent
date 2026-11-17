@@ -13,6 +13,7 @@ import { bridgeGoals } from '../goals/bridge';
 import { applyGoalLifecycle } from '../goals/lifecycle';
 import { readGoals } from '../goals/read';
 import { isAmbientOn } from '../ambient/switch';
+import { envInt } from '../services/token-budget';
 
 export interface FirstPassStepDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
@@ -193,12 +194,21 @@ export type GoalsStepOutcome = 'read' | 'failed' | 'waiting' | NonNullable<Await
 export interface GoalsStepDeps {
   bridge?: (userId: string) => Promise<unknown>;
   lifecycle?: (userId: string) => Promise<unknown>;
-  read?: (userId: string) => Promise<{ read: number; skipped: string | null }>;
+  read?: (userId: string, options?: { reserveUsd?: number }) => Promise<{ read: number; skipped: string | null }>;
   db?: typeof supabase;
   now?: () => Date;
 }
 
-export type GoalsStep = (userId: string) => Promise<GoalsStepOutcome | null>;
+/** `besideEpisode`: the first episode is being made for this person right now and has not recorded its cost yet. */
+export type GoalsStep = (userId: string, options?: { besideEpisode?: boolean }) => Promise<GoalsStepOutcome | null>;
+
+/**
+ * What a first episode is expected to cost, in dollars (ONBOARDING_EPISODE_RESERVE_USD). The goal read that
+ * runs beside it counts this as already spent when it asks the daily cap (review of PR #176, L2): both used
+ * to pass the cap on the same total and could end the day one call over it. Refused ('spend'), the goals
+ * step stays open and the minute tick tries it again after the episode's cost is recorded.
+ */
+export const ONBOARDING_EPISODE_RESERVE_USD = envInt('ONBOARDING_EPISODE_RESERVE_USD', 3);
 
 /**
  * Goals at the end of onboarding (F387/F390, quick win Q1). Until 16 Nov 2026 the goal rows (the
@@ -227,9 +237,9 @@ export function makeGoalsStep(deps: GoalsStepDeps = {}): GoalsStep {
   const db = deps.db ?? supabase;
   const bridge = deps.bridge ?? ((userId: string) => bridgeGoals(userId));
   const lifecycle = deps.lifecycle ?? ((userId: string) => applyGoalLifecycle(userId));
-  const read = deps.read ?? ((userId: string) => readGoals(userId));
+  const read = deps.read ?? ((userId: string, options?: { reserveUsd?: number }) => readGoals(userId, options));
   const clock = deps.now ?? (() => new Date());
-  return async (userId) => {
+  return async (userId, options) => {
     const startedAt = clock();
     const dayAgo = new Date(startedAt.getTime() - 24 * 60 * 60 * 1000).toISOString();
     const done = await db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', ONBOARDING_GOALS_DONE);
@@ -270,7 +280,7 @@ export function makeGoalsStep(deps: GoalsStepDeps = {}): GoalsStep {
     }
     let outcome: GoalsStepOutcome;
     try {
-      const r = await read(userId);
+      const r = await read(userId, options?.besideEpisode ? { reserveUsd: ONBOARDING_EPISODE_RESERVE_USD } : undefined);
       outcome = r.read > 0 ? 'read' : ((r.skipped ?? 'failed') as GoalsStepOutcome);
     } catch (err) {
       outcome = 'failed';
@@ -289,11 +299,11 @@ export function makeGoalsStep(deps: GoalsStepDeps = {}): GoalsStep {
 /** One goals step per person at a time in this process (the episode step and the tick's catch-up share it). */
 export function oneGoalsStepPerPerson(step: GoalsStep): GoalsStep {
   const running = new Set<string>();
-  return async (userId) => {
+  return async (userId, options) => {
     if (running.has(userId)) return null;
     running.add(userId);
     try {
-      return await step(userId);
+      return await step(userId, options);
     } finally {
       running.delete(userId);
     }
@@ -314,7 +324,8 @@ export function withGoals(episode: AdvanceDeps['makeEpisode'], goals: GoalsStep,
     let wake: (() => void) | undefined;
     const beside = (async () => {
       for (;;) {
-        const outcome = await goals(userId);
+        // The episode beside it has not recorded its cost yet: the read counts it as spent when it asks the cap (L2).
+        const outcome = await goals(userId, { besideEpisode: !episodeOver });
         if (outcome !== 'waiting' || episodeOver) return;
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, pollMs);

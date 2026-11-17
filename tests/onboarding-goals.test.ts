@@ -345,3 +345,51 @@ test('Q1: a forget that commits during the onboarding read: nothing is stored (t
   assert.equal(calls.read, 1);
   assert.equal(await count(`SELECT count(*)::int n FROM goal_reads WHERE user_id = $1`, user), 0);
 });
+
+// ── L2 (review of PR #176): the read beside the first episode cannot push the day one call over the cap ──
+
+import { checkDailySpend } from '../src/pipelines/spend-guard';
+import { ONBOARDING_EPISODE_RESERVE_USD } from '../src/jobs/onboarding-pipeline';
+
+test('L2: beside the first episode the goal read counts the episode\'s expected cost as spent; after it, the plain cap', async () => {
+  // The cap itself: $13 spent of $15 passes alone, and is refused with $3 promised to an episode still running.
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO spend_ledger (user_id, at, kind, usd, model) VALUES ($1, $2, 'conversation', 13, 'm')`, [user, NOW.toISOString()]);
+  const alone = await checkDailySpend(user, { capUsd: 15, now: NOW, db: supabase });
+  assert.equal(alone.allowed, true);
+  const beside = await checkDailySpend(user, { capUsd: 15, now: NOW, db: supabase, reserveUsd: 3 });
+  assert.equal(beside.allowed, false);
+  assert.equal(beside.spentUsd, 13, 'the figure answered is what was really spent');
+  assert.equal((await checkDailySpend(user, { capUsd: 15, now: NOW, db: supabase, reserveUsd: 1 })).allowed, true);
+  assert.equal((await checkDailySpend(user, { capUsd: 0, now: NOW, db: supabase, reserveUsd: 99 })).allowed, true, 'no cap, no reserve');
+
+  // The goals step hands the reserve to the read only when it runs beside an episode.
+  const seen: Array<{ reserveUsd?: number } | undefined> = [];
+  const step = (ms: number) => makeGoalsStep({ db: supabase, now: after(ms), bridge: async () => undefined, lifecycle: async () => undefined, read: async (_u, o) => { seen.push(o); return { read: 0, skipped: 'spend' }; } });
+  const person = await insertUser(db);
+  assert.equal(await step(0)(person, { besideEpisode: true }), 'spend', 'refused: left open for the tick, after the episode has recorded its cost');
+  assert.equal(await step(ONBOARDING_GOALS_BACKOFF_MS)(person), 'spend');
+  assert.deepEqual(seen, [{ reserveUsd: ONBOARDING_EPISODE_RESERVE_USD }, undefined]);
+  assert.ok(ONBOARDING_EPISODE_RESERVE_USD > 0);
+
+  // withGoals says "beside an episode" while the episode is being made.
+  const asked: Array<{ besideEpisode?: boolean } | undefined> = [];
+  assert.equal(await withGoals(async () => 'made', async (_u, o) => { asked.push(o); return 'read'; })('p'), 'made');
+  assert.deepEqual(asked, [{ besideEpisode: true }]);
+});
+
+test('L2: readGoals asks the cap with the reserve it was given, last, right before the call', async () => {
+  const user = await onboarded();
+  const order: string[] = [];
+  const reserves: Array<number | undefined> = [];
+  await bridgeGoals(user, { db: supabase, embed: async () => Array.from({ length: 3072 }, (_, i) => (i === 7 ? 1 : 0)), statedGoalsModel: async () => ({ data: { goals: [] }, usage: { inputTokens: 1, outputTokens: 1 } }), checkSpend: async () => ({ allowed: true as const, spentUsd: 0, capUsd: 15 }), recordSpend: async () => 0 });
+  const r = await readGoals(user, {
+    db: supabase, now: NOW, minItems: 1, reserveUsd: 3,
+    checkSpend: async (_u, reserveUsd) => { order.push('cap'); reserves.push(reserveUsd); return { allowed: false as const, spentUsd: 13, capUsd: 15, scope: 'person' as const, message: 'over' }; },
+    model: async () => { order.push('model'); throw new Error('must not be called'); },
+    recordSpend: async () => 0,
+  });
+  assert.equal(r.skipped, 'spend');
+  assert.deepEqual(order, ['cap'], 'refused: no model call');
+  assert.deepEqual(reserves, [3]);
+});
