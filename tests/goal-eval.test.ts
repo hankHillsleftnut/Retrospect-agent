@@ -15,12 +15,15 @@ test('person-level reads: evidence, judge, dropped codes, ratings and partial ca
     const results = [];
     let charges = 0;
     for (const [index, user] of accounts.entries()) {
-      await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal', 'fixture')`, [user]);
+      await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'fixture')`, [user]);
       const entity = (await db.query<{ id: string }>(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'self') RETURNING id`, [user])).rows[0]!.id;
       const ids: string[] = [];
       for (let i = 0; i < 6; i++) {
         const f = (await db.query<{ id: string }>(`INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind) VALUES ($1,$2,'stated_goal',$3,0.8,$4,'observed') RETURNING id`, [user, entity, JSON.stringify({ raw: `I want to walk outdoors ${i}` }), `eval-${i}`])).rows[0]!;
-        ids.push(`fact:${f.id}`);
+        // Their own entry and the excerpt read from it: only that may be quoted as "You said" (SHA-108).
+        const raw = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', $2) RETURNING id`, [user, `I want to walk outdoors ${i}`])).rows[0]!;
+        const e = (await db.query<{ id: string }>(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1,$2,$3,'supports',$4) RETURNING id`, [user, f.id, raw.id, `I want to walk outdoors ${i}`])).rows[0]!;
+        ids.push(`ex:${e.id}`);
       }
       let checks = 0;
       results.push(await runAccount(user, accounts, {

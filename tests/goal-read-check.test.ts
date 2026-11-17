@@ -10,7 +10,8 @@ import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 
 const SENTINEL = 'zq-sentinel-wordsonly';
-const pack = (o: Record<string, string>) => new Map<string, PackItem>(Object.entries(o).map(([k, text]) => [k, { kind: 'x', text }]));
+/** Items that are the person's own words (an excerpt of something they said or typed to us): quotable. */
+const pack = (o: Record<string, string>) => new Map<string, PackItem>(Object.entries(o).map(([k, text]) => [k, { kind: 'excerpt', text, own: text }]));
 const items = pack({ a: 'I want to run a half marathon by spring', b: 'I feel flat and tired most days', c: 'Is running about your father? (they said no)' });
 const read = (lines: GoalRead['lines'], guesses: GoalRead['guesses'] = []): GoalRead => ({ v: 2, lines, guesses });
 
@@ -79,7 +80,7 @@ async function seed(): Promise<{ user: string; ids: string[] }> {
   process.env.GOAL_READ_USER_IDS = user;
   const q = async <T,>(sql: string, p: unknown[]) => (await db.query<T>(sql, p)).rows[0]!;
   const { id: self } = await q<{ id: string }>(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'self') RETURNING id`, [user]);
-  const raw = await q<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'j', '2026-11-01T08:00:00Z') RETURNING id`, [user]);
+  const raw = await q<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal_entry', 'j', '2026-11-01T08:00:00Z') RETURNING id`, [user]);
   const ids: string[] = [];
   for (const [i, t] of [`I want to run a half marathon ${SENTINEL}`, 'I feel flat', 'I keep putting it off'].entries()) {
     const f = await q<{ id: string }>(
@@ -135,13 +136,54 @@ test('(h) a throwing check stores the row with checked NULL', async () => {
 
 test('recheck reloads the evidence and matches the stored check; writes nothing', async () => {
   const { user, ids } = await seed();
-  const reply = { v: 2, lines: { wants: { text: 'You said "run a half marathon".', cites: [ids[0]!] }, whereTheyAre: { text: 'You feel "dread".', cites: [ids[2]!] } }, guesses: [] };
+  const reply = { v: 2, lines: { wants: { text: 'You said "run a half marathon".', cites: [ids[0]!, ids[1]!] }, whereTheyAre: { text: 'You feel "dread".', cites: [ids[2]!] } }, guesses: [] };
   await readGoals(user, deps(reply));
   const { id } = (await db.query<{ id: string }>(`SELECT id FROM goal_reads WHERE user_id = $1`, [user])).rows[0]!;
   const before = await stored(user);
   const r = await recheck(supabase, id);
   assert.deepEqual(r.checked, before.checked);
+  assert.deepEqual(Object.keys(r.checked.lines), ['wants'], 'the line quoting their excerpt is kept by both');
   assert.deepEqual(await stored(user), before);
+});
+
+// ---- SHA-108: "You said" carries only the person's own words ----
+
+test('(sha108-a) a quote is verified against own words only: a goal title, a model-written description, a fact\'s text and an answer are cited, never quoted', () => {
+  const it = new Map<string, PackItem>([
+    ['goal:1', { kind: 'goal_title', text: 'Run a half marathon — You want to finish a race before you turn forty.' }],
+    ['fact:1', { kind: 'stated_goal', text: 'run a half marathon by spring' }],
+    ['ans:1', { kind: 'answer_want', text: 'You want to run a half marathon by spring.' }],
+    ['hyp:1', { kind: 'hypothesis', text: 'Is running about your father? (they said no)' }],
+    ['ex:1', { kind: 'excerpt', text: 'I want to run a half marathon by spring', own: 'I want to run a half marathon by spring' }],
+  ]);
+  for (const [cite, quote] of [['goal:1', 'Run a half marathon'], ['goal:1', 'finish a race before you turn forty'], ['fact:1', 'run a half marathon by spring'], ['ans:1', 'run a half marathon by spring'], ['hyp:1', 'Is running about your father?']] as const) {
+    const r = checkRead(read({ wants: { text: `You said "${quote}".`, cites: [cite] } }), it);
+    assert.equal(r.checked.dropped.wants, 'quote_failed', `${cite} is not their words`);
+  }
+  // The same words, quoted from their own excerpt, pass; the note may still be cited beside it.
+  const ok = checkRead(read({ wants: { text: 'You said "run a half marathon by spring".', cites: ['fact:1', 'ex:1', 'goal:1'] } }), it);
+  assert.deepEqual(ok.checked.lines.wants?.cites, ['fact:1', 'ex:1', 'goal:1']);
+  // A note alone can still back a line that says it is a guess, with no quotation.
+  assert.equal(checkRead(read({ shootingToward: { text: 'You are heading toward a race.', cites: ['goal:1'] } }, ['shootingToward']), it).kept, 1);
+});
+
+test('(sha108-b) an excerpt read from mail or a document is background: never quoted, and never what wants rests on', () => {
+  const it = new Map<string, PackItem>([
+    ['ex:mail', { kind: 'excerpt_background', text: 'I want to move to Lisbon next year' }],
+    ['fact:mail', { kind: 'stated_goal_background', text: 'move to Lisbon next year' }],
+    ['goal:mail', { kind: 'goal_title_background', text: 'move to Lisbon next year' }],
+    ['ex:own', { kind: 'excerpt', text: 'I feel settled here', own: 'I feel settled here' }],
+  ]);
+  const r = checkRead(read({
+    wants: { text: 'You said "move to Lisbon next year".', cites: ['ex:mail', 'fact:mail', 'goal:mail'] },
+    shootingToward: { text: 'You are heading to Lisbon.', cites: ['fact:mail'] },
+    whereTheyAre: { text: 'You said "I want to move to Lisbon".', cites: ['ex:mail', 'ex:own'] },
+    couldAchieve: { text: 'You could weigh a move against feeling settled.', cites: ['fact:mail', 'ex:own'] },
+  }, ['shootingToward']), it).checked;
+  assert.equal(r.dropped.wants, 'no_cite', 'nothing they told us backs it');
+  assert.equal(r.dropped.shootingToward, 'no_cite', 'not even as a guess');
+  assert.equal(r.dropped.whereTheyAre, 'quote_failed', 'mail is cited there, but its words are never "You said"');
+  assert.ok(r.lines.couldAchieve, 'a guess may lean on background');
 });
 
 test('a realistic model reply, as the prompt asks for it, passes the check end to end with every line kept', async () => {

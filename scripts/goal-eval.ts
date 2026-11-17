@@ -147,11 +147,15 @@ async function main() {
       const { db } = await freshDatabase();
       try {
         const user = await insertUser(db);
-        await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1,'journal','eval')`, [user]);
+        await db.query(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1,'journal_entry','eval')`, [user]);
         const entity = (await db.query<{ id: string }>(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1,'identity','self') RETURNING id`, [user])).rows[0]!.id;
         for (const [i, item] of persona.items.filter((x) => x.trust === 'own_words').entries()) {
-          await db.query(`INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at) VALUES ($1,$2,'said_about_self',$3,1,$4,'observed',$5)`,
-            [user, entity, JSON.stringify({ raw: item.content }), `eval-${i}`, `${item.date}T12:00:00Z`]);
+          const at = `${item.date}T12:00:00Z`;
+          const fact = (await db.query<{ id: string }>(`INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, created_at) VALUES ($1,$2,'said_about_self',$3,1,$4,'observed',$5) RETURNING id`,
+            [user, entity, JSON.stringify({ raw: item.content }), `eval-${i}`, at])).rows[0]!.id;
+          // The entry they wrote, and the fact's excerpt from it: the read counts and quotes only what was said or typed to us (SHA-108).
+          const entry = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1,'journal_entry',$2,$3) RETURNING id`, [user, item.content, at])).rows[0]!.id;
+          await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt, created_at) VALUES ($1,$2,$3,'supports',$4,$5)`, [user, fact, entry, item.content, at]);
         }
         const result = await runAccount(user, [user], { db: supabaseOnPglite(db) as never, fake: args.fake, now: new Date(`${persona.as_of}T23:59:00Z`) });
         allRows.push(...buildSheetRows(result.reads, result.judged)); accounts++; stopped = result.stopped;

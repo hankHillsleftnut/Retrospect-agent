@@ -99,11 +99,30 @@ export function titleFromFact(objectValue: unknown): string | null {
 export function goalDescription(g: Pick<StatedGoal, 'description' | 'why' | 'doneLooksLike'>): string | null {
   const said = (label: string, words: string | undefined) => (words?.trim() ? `${label} (your words): "${words.trim()}"` : '');
   const parts = [
-    g.description.trim(),
+    // The model's sentence can never carry the mark that says "these are their words" (SHA-108): only the
+    // two verified fields below do, so theirWordsIn() returns nothing a model wrote.
+    g.description.replace(YOUR_WORDS_MARK, '').replace(/\s+/g, ' ').trim(),
     said('Why', g.why),
     said('Done looks like', g.doneLooksLike),
   ].filter(Boolean);
   return parts.length ? parts.join(' ') : null;
+}
+
+const YOUR_WORDS_MARK = /\(your words\)\s*:?/gi;
+const YOUR_WORDS_OPEN = /(?:Why|Done looks like) \(your words\): "/g;
+
+/**
+ * The person's own verified words kept in a goal description written by goalDescription: the text inside
+ * the quotation marks after each "(your words):". This is the only part of a goal row the goal read may
+ * quote as "You said" (SHA-108); the title and the first sentence are a model's.
+ */
+export function theirWordsIn(description: string | null | undefined): string[] {
+  if (!description) return [];
+  const marks = [...description.matchAll(YOUR_WORDS_OPEN)];
+  return marks.map((m, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1]!.index! : description.length;
+    return description.slice(m.index! + m[0].length, end).trim().replace(/"$/, '').trim();
+  }).filter(Boolean);
 }
 
 export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promise<BridgeSummary> {
