@@ -19,10 +19,12 @@ import type { UnderstandingContract, Register } from '../understanding/read';
 import type { SaidVsDid } from '../understanding/said-vs-did';
 import type { ContentGroup } from '../understanding/content-groups';
 import { selectItems, type PlanCandidate } from './select';
+import { speakablePattern } from '../writer/spoken-check';
 
 export interface PlanItem {
   id: string;
-  kind: 'pattern' | 'answer' | 'shift' | 'said_vs_did' | 'content';
+  /** 'own_words': something they told us themselves (the first episode, writer/first-episode.ts). */
+  kind: 'pattern' | 'answer' | 'shift' | 'said_vs_did' | 'content' | 'own_words';
   register: Register;
   /** What the writer may say, as data: never prose to be repeated as fact. */
   facts: Record<string, unknown>;
@@ -46,6 +48,9 @@ export function buildCandidates(c: UnderstandingContract, extras: { saidVsDid?: 
   const moved = new Set(c.moves.items.map((m) => m.answerId));
   const out: Built[] = [];
   for (const p of c.patterns) {
+    // F347: a pattern still under the promoter's machine label ("building — channel") has no words a
+    // person would say it in. It never competes for a place, so it can never be read out.
+    if (speakablePattern(p.label) === null) continue;
     const changed = p.trajectory === 'weakening' || p.trajectory === 'strengthening';
     out.push({
       candidate: { id: `pattern:${p.id}`, topic: `pattern:${p.id}`, lens: 'behaviour', strength: p.confidence ?? 0.5, moved: changed },
