@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../db/supabase';
-import { buildInfo } from '../health/build-info';
+import { buildInfo, processStartedAt } from '../health/build-info';
 import { cronsOn, loopsOn } from '../jobs/crons';
 
 export const healthRouter = Router();
@@ -21,6 +21,8 @@ export function healthBody(
     db: dbError ?? 'reachable',
     commit: build.commit,
     builtAt: build.builtAt,
+    // B06: when this process started, so a deploy that took can be told from one that did not.
+    startedAt: processStartedAt(),
     crons: cronsOn(env),
     loops: loopsOn(env),
   };

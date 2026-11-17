@@ -89,25 +89,81 @@ const LIVED_FAMILY: Record<string, (thing: string) => string> = {
   social: (t) => `time with ${t}`,
   'communicated with': (t) => `being in touch with ${t}`,
   'mentioned person': (t) => `talking about ${t}`,
-  'self talk': (t) => `how they talk about themselves around ${t}`,
-  'said about self': (t) => `how they talk about themselves around ${t}`,
+  // No form for 'self talk' / 'said about self' (F347): the anchor is one bare token, and "how they
+  // talk about themselves around channel" was read out in the founder's first episode. Not spoken.
   affect: (t) => `feeling ${t}`,
   felt: (t) => `feeling ${t}`,
 };
 
+/** The promoter's own label shape: "<predicate> — <anchor token>". */
+const MACHINE_LABEL = /^([a-z ]+) — (.+)$/;
+const labelKey = (label: string) => String(label ?? '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/_/g, ' ').replace(/\s+[—–]\s+|\s+--?\s+/, ' — ');
+
+/**
+ * A pattern's label as a person would say it, or null when there is no such
+ * way (F347). The founder's first episode said "something that keeps showing
+ * up in your life: building channel": the promoter's label "building —
+ * channel" had no lived form, so the predicate and the token were simply
+ * joined. A machine label is now spoken only through LIVED_RECORD or
+ * LIVED_FAMILY; anything else is null and is never handed to a writer. A
+ * label that is already plain words ("skips the gym") is kept as it is. Pure.
+ */
+export function speakablePattern(label: string): string | null {
+  const raw = String(label ?? '').trim().replace(/\s+/g, ' ');
+  if (!raw) return null;
+  const key = labelKey(raw);
+  if (LIVED_RECORD[key]) return LIVED_RECORD[key]!;
+  const m = MACHINE_LABEL.exec(key);
+  if (!m) return /[—–]|--|_/.test(raw) ? null : raw;
+  const family = LIVED_FAMILY[m[1]!.trim()];
+  return family ? family(m[2]!.trim()) : null;
+}
+
 /**
  * A pattern's label as part of someone's life: never the promoter's
- * "<predicate> — <token>", never a data source as the subject. A label that is
- * already plain words ("skips the gym") is kept as it is. Pure.
+ * "<predicate> — <token>", never a data source as the subject, and never the
+ * two halves of a machine label joined ("building channel", F347): a label
+ * with no lived form comes back as the neutral "something they keep coming
+ * back to", so no caller can read the raw words out. Callers that can leave a
+ * pattern out altogether should ask speakablePattern first. Pure.
  */
 export function livedPattern(label: string): string {
-  const raw = String(label ?? '').trim().replace(/\s+/g, ' ');
-  const key = raw.toLowerCase().replace(/_/g, ' ').replace(/\s+[—–]\s+|\s+--?\s+/, ' — ');
-  if (LIVED_RECORD[key]) return LIVED_RECORD[key]!;
-  const m = /^([a-z ]+) — (.+)$/.exec(key);
-  if (!m) return raw;
-  const verb = m[1]!.trim(), thing = m[2]!.trim();
-  return (LIVED_FAMILY[verb] ?? ((t: string) => `${verb} ${t}`))(thing);
+  return speakablePattern(label) ?? 'something they keep coming back to';
+}
+
+/** Words only, the same for a sentence and for a label, so punctuation on either side cannot hide a match. */
+const plainWords = (text: string) => String(text ?? '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * The raw words of a machine label, in the forms they have leaked in: its two
+ * halves joined ("building channel"), as plain words. Anchors with punctuation
+ * ("acme.com", "side-project", "r&d") are compared as their words, the same
+ * way the sentence is (PR #173 review, finding 4). Empty for a label that is
+ * plain words or has a lived form. Pure.
+ */
+export function rawLabelForms(label: string): string[] {
+  const key = labelKey(label);
+  const m = MACHINE_LABEL.exec(key);
+  if (!m || LIVED_RECORD[key]) return [];
+  const verb = plainWords(m[1]!), thing = plainWords(m[2]!);
+  if (!verb || !thing) return [];
+  // A known family is spoken through its lived form, which may hold the same words ("feeling tired").
+  return LIVED_FAMILY[m[1]!.trim()] ? [] : [`${verb} ${thing}`];
+}
+
+/** Why a line reads out a pattern's machine label, or null (F347). `labels` are the plan's pattern labels. */
+export function rawLabelIssue(text: string, labels: string[]): string | null {
+  // The label written out with its dash ("building — channel") is machine text whatever the family.
+  const lowered = ` ${String(text ?? '').toLowerCase().replace(/\s+/g, ' ')} `;
+  const t = ` ${plainWords(text)} `;
+  for (const label of labels) {
+    const key = labelKey(label);
+    if (MACHINE_LABEL.test(key) && lowered.includes(key)) return 'reads out a pattern\'s machine label, which is ours, not theirs (F347)';
+    for (const form of rawLabelForms(label)) {
+      if (t.includes(` ${form} `)) return 'reads out a pattern\'s machine label, which is ours, not theirs (F347)';
+    }
+  }
+  return null;
 }
 
 /** How often, in the ladder's words ("once", "a few times"...). Never a digit. */
@@ -130,7 +186,9 @@ export function patternLines(f: { label: string; instances: number | string; tra
       'That is too few times to call it a habit: if you mention it, say what happened, never that it keeps happening or that they always do it.',
     ] };
   }
-  const lines = [`Something that keeps happening in their life: ${lived}. It has come up ${timesWords(n)}.`];
+  // No "it has come up many times" (F347): a writer handed a count line padded it into "Not once, not
+  // twice, but over and over." That it keeps happening is the fact; how often stays ours.
+  const lines = [`Something that keeps happening in their life: ${lived}.`];
   if (f.counts && f.trajectory === 'strengthening') lines.push('It has been happening more often lately than in the month before.');
   else if (f.counts && f.trajectory === 'weakening') lines.push('It has been happening less often lately than in the month before.');
   return { spokenAsPattern: true, lines };
@@ -174,6 +232,33 @@ export function databaseSpeakIssue(text: string): string | null {
   return null;
 }
 
+// ── Counting out loud, and announcing the outline (F347) ─────────────────────
+
+/**
+ * Lines the founder heard in his first episode and asked "what does that even
+ * mean?": counting filler ("It has come up many times. Not once, not twice,
+ * but over and over."), the outline read aloud ("Here's a second thing that
+ * keeps happening.", "Now, a quieter one"), and the pattern frame itself
+ * ("something that keeps showing up in your life"). True of anyone, so they
+ * say nothing about this person.
+ */
+const TEMPLATED: Array<[RegExp, string]> = [
+  [/\bnot once,?\s+(and\s+)?not twice\b/i, '"not once, not twice"'],
+  [/\b(but|just|again)\s+over and over\b|\bover and over( again)?[.!]?$/i, '"over and over"'],
+  [/\b(has|have|had|'s|keeps?|kept)\s+(come|coming|shown|showing|turned|popped|cropped)\s+up\s+(so\s+)?(many|several|a few|a couple of|a number of|countless)\s+times\b/i, '"it has come up many times"'],
+  [/\b(here'?s|here is|there'?s|there is|and|now for)\s+(a|the|one)\s+(second|third|fourth|next|another|last|final)\s+(thing|one|pattern)\b(\s+that\s+keeps)?/i, '"here\'s a second thing"'],
+  [/^(and\s+)?now,?\s+(a|the|one)\s+(quieter|smaller|bigger|louder|softer|harder|lighter|heavier|different|last|final)\s+one\b/i, '"now, a quieter one"'],
+  [/\b(something|a thing|one thing|things?)\s+that\s+(keeps?|kept)\s+(showing|coming|turning|popping|cropping)\s+up\s+in\s+your\s+life\b/i, '"something that keeps showing up in your life"'],
+  [/\blet'?s\s+(start|begin)\s+with\s+(something|a thing|the thing|one thing)\s+that\s+keeps\b/i, '"let\'s start with something that keeps..."'],
+];
+
+/** Why a line is canned filler instead of something about this person, or null (F347). */
+export function templatedIssue(text: string): string | null {
+  const t = text.trim();
+  for (const [re, what] of TEMPLATED) if (re.test(t)) return `canned filler (${what}); say the thing itself (F347)`;
+  return null;
+}
+
 // ── Internals that must never be spoken ──────────────────────────────────────
 
 const INTERNALS: Array<[RegExp, string]> = [
@@ -214,7 +299,7 @@ export function endsMidSentence(text: string): boolean {
 
 /** Why one written sentence is cut before it reaches the script, or null. */
 export function spokenIssue(sentence: string): string | null {
-  return internalsIssue(sentence) ?? (endsMidSentence(sentence) ? 'stops mid-sentence (change 14)' : null);
+  return internalsIssue(sentence) ?? templatedIssue(sentence) ?? (endsMidSentence(sentence) ? 'stops mid-sentence (change 14)' : null);
 }
 
 // ── The finished script ──────────────────────────────────────────────────────

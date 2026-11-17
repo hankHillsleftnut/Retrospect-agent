@@ -31,6 +31,7 @@ import { readSaidVsDid } from '../understanding/said-vs-did';
 import { readContentGroups, nameGroups } from '../understanding/content-groups';
 import { planEpisode, type EpisodePlan } from '../planner/plan';
 import { writeEpisode, scriptText, type WriterStyle } from '../writer/write-episode';
+import { firstEpisodePlan, loadOwnAnswers, type OwnAnswer } from '../writer/first-episode';
 import type { PodcastOptions, PodcastResult } from './podcast';
 import type { ClaudeUsage } from '../services/anthropic';
 import type { VoicePersona } from '../types';
@@ -53,6 +54,8 @@ export interface PodcastV2Deps {
   embed: typeof generateEmbedding;
   /** Timed speech (BR.timings); a plain Buffer is still accepted and stores no timings. */
   tts: EpisodeTts;
+  /** What they answered in onboarding, for a first episode (F347). Unset: read from the database. */
+  ownAnswers?: (userId: string) => Promise<OwnAnswer[]>;
 }
 
 export const defaultPodcastV2Deps: PodcastV2Deps = {
@@ -108,8 +111,13 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
     const appetite = process.env.ENABLE_APPETITE === 'true' ? (await readAppetite(options.userId)).level : undefined;
     // Goal 19: its own track record nudges ordering (bounded 0.8-1.2), only with ENABLE_LEARNING on.
     const learning = process.env.ENABLE_LEARNING === 'true' ? (await readLearning(options.userId)).current?.arms : undefined;
-    const offer = await deps.hypotheses(options.userId, contract, trace, !!options.dryRun, appetite, now);
-    const plan = planEpisode(contract, { saidVsDid: saidVsDid.goals, content: content.groups, learning }, 6, appetite, offer);
+    const first = options.kind === 'first';
+    // No hypothesis is proposed or offered minutes after sign-up: nothing to rest one on, and it is a model call in front of the first episode (F341).
+    const offer = first ? null : await deps.hypotheses(options.userId, contract, trace, !!options.dryRun, appetite, now);
+    const weekPlan = planEpisode(contract, { saidVsDid: saidVsDid.goals, content: content.groups, learning }, 6, appetite, offer);
+    // F347: a first episode stands on what they just told us, never on patterns counted out of a
+    // freshly synced inbox. With no answers on record it is the ordinary plan.
+    const plan = first ? firstEpisodePlan(weekPlan, await (deps.ownAnswers ?? loadOwnAnswers)(options.userId)) : weekPlan;
     // Nothing clears the bar to be said: a quiet week (planner v2 never pads). A state, not a failure.
     if (plan.items.length === 0) {
       await trace.complete();
@@ -119,7 +127,11 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
     const style = (process.env.EPISODE_WRITER_STYLE as WriterStyle | undefined) ?? 'heavy';
     const { data: userRow } = await supabase.from(Tables.USERS).select('voice_persona').eq('id', options.userId).maybeSingle();
     const { data: prefs } = await supabase.from(Tables.USER_PREFERENCES).select('tone').eq('user_id', options.userId).maybeSingle();
-    const episode = await deps.write(plan, { asOf, style, listener: { tone: (prefs as { tone?: string } | null)?.tone ?? null } });
+    const episode = await deps.write(plan, {
+      asOf, style, listener: { tone: (prefs as { tone?: string } | null)?.tone ?? null, first: first && plan.items.some((i) => i.kind === 'own_words') },
+      // Every label the brain holds, spoken or not: none may be read out raw (F347).
+      rawLabels: contract.patterns.map((p) => p.label),
+    });
     trace.addCost({ anthropic_tokens_input: episode.usage.writer.inputTokens, anthropic_tokens_output: episode.usage.writer.outputTokens }, config.anthropic.writerModel);
     trace.addCost({ anthropic_tokens_input: episode.usage.guard.inputTokens, anthropic_tokens_output: episode.usage.guard.outputTokens }, config.anthropic.guardModel);
     const guard = { sentences: episode.stats.sentences, kept: episode.stats.kept, cut: episode.stats.cut };

@@ -3,7 +3,9 @@
  * brain is the long-term memory. Every sentence it says passes the same fact
  * check and style check as an episode, plus goal 18's own rules: a bounded
  * length, no restating your words as discovery, and nothing revealed outside
- * its context. Saying nothing is a valid reply. See approach-calibration.md, goal 18.
+ * its context. Until 16 Nov 2026 saying nothing was a valid reply; F358 ended that: a question is
+ * answered, a journal entry is acknowledged in its own terms, and only a run past its deadline is
+ * silent. See approach-calibration.md, goal 18.
  */
 
 import { supabase } from '../db/supabase';
@@ -17,6 +19,7 @@ import { trustOfItems } from '../search/answer';
 import { readUnderstanding, type UnderstandingContract } from '../understanding/read';
 import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
+import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget } from './rules';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
@@ -60,14 +63,74 @@ export function tombstoneBlock(marks: ForgottenMark[]): { block: string; gists: 
 
 export const WORKING_MEMORY_HOURS = 18;
 
-export const CONVERSE_SYSTEM = `You are a calm, specific companion the person talks to during their day. You know them only through the numbered CONTEXT.
-First decide what they're doing:
-- "fyi": they're just telling you or sending something. Then say nothing (empty sentences) or one word of acknowledgement.
-- "question": answer it in your first sentence, directly.
+export const CONVERSE_SYSTEM = `You are a calm, specific companion the person talks to during their day. You know them only through the numbered CONTEXT and what they just wrote.
+First use common sense to decide what their new message is:
+- "question": they are asking you something. Answer it in your first sentence, directly, from what you know. If you don't know, say so plainly in one sentence.
+- "fyi": a journal entry: they are telling you about their day, a thought, a feeling, or sending something. Reply with ONE short sentence that shows you took in what they actually said: specific to it, warm, affirming. Not a summary of it, not advice, not a string of questions (at most one small question, and only if it is the natural thing to say). Never a stock line: never "Got it.", "Kept.", "Noted.", "Okay.", "Thanks for sharing."
 - "correction": they're saying something you believe about them is wrong.
-- "chat": anything else.
-Rules: at most BUDGET sentences, short, spoken. Never repeat what they just told you as if you'd noticed it. Never therapeutic-generic, never flattery. Every sentence that says something about them cites the context numbers it rests on, like [2]. Don't bring up anything they didn't ask about unless it truly helps right now.
+- "chat": anything else (a greeting, small talk, a reply to you). Answer in kind, briefly.
+Always reply with at least one sentence. Rules: at most BUDGET sentences, short, spoken. Never present what they just told you as something you noticed or discovered. Never therapeutic-generic, never flattery. Every sentence that says something about them beyond their new message cites the context numbers it rests on, like [2]; what they just wrote needs no number. Don't bring up anything they didn't ask about unless it truly helps right now.
 Reply with JSON only: {"intent":"fyi|question|correction|chat","sentences":["... [1]"]}`;
+
+/**
+ * F358 (16 Nov 2026): "if they ask a question, answer it. But if they just send a journal, send
+ * like something that's context-aware and affirming." Until now a journal entry ("fyi") was told to
+ * get nothing or one word, and a reply whose sentences were all cut was saved as silence; the app
+ * filled the gap with a fixed "got it." / "kept.".
+ *
+ * A stock acknowledgement is cut like any other canned line (also F340's "thank you for sharing that").
+ */
+const STOCK_ACK = /^(?:(?:ok(?:ay)?|got it|kept|noted|understood|sure|alright|all right|thanks|thank you|i hear you|heard)(?:[,.!]|\s)*)+$|^(?:thanks?(?: you)?|thank you)(?: so much)? for (?:sharing|telling me|letting me know)(?: (?:that|this))?[.!]*$/i;
+export function stockAck(sentence: string): string | null {
+  return STOCK_ACK.test(sentence.trim()) ? 'a stock acknowledgement, not about what they said (F358)' : null;
+}
+
+/** A journal entry gets one or two sentences, never a paragraph back (F358). */
+export const FYI_SENTENCES = 2;
+
+/**
+ * When nothing the writer said survived (or the writer could not be reached), the reply is still
+ * never empty (F358; and the backend stores an empty reply as silence). These make no claim about
+ * the person, so they need no evidence and cite nothing. Chosen by the message, so the same line is
+ * not what everyone always sees; the writer's own specific sentence is the normal path, this the net.
+ */
+const LAST_WORDS: Record<ConverseResult['intent'], string[]> = {
+  fyi: [
+    'I\'m glad you wrote this down; it\'s part of how I know you now.',
+    'I\'ve read this properly, and I\'ll carry it into what I say next.',
+    'This one stays with me. Thank you for putting it into words.',
+    'I\'ve taken this in, and it adds to the picture I have of your days.',
+  ],
+  question: [
+    'I don\'t know enough yet to answer that well; tell me a little more and I will.',
+    'I can\'t answer that properly from what I know so far. What should I know first?',
+  ],
+  correction: [
+    'I want to get that right, but I couldn\'t tell which thing to change. Can you say what I had wrong, in a few words?',
+  ],
+  chat: [
+    'I\'m here, and I\'m listening. Say more whenever you want.',
+    'I\'m with you. Tell me more when you feel like it.',
+  ],
+};
+/** Said when the writer cannot be reached: no intent is known, so it claims nothing was read, kept or changed. */
+export const WRITER_DOWN = 'I can\'t reply properly right now. Nothing has been changed; send that again in a moment and I will.';
+
+export function lastWords(intent: ConverseResult['intent'], message: string): string {
+  const lines = LAST_WORDS[intent] ?? LAST_WORDS.chat;
+  let h = 0;
+  for (const ch of message) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return lines[h % lines.length]!;
+}
+
+/**
+ * Only citations the backend can store (its storableUsed, backend/src/conversation/doors.ts): a
+ * kind it knows and a non-empty id. One citation it can't map makes it store the whole reply as
+ * silence, so a line that could not be cited that way never becomes numbered context at all.
+ */
+export function citable(l: { kind: unknown; id: unknown }): boolean {
+  return (CITATION_KINDS as readonly unknown[]).includes(l.kind) && typeof l.id === 'string' && l.id.trim().length > 0;
+}
 
 type Turn = { id?: string; raw_content_id?: string | null; role: 'person' | 'companion'; text: string; created_at: string };
 type Raw = { intent?: unknown; sentences?: unknown };
@@ -162,13 +225,19 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   const silent = new Set(c.silent.map((s) => s.domainId));
   const lines: Array<Omit<ContextLine, 'n'>> = [];
   for (const a of c.answers) if (mayReveal({ kind: 'answer', id: a.id, silentDomain: silent.has(a.domainId) }, theyAsked)) lines.push({ kind: 'answer', id: a.id, text: `${a.register === 'asked' ? '(a guess, ask don\'t state) ' : ''}${a.question} ${a.answer}` });
-  for (const p of c.patterns) lines.push({ kind: 'pattern', id: p.id, text: `${p.label} (${p.instances} times)` });
+  // F347 (PR #173 review, finding 6): a pattern reaches a reply only in words a person would say. The promoter's
+  // machine label ("building — channel") has none, so it is never context; and no raw count either.
+  for (const p of c.patterns) {
+    const lived = speakablePattern(p.label);
+    if (lived !== null) lines.push({ kind: 'pattern', id: p.id, text: `${lived} (it has happened ${timesWords(p.instances)})` });
+  }
   for (const h of hits) {
     if (h.kind === 'answer' && lines.some((l) => l.id === h.id)) continue;
     if (!mayReveal({ kind: h.kind, id: h.id, trust: h.trust ?? null }, theyAsked)) continue;
     lines.push({ kind: h.kind, id: h.id, text: `${h.happened_at ? `(${String(h.happened_at).slice(0, 10)}) ` : ''}${h.snippet}` });
   }
-  return lines.slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
+  // F358: a line the backend could not store a citation to is never numbered (it would silence the whole reply).
+  return lines.filter(citable).slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
 export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
@@ -294,38 +363,53 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
   const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
   const out = await inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
-  if (!out) return save({ intent: 'chat', reply: '', cut: [], used: [] });
+  // The writer could not be reached twice, so what they meant is not known (PR #173 thread): it may be
+  // a correction, and nothing was changed. The line claims no action and takes nothing in; it says so.
+  if (!out) return save({ intent: 'chat', reply: WRITER_DOWN, cut: [], used: [] });
   const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
 
   if (intent === 'correction') {
     // Not raced: a correction that is applied is always echoed, or it never starts (PR #172 review).
     if (deadlineAt - Date.now() < Math.min(CORRECTION_MARGIN_MS, deadlineMs / 8)) throw new DeadlineError();
     const r = await track((options.correct ?? handleCorrection)(userId, text), 'writer');
-    const reply = r.outcome === 'applied' ? r.echo
+    const reply = r.outcome === 'applied' ? (String(r.echo ?? '').trim() || 'I\'ve changed that, and I won\'t say it again.')
+      // F358: an applied correction always confirms what changed, in words; never a bare "Got it.".
       : r.outcome === 'ask_own_words' ? `You wrote "${r.quote}"${r.writtenOn ? ` on ${r.writtenOn}` : ''}. Has that changed, or did I read it wrong?`
-      : r.outcome === 'confirm' && r.candidates.length ? `Which did you mean: ${r.candidates.map((c) => `"${c.text}"`).join(', or ')}?` : 'Got it.';
+      : r.outcome === 'confirm' && r.candidates.length ? `Which did you mean: ${r.candidates.map((c) => `"${c.text}"`).join(', or ')}?` : lastWords('correction', text);
     // The correction's own model call is this turn's spending too.
     return save({ intent, reply, cut: [], used: [] }, { pastDeadline: true });
   }
 
   const sentences = (Array.isArray(out.data.sentences) ? out.data.sentences : []).map(String).filter((s) => s.trim()).slice(0, 6);
-  if (!sentences.length) return save({ intent, reply: '', cut: [], used: [] });
+  if (!sentences.length) return save({ intent, reply: lastWords(intent, text), cut: [], used: [] });
   const byN = new Map(ctx.map((l) => [l.n, l]));
+  // F358: what they just wrote is evidence for a reply to it (their own words, a moment ago). It is
+  // never a citation: the reply is already tied to that entry, and forgetting the entry takes the reply.
+  const justSaid = `(they just wrote, in their own words) ${newMessage}`;
+  // A journal entry gets a line or two back, and at most one question (F358: "no barrage of questions").
+  const limit = intent === 'fyi' ? Math.min(budget, FYI_SENTENCES) : budget;
+  let questions = 0;
   const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
-  const { results } = await inTime(track(guardSentences(parsed.map((p) => ({ text: p.text, evidence: p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[] })), options.guard, now.toISOString().slice(0, 10)), 'guard'));
+  const { results } = await inTime(track(guardSentences(parsed.map((p) => ({ text: p.text, evidence: [...(p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[]), justSaid] })), options.guard, now.toISOString().slice(0, 10)), 'guard'));
   // Retro's own turns are not their words. In a thread the new message isn't in the turns yet, so it is added.
   const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
   const kept: string[] = [], cut: ConverseResult['cut'] = [], used = new Map<string, { kind: string; id: string }>();
   parsed.forEach((p, i) => {
     const why = results[i]!.verdict !== 'supported' ? results[i]!.reason : styleIssue(p.text) ?? (restatesAsDiscovery(p.text, theirWords) ? 'restates their own words as a discovery (goal 18)' : null)
-      ?? (removed.gists.some((g) => p.text.toLowerCase().includes(g)) ? 'repeats something they removed (F265)' : null);
+      ?? (removed.gists.some((g) => p.text.toLowerCase().includes(g)) ? 'repeats something they removed (F265)' : null)
+      ?? stockAck(p.text)
+      ?? rawLabelIssue(p.text, contract.patterns.map((x) => x.label))
+      ?? (intent === 'fyi' && /\?\s*$/.test(p.text) && questions >= 1 ? 'a second question back at a journal entry (F358)' : null);
     if (why) { cut.push({ sentence: p.text, reason: why }); return; }
     // The budget counts what survives the checks, so a cut sentence never crowds out a good one.
-    if (kept.length >= budget) { cut.push({ sentence: p.text, reason: `over the ${budget}-sentence budget (goal 18)` }); return; }
+    if (kept.length >= limit) { cut.push({ sentence: p.text, reason: `over the ${limit}-sentence budget (goal 18)` }); return; }
     kept.push(p.text);
+    if (/\?\s*$/.test(p.text)) questions += 1;
     for (const n of p.cites) { const l = byN.get(n); if (l) used.set(`${l.kind}:${l.id}`, { kind: l.kind, id: l.id }); }
   });
-  return save({ intent, reply: kept.join(' '), cut, used: [...used.values()] });
+  // F358: every sentence was cut. The reply is still never empty; the net makes no claim and cites nothing.
+  if (!kept.length) return save({ intent, reply: lastWords(intent, text), cut, used: [] });
+  return save({ intent, reply: kept.join(' '), cut, used: [...used.values()].filter(citable) });
   }
 
   /** The answer with what every settled model call cost so far (writer, its retry, the correction's call, the guard). */

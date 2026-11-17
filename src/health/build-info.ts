@@ -57,7 +57,14 @@ export function readBuildInfo(deps: BuildInfoDeps = {}): BuildInfo {
   const file = parseBuildFile((deps.readBuildFile ?? readBuildFileFromDisk)());
   const envCommit = env.RENDER_GIT_COMMIT?.trim();
   if (envCommit) {
-    return { commit: envCommit, builtAt: file?.builtAt ?? null, source: 'env' };
+    // B06 (16 Nov 2026): after deploying 71341cc, /health still showed the 4 November build. The
+    // commit came from the env, but `builtAt` was read from a build file left by an older build
+    // (one written for another commit), so the stamp looked two weeks old. A build file that names
+    // a different commit is somebody else's: its time is not this build's, and is not reported.
+    const fileCommit = file?.commit?.replace(/-dirty$/, '');
+    // Only a file that names THIS commit: one with no commit, or "unknown", cannot be told from an old one (review, finding 10).
+    const sameBuild = fileCommit === envCommit;
+    return { commit: envCommit, builtAt: sameBuild ? file?.builtAt ?? null : null, source: 'env' };
   }
   if (file?.commit) {
     return { commit: file.commit, builtAt: file.builtAt ?? null, source: 'file' };
@@ -71,4 +78,10 @@ export function readBuildInfo(deps: BuildInfoDeps = {}): BuildInfo {
 const atBoot: BuildInfo = readBuildInfo();
 export function buildInfo(): BuildInfo {
   return atBoot;
+}
+
+/** When this process started: a deploy that took is a new start, whatever the build file says (B06). */
+const startedAt = new Date().toISOString();
+export function processStartedAt(): string {
+  return startedAt;
 }

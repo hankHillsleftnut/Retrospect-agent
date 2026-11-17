@@ -15,6 +15,7 @@ import { journalNameKey } from './name-key';
 import { writeFact, resolveEntity } from '../pipelines/graph-v2';
 import { verifyExcerpt } from './verify-span';
 import { noteAmbiguousName, refreshSignificance } from './people';
+import { normalizeEventTime } from './event-time';
 import type { FactCandidate } from '../types';
 
 export interface JournalFactSource {
@@ -140,6 +141,11 @@ export async function writeJournalFacts(options: {
       personTouched = { id: mentionedId, name: candidate.object.trim() };
     }
 
+    // B09: "2026" is not a timestamp. A partial date is stored as the first moment it could mean,
+    // with how much was really stated beside it; anything else falls back to when the entry was written.
+    const stated = normalizeEventTime(candidate.event_time);
+    const written = stated ? null : normalizeEventTime(source.content_date);
+
     const assertionId = await writeFact({
       userId: options.userId,
       subjectEntityId,
@@ -151,7 +157,7 @@ export async function writeJournalFacts(options: {
       originKey: buildOriginKey(source.id, candidate.predicate, candidate.object),
       kind: 'observed',
       confidence: 1,
-      eventTime: candidate.event_time ?? source.content_date ?? null,
+      eventTime: stated?.iso ?? written?.iso ?? null,
       modelVersion: options.modelVersion ?? null,
       sourceRunId: options.sourceRunId ?? null,
       metadata: {
@@ -159,6 +165,7 @@ export async function writeJournalFacts(options: {
         content_type: source.content_type,
         severity_hint: candidate.severity_hint ?? 'standard',
         names_own_loop: candidate.names_own_loop === true,
+        ...(stated && stated.precision !== 'instant' && stated.precision !== 'day' ? { event_time_precision: stated.precision } : {}),
       },
       evidence: [
         {

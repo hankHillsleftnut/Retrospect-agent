@@ -313,14 +313,18 @@ test('H1 completion: the route validates optional request keys and passes them o
   } finally { server.close(); }
 });
 
-test('H1 completion: genuine empty replies persist completion rather than leaving pending', async () => {
+test('H1 completion + F358: a writer that returns no sentences still leaves a saved reply and a completed turn, never pending or silent', async () => {
   const user = await insertUser(db);
   const raw = await entry(user);
   const key = '00000000-0000-4000-8000-000000000991';
   const r = await converse(user, WORDS, { now, contract, search: async () => [], rawContentId: raw, clientTurnId: key, model: async () => ({ data: { intent: 'fyi', sentences: [] }, usage: u }) });
-  assert.equal(r.reply, '');
-  const rows = (await db.query<{ client_turn_id: string; reply_state: string; reply_turn_id: string | null }>(`SELECT client_turn_id, reply_state, reply_turn_id FROM conversation_turns WHERE user_id = $1`, [user])).rows;
-  assert.deepEqual(rows, [{ client_turn_id: key, reply_state: 'complete', reply_turn_id: null }]);
+  assert.ok(r.reply.length > 0, 'F358: never silent');
+  assert.deepEqual(r.used, []);
+  const rows = (await db.query<{ client_turn_id: string | null; reply_state: string | null; reply_turn_id: string | null; role: string }>(`SELECT client_turn_id, reply_state, reply_turn_id, role FROM conversation_turns WHERE user_id = $1 ORDER BY created_at`, [user])).rows;
+  const person = rows.find((x) => x.role === 'person')!;
+  assert.equal(person.client_turn_id, key);
+  assert.equal(person.reply_state, 'complete');
+  assert.ok(person.reply_turn_id, 'the acknowledgement is linked to the turn it answers');
 });
 
 test('H1 completion: transient save failure returns only a fixed code and records known model spending once', async () => {

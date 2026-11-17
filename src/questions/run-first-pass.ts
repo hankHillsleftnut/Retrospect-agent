@@ -15,6 +15,8 @@ import { Tables } from '../db/tables';
 import { config } from '../config';
 import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { costLines, estimateCostUsd, type CostLine } from '../pipelines/trace';
+import { runPool } from '../pipelines/ingest-packing';
+import { envInt } from '../services/token-budget';
 import { isHealthSummary, recordedReadingsOnly } from '../pipelines/health-summary';
 import {
   FIRST_PASS_SYSTEM, OWN_WORDS_CONTENT_TYPES, buildFirstPassPrompt, firstPassDerivationKey, vetFirstPass,
@@ -38,6 +40,9 @@ export const POOL_LIMITS = {
    *  calendar (19 October 2026). Each entry is short. */
   recordsPerTypeWeekAndPeople: 40,
 };
+
+/** Domains asked at once in one first pass. */
+export const FIRST_PASS_CONCURRENCY = envInt('FIRST_PASS_CONCURRENCY', 4);
 
 const PERSONAL_WRITING_TYPES = ['journal_entry', 'voice_journal', 'voice_recording', 'text_entry', 'video_entry', 'conversation'];
 /** Long writing is shown in sections of about this many characters. */
@@ -87,24 +92,30 @@ export async function runFirstPass(userId: string, deps: FirstPassDeps = {}): Pr
   let outputTokens = 0;
   let calls = 0;
 
+  // One model call per domain, a few at a time (F341: they ran one after
+  // another, which put minutes in front of the first episode). What comes back
+  // is vetted and saved below in domain order, one at a time, as before.
+  const replies = new Map<string, { answers?: unknown }>();
+  const toAsk = domains.filter((d) => pool.length > 0 && questions.some((q) => q.domainId === d.id && !q.hypothesisOnly));
+  await runPool([...toAsk], FIRST_PASS_CONCURRENCY, async (domain) => {
+    const askable = questions.filter((q) => q.domainId === domain.id && !q.hypothesisOnly);
+    try {
+      const res = await model(FIRST_PASS_SYSTEM, buildFirstPassPrompt(domain.label, askable, pool));
+      replies.set(domain.id, res.data);
+      inputTokens += res.usage.inputTokens;
+      outputTokens += res.usage.outputTokens;
+      calls += 1;
+    } catch {
+      // One domain failing must not cost the others. Its questions report as
+      // not_returned and the next run tries again.
+      // Provider errors can contain the person's words.
+      console.warn('[first-pass] model call failed');
+    }
+  });
+
   for (const domain of domains) {
     const inDomain = questions.filter((q) => q.domainId === domain.id);
-    const askable = inDomain.filter((q) => !q.hypothesisOnly);
-    let reply: { answers?: unknown } = { answers: [] };
-    if (askable.length > 0 && pool.length > 0) {
-      try {
-        const res = await model(FIRST_PASS_SYSTEM, buildFirstPassPrompt(domain.label, askable, pool));
-        reply = res.data;
-        inputTokens += res.usage.inputTokens;
-        outputTokens += res.usage.outputTokens;
-        calls += 1;
-      } catch {
-        // One domain failing must not cost the others. Its questions report as
-        // not_returned and the next run tries again.
-        // Provider errors can contain the person's words.
-        console.warn('[first-pass] model call failed');
-      }
-    }
+    const reply: { answers?: unknown } = replies.get(domain.id) ?? { answers: [] };
 
     for (const outcome of vetFirstPass(inDomain, pool, reply)) {
       outcomes.push(outcome);

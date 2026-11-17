@@ -1,7 +1,7 @@
 /** Gate F-V (goal 18): continuous across a day, quiet when it should be, bounded, honest. */
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { converse } from '../src/conversation/reply';
+import { converse, buildContext, citable, lastWords, stockAck, WRITER_DOWN, CONVERSE_SYSTEM, CITATION_KINDS } from '../src/conversation/reply';
 import type { UnderstandingContract } from '../src/understanding/read';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
@@ -33,12 +33,104 @@ test("earlier today reaches the reply; yesterday's doesn't", async () => {
   assert.doesNotMatch(prompt, /Old thing from yesterday/);
 });
 
-test('fyi: it says nothing, and saves nothing of its own', async () => {
+// ── F358 (16 Nov 2026): answer a question; acknowledge a journal entry in its own terms; never a fixed line, never silence ──
+
+/** What the backend can store (backend/src/conversation/doors.ts sourceKindOf + storableUsed): one unmappable citation silences the reply. */
+const BACKEND_KINDS = new Set(['entry', 'fact', 'answer', 'pattern', 'saved', 'turn', 'item', 'raw_content', 'said_today']);
+const mappable = (used: Array<{ kind: unknown; id: unknown }>) => used.every((x) => BACKEND_KINDS.has(String(x.kind)) && typeof x.id === 'string' && x.id.length > 0);
+
+test('F358 fyi: a journal entry gets a specific acknowledgement, saved as Retro\'s turn; what they just wrote is evidence for it', async () => {
   const user = await insertUser(db);
-  const r = await converse(user, 'sending you this article', { now, contract, search: async () => [], guard: allSupported, model: async () => ({ data: { intent: 'fyi', sentences: [] }, usage: u }) });
-  assert.equal(r.reply, '');
+  let evidence = '';
+  const r = await converse(user, 'Had lunch with Maya and finally told her about the move.', { now, contract, search: async () => [],
+    guard: async (s, p) => { evidence = p; return allSupported(s, p); },
+    model: async () => ({ data: { intent: 'fyi', sentences: ['Telling Maya about the move sounds like a weight off.'] }, usage: u }) });
+  assert.equal(r.intent, 'fyi');
+  assert.equal(r.reply, 'Telling Maya about the move sounds like a weight off.');
+  assert.match(evidence, /\(they just wrote, in their own words\) Had lunch with Maya and finally told her about the move\./);
+  assert.deepEqual(r.used, [], 'their new message is evidence, never a citation');
   const n = (await db.query<{ n: number }>(`SELECT count(*)::int n FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows[0]!.n;
-  assert.equal(n, 0);
+  assert.equal(n, 1);
+});
+
+test('F358: the system prompt asks for an answer to a question and a specific acknowledgement of an entry, and bans the stock lines', () => {
+  assert.match(CONVERSE_SYSTEM, /"question": they are asking you something\. Answer it in your first sentence/);
+  assert.match(CONVERSE_SYSTEM, /"fyi": a journal entry/);
+  assert.match(CONVERSE_SYSTEM, /Always reply with at least one sentence/);
+  assert.match(CONVERSE_SYSTEM, /never "Got it\.", "Kept\."/);
+  assert.doesNotMatch(CONVERSE_SYSTEM, /say nothing/i);
+});
+
+test('F358: a stock acknowledgement from the writer is cut, for every intent, and the reply is still not empty', async () => {
+  for (const line of ['Got it.', 'Kept.', 'Noted.', 'Okay.', 'Thank you for sharing that.', 'Thanks for sharing!', 'Ok, got it.']) {
+    assert.ok(stockAck(line), line);
+    for (const intent of ['fyi', 'question', 'chat'] as const) {
+      const user = await insertUser(db);
+      const r = await converse(user, 'Long day, the demo slipped again', { now, contract, search: async () => [], guard: allSupported, model: async () => ({ data: { intent, sentences: [line] }, usage: u }) });
+      assert.ok(r.reply.trim().length > 0, `${intent}: never silent`);
+      assert.notEqual(r.reply.trim().toLowerCase(), line.toLowerCase());
+      assert.equal(stockAck(r.reply), null, 'the net line is not itself a stock line');
+      assert.match(r.cut[0]!.reason, /stock acknowledgement/);
+    }
+  }
+  for (const fine of ['Take the day.', 'Telling Maya sounds like a weight off.', 'Thanks for telling me about Maya; that took some nerve.']) assert.equal(stockAck(fine), null, fine);
+});
+
+test('#173 thread: with the writer down twice the intent is unknown, so the line claims no action, even for a correction', async () => {
+  for (const text of ['That is wrong, I never said I quit the gym.', 'How am I doing?', 'Went for a run before work.']) {
+    const user = await insertUser(db);
+    let corrected = false;
+    const r = await converse(user, text, { now, contract, search: async () => [], guard: allSupported, model: async () => { throw new Error('down'); },
+      correct: async () => { corrected = true; throw new Error('must not run'); } });
+    assert.equal(r.reply, WRITER_DOWN);
+    assert.equal(r.intent, 'chat');
+    assert.deepEqual(r.used, []);
+    assert.equal(corrected, false);
+    assert.doesNotMatch(r.reply, /taken|read this|kept|changed that|glad you wrote|stays with me|noted/i);
+    assert.match(r.reply, /Nothing has been changed/);
+  }
+});
+
+test('F358: no reply is ever empty, whatever the writer does: no sentences or every sentence cut', async () => {
+  const cases: Array<{ name: string; text: string; model: () => Promise<{ data: { intent?: string; sentences?: string[] }; usage: typeof u }>; intent: string }> = [
+    { name: 'fyi, no sentences', text: 'sending you this article', model: async () => ({ data: { intent: 'fyi', sentences: [] }, usage: u }), intent: 'fyi' },
+    { name: 'question, no sentences', text: 'What did I say about the move?', model: async () => ({ data: { intent: 'question', sentences: [] }, usage: u }), intent: 'question' },
+    { name: 'chat, all cut', text: 'hey', model: async () => ({ data: { intent: 'chat', sentences: ['Be kind to yourself.'] }, usage: u }), intent: 'chat' },
+  ];
+  for (const c of cases) {
+    const user = await insertUser(db);
+    const r = await converse(user, c.text, { now, contract, search: async () => [], guard: allSupported, model: c.model as never });
+    assert.ok(r.reply.trim().length > 0, c.name);
+    assert.equal(r.intent, c.intent, c.name);
+    assert.equal(r.reply, lastWords(r.intent, c.text), c.name);
+    assert.deepEqual(r.used, [], `${c.name}: the net cites nothing`);
+    assert.equal(mappable(r.used), true);
+  }
+  // A question that can't be answered is told so, not acknowledged like an entry.
+  assert.match(lastWords('question', 'x'), /don't know enough|can't answer/);
+});
+
+test('F358: a journal entry gets at most two sentences and at most one question back', async () => {
+  const user = await insertUser(db);
+  const r = await converse(user, 'Today was long. The demo slipped, I argued with Sam about scope, then walked home the long way and felt a bit better by the river, which surprised me a little.', { now, contract, search: async () => [], guard: allSupported,
+    model: async () => ({ data: { intent: 'fyi', sentences: ['The walk by the river doing its work is worth knowing.', 'What was the argument about?', 'How did Sam take it?', 'Will the demo move?'] }, usage: u }) });
+  assert.equal(r.reply, 'The walk by the river doing its work is worth knowing. What was the argument about?');
+  assert.ok(r.cut.some((c) => /second question|budget/.test(c.reason)));
+});
+
+test('F358: every citation a reply carries is one the backend can store; a context line it could not map is never numbered', async () => {
+  const user = await insertUser(db);
+  const p1 = (await db.query<{ id: string }>(`INSERT INTO behavior_patterns (user_id, slug, label, status, grouping_key) VALUES ($1, 'f358-run', 'Skips the Saturday run after a late Friday', 'live', 'f358-run') RETURNING id`, [user])).rows[0]!.id;
+  const live = { ...contract, patterns: [{ ...contract.patterns[0]!, id: p1 }, { ...contract.patterns[0]!, id: '' }] } as typeof contract;
+  const ctx = buildContext(live, [{ kind: 'weird' as never, id: 'x1', snippet: 'something', happened_at: null } as never, { kind: 'fact', id: '', snippet: 'no id', happened_at: null } as never], true);
+  assert.deepEqual(ctx.map((l) => [l.n, l.kind, l.id]), [[1, 'pattern', p1]], 'the empty id and the unknown kind never get a number');
+  for (const k of CITATION_KINDS) assert.ok(BACKEND_KINDS.has(k), `the backend must know "${k}"`);
+  const r = await converse(user, 'Do I usually skip the Saturday run?', { now, contract: live, search: async () => [], guard: allSupported,
+    model: async () => ({ data: { intent: 'question', sentences: ['Yes, after a late Friday you usually do [1].', 'And this one cites nothing real [7].'] }, usage: u }) });
+  assert.deepEqual(r.used, [{ kind: 'pattern', id: p1 }]);
+  assert.equal(mappable(r.used), true);
+  assert.equal(citable({ kind: 'pattern', id: '' }), false);
+  assert.equal(citable({ kind: 'said_today', id: 'x' }), false, 'the brain no longer cites by timestamp');
 });
 
 test('bounded, and restating or stock comfort is cut; its own words never become their material', async () => {

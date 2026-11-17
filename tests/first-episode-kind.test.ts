@@ -88,3 +88,49 @@ test('the onboarding default run calls the podcast dependency with kind first', 
   const { rows } = await db.query<{ generation_type: string }>('SELECT generation_type FROM podcast_episodes WHERE user_id = $1', [userId]);
   assert.deepEqual(rows, [{ generation_type: 'first' }]);
 });
+
+// ── F347 (16 Nov 2026): the first episode is made from their onboarding answers ──
+
+test('F347 v2: a first episode with answers on record and nothing else known is made from the answers, not a quiet week', async () => {
+  const userId = await insertUser(db);
+  await db.query(
+    `INSERT INTO raw_content (user_id, content_type, content, metadata, authorship, processing_status, created_at) VALUES
+       ($1, 'onboarding_answer', 'An app that listens to my week. Slower than I want.', '{"questionKey":"working.on","given":"voice"}', 'self', 'completed', NOW() - INTERVAL '2 minutes'),
+       ($1, 'onboarding_answer', 'Sleeping enough.', '{"questionKey":"struggle","given":"voice"}', 'self', 'completed', NOW() - INTERVAL '1 minute')`,
+    [userId],
+  );
+  const seen: { kinds: string[]; first?: boolean; hypothesesAsked: boolean } = { kinds: [], hypothesesAsked: false };
+  const result = await runPodcastV2({ userId, skipTTS: true, kind: 'first' }, {
+    ...v2Deps,
+    // An inbox synced minutes ago: one machine-labelled pattern, nothing a person would say.
+    gather: async (id) => {
+      const g = await v2Deps.gather(id, new Date());
+      return { ...g, contract: { ...g.contract, patterns: [{ ...g.contract.patterns[0]!, label: 'building — channel' }] } };
+    },
+    hypotheses: async () => { seen.hypothesesAsked = true; return null; },
+    write: async (plan, options) => {
+      seen.kinds = plan.items.map((i) => i.kind);
+      seen.first = options?.listener?.first;
+      assert.deepEqual(options?.rawLabels, ['building — channel']);
+      assert.deepEqual(plan.items.map((i) => (i.facts as { said: string }).said), ['An app that listens to my week. Slower than I want.', 'Sleeping enough.']);
+      return v2Deps.write(plan, options);
+    },
+  });
+  assert.equal(result.outcome, 'made');
+  assert.deepEqual(seen.kinds, ['own_words', 'own_words']);
+  assert.equal(seen.first, true);
+  assert.equal(seen.hypothesesAsked, false, 'no hypothesis call in front of the first episode');
+});
+
+test('F347 v2: a WEEKLY episode with only a machine-labelled pattern is a quiet week, never "building channel"', async () => {
+  const userId = await insertUser(db);
+  const result = await runPodcastV2({ userId, skipTTS: true }, {
+    ...v2Deps,
+    gather: async (id) => {
+      const g = await v2Deps.gather(id, new Date());
+      return { ...g, contract: { ...g.contract, patterns: [{ ...g.contract.patterns[0]!, label: 'building — channel' }] } };
+    },
+    write: async () => { throw new Error('nothing to write'); },
+  });
+  assert.equal(result.outcome, 'quiet_week');
+});
