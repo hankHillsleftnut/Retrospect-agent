@@ -5,7 +5,7 @@
  */
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readGoals, buildEvidence, buildPrompt, GOAL_READ_SYSTEM, type ReadDeps } from '../src/goals/read';
+import { readGoals, buildEvidence, buildPrompt, ambientOn, GOAL_READ_SYSTEM, type ReadDeps } from '../src/goals/read';
 import { countTokens } from '../src/services/token-budget';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
@@ -235,25 +235,82 @@ test('(i) a person with no goals is read when the evidence is enough', async () 
   assert.equal(await countRows(p.user), 1);
 });
 
-test('(j) allowlist: empty or unset is nobody; a person off the list gets 0 calls, 0 spend, 0 rows; deps bypass is for listed ids only', async () => {
+test('(j) Q2: with the flag on, everyone with ambient on is read; no list is needed', async () => {
   const p = await seedPerson('juliet');
-  const q = await seedPerson('kilo');
   process.env.GOAL_READ_USER_IDS = '';
   const h = harness();
-  assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed', 'empty means nobody');
+  assert.equal((await readGoals(p.user, h.deps)).skipped, null, 'an empty list no longer means nobody');
+  const q = await seedPerson('kilo');
   delete process.env.GOAL_READ_USER_IDS;
-  assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed', 'unset means nobody');
-  process.env.GOAL_READ_USER_IDS = ` ${q.user} ,not-a-user`;
-  assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed', 'only listed ids');
+  assert.equal((await readGoals(q.user, h.deps)).skipped, null, 'nor does an unset one');
+  assert.equal(h.calls.model, 2);
+  assert.equal(await countRows(p.user), 1);
+});
+
+test('(j2) Q2: ambient off is not read: 0 calls, 0 spend, 0 rows; turning it back on reads them', async () => {
+  const p = await seedPerson('lima');
+  process.env.GOAL_READ_USER_IDS = '';
+  await db.query(`UPDATE users SET ambient_enabled = false WHERE id = $1`, [p.user]);
+  const h = harness();
+  assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed');
   assert.equal(h.calls.model + h.calls.spend, 0);
   assert.equal(await countRows(p.user), 0);
-  assert.equal((await readGoals(q.user, h.deps)).skipped, null, 'a listed id is read');
-  assert.equal(h.calls.model, 1);
+  await db.query(`UPDATE users SET ambient_enabled = true WHERE id = $1`, [p.user]);
+  assert.equal((await readGoals(p.user, h.deps)).skipped, null);
+});
+
+test('(j3) Q2: the master switch off stops the read for everyone but the extra list', async () => {
+  const p = await seedPerson('mike');
+  const q = await seedPerson('november');
+  process.env.GOAL_READ_USER_IDS = ` ${q.user} ,not-a-user`;
+  process.env.AMBIENT_MASTER = 'off';
+  try {
+    const h = harness();
+    assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed');
+    assert.equal(h.calls.model + h.calls.spend, 0);
+    assert.equal((await readGoals(q.user, h.deps)).skipped, null, 'a listed id is read whatever the switches say');
+    assert.equal(h.calls.model, 1);
+  } finally { delete process.env.AMBIENT_MASTER; }
+});
+
+test('(j4) Q2: GOAL_READ_USER_IDS is an extra list: a listed id is read with their own ambient off; the deps list is for its ids only', async () => {
+  const p = await seedPerson('oscar');
+  const q = await seedPerson('papa');
+  await db.query(`UPDATE users SET ambient_enabled = false WHERE id = ANY($1)`, [[p.user, q.user]]);
+  process.env.GOAL_READ_USER_IDS = p.user;
+  const h = harness();
+  assert.equal((await readGoals(p.user, h.deps)).skipped, null);
+  assert.equal((await readGoals(q.user, h.deps)).skipped, 'not_allowed', 'the list adds only the ids on it');
 
   process.env.GOAL_READ_USER_IDS = '';
-  const he = harness({ extra: { allowUserIds: [p.user] } });
-  assert.equal((await readGoals(p.user, he.deps)).skipped, null, 'eval persona id passed through deps');
-  assert.equal((await readGoals(q.user, { ...he.deps, now: hoursAfter(48) })).skipped, 'not_allowed', 'deps bypass does not widen to other ids');
+  const he = harness({ extra: { allowUserIds: [q.user] } });
+  assert.equal((await readGoals(q.user, he.deps)).skipped, null, 'eval persona id passed through deps');
+  assert.equal((await readGoals(p.user, { ...he.deps, now: hoursAfter(48) })).skipped, 'not_allowed', 'deps bypass does not widen to other ids');
+});
+
+test('(j5) Q2: the flag is still the one switch: off (or anything but "true") reads nobody, ambient on or listed', async () => {
+  const p = await seedPerson('quebec');
+  const h = harness();
+  for (const v of [undefined, 'false', 'TRUE', '1']) {
+    if (v === undefined) delete process.env.ENABLE_GOAL_READ; else process.env.ENABLE_GOAL_READ = v;
+    assert.equal((await readGoals(p.user, h.deps)).skipped, 'off');
+  }
+  assert.equal(h.calls.model + h.calls.spend, 0);
+});
+
+test('(j6) Q2: a switch that cannot be read stops the read with a code (never "on" by default); an unknown person is not read', async () => {
+  const p = await seedPerson('romeo');
+  process.env.GOAL_READ_USER_IDS = '';
+  const h = harness();
+  const failing = new Proxy(supabase, { get: (t, k) => (k === 'from' ? (name: string) => (name === 'users'
+    ? { select: () => ({ eq: () => ({ limit: async () => ({ data: null, error: { code: '57014', message: 'timeout' } }) }) }) }
+    : t.from(name)) : Reflect.get(t, k)) });
+  await assert.rejects(readGoals(p.user, { ...h.deps, db: failing }), (e: Error) => e.name === 'GoalReadError' && e.message === 'db_ambient_57014');
+  assert.equal(h.calls.model + h.calls.spend, 0);
+  assert.equal(await ambientOn('00000000-0000-4000-8000-000000000000', supabase), false);
+  // A database from before the switch existed (migration 141): on, as the rest of the brain treats it.
+  const old = { from: () => ({ select: () => ({ eq: () => ({ limit: async () => ({ data: null, error: { code: '42703' } }) }) }) }) } as unknown as typeof supabase;
+  assert.equal(await ambientOn(p.user, old), true);
 });
 
 test('(k) couldAchieve needs two different known cites; with fewer the line is dropped; it is always listed as a guess', async () => {

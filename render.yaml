@@ -78,6 +78,23 @@ services:
       # same answers. Set "true" to add it back as a daily net.
       - key: ENABLE_QUESTION_RESEARCH
         value: "false"
+      # The goal read (what the Goals tab shows): one Opus call per person per day,
+      # in the 05:00 UTC job and at the end of onboarding. Since Q2 (F390, 16 Nov)
+      # "true" means EVERYONE with ambient on, not a hand-kept list; anything else
+      # (or unset) means nobody. It still needs ENABLE_AGENT_CRONS for the daily
+      # run and ENABLE_ONBOARDING_PIPELINE for the onboarding one, and each read
+      # obeys the per-person daily spend cap. Left to the dashboard on purpose
+      # (sync: false): main auto-deploys, so a value written here would turn the
+      # read on for everyone the moment this merges. The founder sets it.
+      - key: ENABLE_GOAL_READ
+        sync: false
+      # Optional. Comma-separated user ids that are read as well, whatever their
+      # ambient switch (or AMBIENT_MASTER) says. Before Q2 this was the ONLY way
+      # in (it held the founder's own id); now it only adds people. Empty or
+      # unset adds nobody. The weekly "still on it?" goal question
+      # (ENABLE_GOAL_QUESTIONS, not set here) still asks only these ids.
+      - key: GOAL_READ_USER_IDS
+        sync: false
       # Which writer makes the weekly episode. The founder's pick (23 Oct) is
       # EPISODE_PLANNER=v2, the new brain for everyone, but it is NOT set here
       # yet: main now auto-deploys (BR.autodeploy, #148), so a value here is
