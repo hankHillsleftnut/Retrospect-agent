@@ -45,13 +45,13 @@ test('cronsOn never leaks a value or another env key', () => {
   assert.ok(!out.includes('SUPABASE'), 'no other env key in the answer');
 });
 
-test('healthBody answers crons and loops plus the five existing keys, nothing else', () => {
+test('healthBody answers crons and loops, the five existing keys and startedAt (B06), nothing else', () => {
   const body = healthBody(
     { commit: 'abc1234', builtAt: '2026-11-03T00:00:00.000Z' },
     null,
     { ENABLE_MATERIAL_ARRIVALS: 'true', ENABLE_INTEGRATION_RUNTIME: 'true', SUPABASE_KEY: 'SENTINEL' },
   );
-  assert.deepEqual(Object.keys(body).sort(), ['builtAt', 'commit', 'crons', 'db', 'loops', 'status', 'timestamp'].sort());
+  assert.deepEqual(Object.keys(body).sort(), ['builtAt', 'commit', 'crons', 'db', 'loops', 'startedAt', 'status', 'timestamp'].sort());
   assert.equal(body.status, 'ok');
   assert.equal(body.db, 'reachable');
   assert.equal(body.commit, 'abc1234');
