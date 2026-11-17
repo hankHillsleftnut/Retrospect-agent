@@ -89,8 +89,8 @@ const LIVED_FAMILY: Record<string, (thing: string) => string> = {
   social: (t) => `time with ${t}`,
   'communicated with': (t) => `being in touch with ${t}`,
   'mentioned person': (t) => `talking about ${t}`,
-  'self talk': (t) => `how they talk about themselves around ${t}`,
-  'said about self': (t) => `how they talk about themselves around ${t}`,
+  // No form for 'self talk' / 'said about self' (F347): the anchor is one bare token, and "how they
+  // talk about themselves around channel" was read out in the founder's first episode. Not spoken.
   affect: (t) => `feeling ${t}`,
   felt: (t) => `feeling ${t}`,
 };
@@ -233,7 +233,7 @@ export function databaseSpeakIssue(text: string): string | null {
 const TEMPLATED: Array<[RegExp, string]> = [
   [/\bnot once,?\s+(and\s+)?not twice\b/i, '"not once, not twice"'],
   [/\b(but|just|again)\s+over and over\b|\bover and over( again)?[.!]?$/i, '"over and over"'],
-  [/\b(it|this|that)\s+(has|have|had|'s)\s+(come|shown|turned|popped|cropped)\s+up\s+(many|several|a few|a couple of|a number of|countless)\s+times\b/i, '"it has come up many times"'],
+  [/\b(has|have|had|'s|keeps?|kept)\s+(come|coming|shown|showing|turned|popped|cropped)\s+up\s+(so\s+)?(many|several|a few|a couple of|a number of|countless)\s+times\b/i, '"it has come up many times"'],
   [/\b(here'?s|here is|there'?s|there is|and|now for)\s+(a|the|one)\s+(second|third|fourth|next|another|last|final)\s+(thing|one|pattern)\b(\s+that\s+keeps)?/i, '"here\'s a second thing"'],
   [/^(and\s+)?now,?\s+(a|the|one)\s+(quieter|smaller|bigger|louder|softer|harder|lighter|heavier|different|last|final)\s+one\b/i, '"now, a quieter one"'],
   [/\b(something|a thing|one thing|things?)\s+that\s+(keeps?|kept)\s+(showing|coming|turning|popping|cropping)\s+up\s+in\s+your\s+life\b/i, '"something that keeps showing up in your life"'],

@@ -19,6 +19,7 @@ import type { UnderstandingContract } from '../src/understanding/read';
 
 /** The lines he heard, as the script had them. */
 const HEARD = [
+  'The way you talk about yourself around channel has come up many times too.',
   "Let's start with something that keeps showing up in your life: building channel.",
   'It has come up many times.',
   'Not once, not twice, but over and over.',
@@ -36,7 +37,7 @@ const contract = (patterns: UnderstandingContract['patterns']): UnderstandingCon
 // ── raw labels ───────────────────────────────────────────────────────────────
 
 test('F347: a machine label with no lived form has no spoken form at all', () => {
-  for (const label of ['building — channel', 'communicated with around — channel', 'work plan — launch', 'money — invoice', 'consumed or followed — channel', 'building_channel', 'building -- channel']) {
+  for (const label of ['building — channel', 'said about self — channel', 'self talk — channel', 'communicated with around — channel', 'work plan — launch', 'money — invoice', 'consumed or followed — channel', 'building_channel', 'building -- channel']) {
     assert.equal(speakablePattern(label), null, label);
     assert.doesNotMatch(livedPattern(label), /channel|launch|invoice|building|—/, `livedPattern must not leak "${label}"`);
   }
@@ -78,7 +79,7 @@ test('F347: a sentence that reads out a machine label is cut, whatever the write
 
 test('F347: every line he heard is refused', () => {
   for (const line of HEARD) assert.ok(templatedIssue(line) ?? rawLabelIssue(line, ['building — channel']), `should be refused: ${line}`);
-  for (const line of HEARD.slice(0, 4)) assert.ok(spokenIssue(line), `the sentence check itself refuses: ${line}`);
+  for (const line of HEARD.slice(0, 5)) assert.ok(spokenIssue(line), `the sentence check itself refuses: ${line}`);
 });
 
 test('F347: ordinary sentences about a life are not mistaken for filler', () => {
