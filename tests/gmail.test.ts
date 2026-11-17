@@ -28,7 +28,7 @@ test('a page token from an older, unfiltered search is not reused', () => {
 
 // ── Q4 (F390): the first sync reads several pages; every later sync reads one, as before ──
 
-import { syncGmail, backfillPages, isFirstSync, GMAIL_BACKFILL_PAGES_DEFAULT, GMAIL_BACKFILL_PAGES_MAX, GMAIL_PAGE_SIZE } from '../src/connectors/gmail';
+import { stopCode, syncGmail, backfillPages, isFirstSync, GMAIL_BACKFILL_PAGES_DEFAULT, GMAIL_BACKFILL_PAGES_MAX, GMAIL_PAGE_SIZE } from '../src/connectors/gmail';
 import type { ConnectorContext } from '../src/connectors/connector';
 
 const ctx = (cursor: Record<string, unknown> = {}): ConnectorContext => ({ userId: 'u', connectionId: 'c', providerId: 'gmail', cursor, payload: {} });
@@ -144,4 +144,20 @@ test('Q4: the same search and the same fields: subject, people and snippet, neve
   assert.equal(item.contentType, 'gmail');
   assert.equal((item.payload as { body_fetched: boolean }).body_fetched, false);
   assert.equal(item.canonicalText, 'Email: About m1-0\nFrom: a@example.com\nTo: \nSnippet: hello there');
+});
+
+test('L3 (PR #176 review): a backfill that stops on a later page says why, as a code only', async (t) => {
+  const log = t.mock.method(console, 'log', () => {});
+  const events = () => log.mock.calls.map((c) => JSON.parse(String(c.arguments[0])) as Record<string, unknown>).filter((e) => e.event === 'gmail_backfill');
+  // A revoked token on page 2: the job still succeeds with page 1, but the reason is on the log line.
+  await syncGmail(ctx({}), mailbox(20, { failAt: 27, error: 'gmail API request failed (401)' }).getJson, {});
+  await syncGmail(ctx({}), mailbox(20, { failAt: 60 }).getJson, {});
+  await syncGmail(ctx({}), mailbox(3).getJson, {});
+  assert.deepEqual(events().map((e) => [e.stoppedEarly, e.stoppedBy]), [[true, '401'], [true, '429'], [false, undefined]]);
+
+  assert.equal(stopCode(new Error('gmail authorization failed')), '401');
+  assert.equal(stopCode(Object.assign(new Error('x'), { status: 403 })), '403');
+  assert.equal(stopCode(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })), 'ECONNRESET');
+  assert.equal(stopCode(new TypeError('fetch failed: Dear Sam, about the offer')), 'TypeError', 'never the message');
+  assert.equal(stopCode(undefined), 'unknown');
 });

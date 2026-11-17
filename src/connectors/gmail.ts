@@ -120,8 +120,25 @@ async function readPage(context: ConnectorContext, list: MessageList, getJson: G
  * limit, and the page count is capped (backfillPages). If Gmail refuses a request part-way (a 429,
  * or any other failure) once at least one page is in, the backfill stops there: what was read is
  * kept, the cursor stays at the page that failed, and the next scheduled sync picks it up. It is
- * not retried in a loop. A failure on the very first page fails the job, as before.
+ * not retried in a loop. The `gmail_backfill` log line says why it stopped (`stoppedBy`, a code only),
+ * so a revoked token on page 2 is not hidden behind a job that reports success. A failure on the very first page fails the job, as before.
  */
+/**
+ * Why a backfill stopped, as a code only (review of PR #176, L3): an HTTP status when the failure names
+ * one (oauth-http.ts puts it in the message), 429 for a rate limit, 401 for a revoked or disconnected
+ * source, else the error's own code or class name. Never the message: it is not ours to log.
+ */
+export function stopCode(err: unknown): string {
+  const e = (err ?? {}) as { status?: unknown; code?: unknown; name?: unknown; message?: unknown };
+  if (typeof e.status === 'number') return String(e.status);
+  const message = typeof e.message === 'string' ? e.message : '';
+  const status = /\((\d{3})\)/.exec(message)?.[1];
+  if (status) return status;
+  if (/rate limited/i.test(message)) return '429';
+  if (/authorization failed|access token|token refresh/i.test(message)) return '401';
+  return typeof e.code === 'string' && e.code ? e.code : typeof e.name === 'string' && e.name ? e.name : 'unknown';
+}
+
 export async function syncGmail(context: ConnectorContext, getJson: GetJson = oauthJson, env: NodeJS.ProcessEnv = process.env): Promise<ConnectorResult> {
   const first = isFirstSync(context.cursor);
   const maxPages = first ? backfillPages(env) : 1;
@@ -129,6 +146,7 @@ export async function syncGmail(context: ConnectorContext, getJson: GetJson = oa
   let pageToken = pageTokenFor(context.cursor) ?? '';
   let pages = 0;
   let stoppedEarly = false;
+  let stoppedBy: string | undefined;
   while (pages < maxPages) {
     let pageItems: ConnectorResult['items'];
     let next: string;
@@ -139,6 +157,7 @@ export async function syncGmail(context: ConnectorContext, getJson: GetJson = oa
     } catch (err) {
       if (pages === 0) throw err;
       stoppedEarly = true;
+      stoppedBy = stopCode(err);
       break;
     }
     items.push(...pageItems);
@@ -146,7 +165,7 @@ export async function syncGmail(context: ConnectorContext, getJson: GetJson = oa
     pageToken = next;
     if (!next) break;
   }
-  if (first) console.log(JSON.stringify({ event: 'gmail_backfill', pages, messages: items.length, stoppedEarly }));
+  if (first) console.log(JSON.stringify({ event: 'gmail_backfill', pages, messages: items.length, stoppedEarly, ...(stoppedBy ? { stoppedBy } : {}) }));
   return {
     cursorAfter: {
       query: GMAIL_QUERY,
