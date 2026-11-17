@@ -4,6 +4,7 @@ import { readUnderstanding, type UnderstandingContract } from '../understanding/
 import { readClaim, NODE_KINDS, type ClaimResponse, type NodeKind } from '../understanding/claims';
 import { confirmClaim } from '../understanding/verdict';
 import { thirdPersonIssue, toSecondPerson } from '../text/second-person';
+import { composeLetter } from '../understanding/letter';
 
 export interface UnderstandingDeps {
   readUnderstanding: (userId: string) => Promise<UnderstandingContract>;
@@ -20,7 +21,10 @@ const uuid = z.string().uuid();
  * the one write (the verdict) are scoped to the userId in the path (the backend sets it from the token). The
  * answers carry the person's own words; nothing here logs them, only counts.
  *
- * GET /understanding/:userId -> the whole UnderstandingContract (readUnderstanding).
+ * GET /understanding/:userId -> the whole UnderstandingContract (readUnderstanding),
+ * plus `letter: { paragraphs, answerIds }` (add-only, F345): the welcome card's
+ * two short paragraphs about who they are, composed from the same answers with
+ * nothing said twice (understanding/letter.ts). No model call.
  */
 export function makeUnderstandingRouter(deps: Partial<UnderstandingDeps> = {}): Router {
   const d = { ...defaults, ...deps };
@@ -34,7 +38,8 @@ export function makeUnderstandingRouter(deps: Partial<UnderstandingDeps> = {}): 
       const answers = c.answers.map((a) => ({ ...a, question: toSecondPerson(a.question), answer: toSecondPerson(a.answer) }));
       const outside = answers.filter((a) => thirdPersonIssue(a.answer)).length;
       console.log(`[understanding] answers=${c.answers.length} silent=${c.silent.length}${outside ? ` third_person=${outside}` : ''}`);
-      return res.json({ ...c, answers });
+      const letter = composeLetter(answers, c.silent.map((x) => x.domainId));
+      return res.json({ ...c, answers, letter });
     } catch {
       // No message: a database error can carry a row.
       console.error('[understanding] read failed');

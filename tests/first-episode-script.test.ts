@@ -112,7 +112,7 @@ test('F347: the whole of his script, handed back by a writer, makes no episode',
 // ── the first episode is their answers ───────────────────────────────────────
 
 const answers: OwnAnswer[] = [
-  { key: 'name.place', asked: 'what to call them, and where they are based', said: 'Shaurya, in San Francisco.', sourceId: 'a1' },
+  { key: 'name.place', asked: 'what to call them, and where they are based', said: 'Sam, in Lisbon.', sourceId: 'a1' },
   { key: 'working.on', asked: 'what they are working on right now, and how it is going', said: 'An app that listens to my week. It is slower than I want.', sourceId: 'a2' },
   { key: 'on.your.mind', asked: 'what has been taking up most of their head lately', said: 'Whether the first episode feels real.', sourceId: 'a3' },
   { key: 'care.most', asked: 'what they care about most', said: 'My family and doing work I am proud of.', sourceId: 'a4' },
