@@ -87,18 +87,43 @@ export async function embedSources(batch: DbRawContent[], trace: Trace): Promise
       trace.addCost({
         embedding_tokens: toEmbed.reduce((acc, r) => acc + r.content.length / 4, 0),
       });
-      for (let i = 0; i < toEmbed.length; i++) {
-        const vector = vectors[i];
-        if (!vector) continue;
-        await supabase.from(Tables.RAW_CONTENT).update({ embedding: vector }).eq('id', toEmbed[i]!.id);
-        embedded += 1;
-      }
+      embedded += await saveEmbeddings(toEmbed.map((row, i) => ({ id: row.id, userId: row.user_id, embedding: vectors[i] })));
     }
   } catch (err) {
     // Never fail a batch over search hygiene.
     console.warn(`[ingest]     raw embedding failed: ${(err as Error).message}`);
   }
   return embedded;
+}
+
+/** Rows per save call: a vector is about 35 KB of JSON, so a call stays near 1 MB. */
+export const EMBEDDING_SAVE_ROWS = 25;
+
+/**
+ * Saves a batch of vectors (audit C16): one call per EMBEDDING_SAVE_ROWS rows to brain 167's
+ * raw_content_set_embeddings instead of one UPDATE per row (each a 3072-float body and a round trip).
+ * Before 167 is applied, or when a call fails, those rows are saved one by one as before. Answers how
+ * many were saved; a row with no vector is skipped.
+ */
+export async function saveEmbeddings(rows: Array<{ id: string; userId: string; embedding: number[] | null | undefined }>, db: Pick<typeof supabase, 'rpc' | 'from'> = supabase): Promise<number> {
+  const byUser = new Map<string, Array<{ id: string; embedding: number[] }>>();
+  for (const r of rows) {
+    if (!r.embedding) continue;
+    byUser.set(r.userId, [...(byUser.get(r.userId) ?? []), { id: r.id, embedding: r.embedding }]);
+  }
+  let saved = 0;
+  for (const [userId, mine] of byUser) {
+    for (let i = 0; i < mine.length; i += EMBEDDING_SAVE_ROWS) {
+      const part = mine.slice(i, i + EMBEDDING_SAVE_ROWS);
+      const set = await Promise.resolve(db.rpc('raw_content_set_embeddings', { p_user: userId, p_rows: part })).catch(() => ({ data: null, error: { message: 'call failed' } }));
+      if (!set.error && typeof set.data === 'number') { saved += set.data; continue; }
+      for (const r of part) {
+        const { error } = await db.from(Tables.RAW_CONTENT).update({ embedding: r.embedding }).eq('id', r.id);
+        if (!error) saved += 1;
+      }
+    }
+  }
+  return saved;
 }
 
 /**
@@ -116,11 +141,7 @@ export async function embedMissing(userId: string, limit = 200): Promise<number>
     const part = rows.slice(i, i + 50);
     try {
       const vectors = await generateEmbeddings(part.map((r) => r.content.slice(0, 8000)));
-      for (let k = 0; k < part.length; k++) {
-        if (!vectors[k]) continue;
-        const { error } = await supabase.from(Tables.RAW_CONTENT).update({ embedding: vectors[k] }).eq('id', part[k]!.id);
-        if (!error) embedded++;
-      }
+      embedded += await saveEmbeddings(part.map((r, k) => ({ id: r.id, userId, embedding: vectors[k] })));
     } catch (err) {
       console.warn(`[embed-missing] ${(err as Error).message}`);
     }

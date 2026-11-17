@@ -110,26 +110,82 @@ export function assembleContract(userId: string, rows: ContractRows, today: stri
   };
 }
 
+/** PostgREST / Postgres: the function isn't on this database (brain 167 not applied yet). */
+const MISSING_FUNCTION = new Set(['PGRST202', '42883']);
+/** After the function was found missing, the views are read for this long before it is asked for again. */
+export const SCORES_RETRY_MS = 10 * 60_000;
+/** The question bank changes by migration, not by use: one read serves this long (audit C7). */
+export const BANK_TTL_MS = 5 * 60_000;
+
+type Db = typeof supabase;
+type Bank = { domains: ContractRows['domains']; questions: ContractRows['questions'] };
+// Per database client, so a test's fake never sees another's rows.
+const bankCache = new WeakMap<object, { at: number; bank: Promise<Bank> }>();
+const scoresMissing = new WeakMap<object, number>();
+
+type Read = <T>(p: PromiseLike<{ data: unknown; error: { message: string } | null }>, what: string) => Promise<T>;
+const read: Read = async <T>(p: PromiseLike<{ data: unknown; error: { message: string } | null }>, what: string): Promise<T> => {
+  const { data, error } = await p;
+  if (error) throw new Error(`readUnderstanding ${what}: ${error.message}`);
+  return (data ?? []) as T;
+};
+
+/** question_domains and canonical_questions, the same for everyone, read at most once per BANK_TTL_MS. A failed read is not kept. */
+function questionBank(db: Db, nowMs: number): Promise<Bank> {
+  const hit = bankCache.get(db);
+  if (hit && nowMs - hit.at < BANK_TTL_MS) return hit.bank;
+  const bank = Promise.all([
+    read<ContractRows['domains']>(db.from(Tables.QUESTION_DOMAINS).select('id,confidence_floor'), 'domains'),
+    read<ContractRows['questions']>(db.from(Tables.CANONICAL_QUESTIONS).select('id,domain_id,text'), 'questions'),
+  ]).then(([domains, questions]) => ({ domains, questions }));
+  bankCache.set(db, { at: nowMs, bank });
+  bank.catch(() => { if (bankCache.get(db)?.bank === bank) bankCache.delete(db); });
+  return bank;
+}
+
+/**
+ * This person's confidence and coverage (audit C7). Brain 167's understanding_scores starts from their
+ * own answers; the views it replaces here (answer_confidence, domain_coverage) aggregate everyone's
+ * evidence before the user filter applies, on every reply. Until 167 is applied the views are read as
+ * before, and the function is tried again after SCORES_RETRY_MS. Any other error is an error.
+ */
+async function scoresAndCoverage(userId: string, db: Db, nowMs: number): Promise<Pick<ContractRows, 'coverage' | 'scores'>> {
+  const missingAt = scoresMissing.get(db);
+  if (typeof db.rpc === 'function' && !(missingAt !== undefined && nowMs - missingAt < SCORES_RETRY_MS)) {
+    const { data, error } = await db.rpc('understanding_scores', { p_user: userId });
+    if (!error) {
+      scoresMissing.delete(db);
+      const d = (data ?? {}) as { coverage?: unknown; scores?: unknown };
+      if (!Array.isArray(d.coverage) || !Array.isArray(d.scores)) throw new Error('readUnderstanding scores: unexpected answer');
+      return { coverage: d.coverage as ContractRows['coverage'], scores: d.scores as ContractRows['scores'] };
+    }
+    if (!MISSING_FUNCTION.has(String((error as { code?: unknown }).code ?? ''))) throw new Error(`readUnderstanding scores: ${error.message}`);
+    scoresMissing.set(db, nowMs);
+  }
+  const [coverage, scores] = await Promise.all([
+    read<ContractRows['coverage']>(db.from(Tables.DOMAIN_COVERAGE).select('domain_id,label,may_speak').eq('user_id', userId), 'coverage'),
+    read<ContractRows['scores']>(db.from(Tables.ANSWER_CONFIDENCE).select('answer_id,confidence,independent_sources').eq('user_id', userId), 'confidence'),
+  ]);
+  return { coverage, scores };
+}
+
 export async function readUnderstanding(userId: string, db: typeof supabase = supabase, now = new Date()): Promise<UnderstandingContract> {
   const today = now.toISOString().slice(0, 10);
   const since = new Date(now.getTime() - 40 * 864e5).toISOString().slice(0, 10);
-  const q = async <T>(p: PromiseLike<{ data: unknown; error: { message: string } | null }>, what: string): Promise<T> => {
-    const { data, error } = await p;
-    if (error) throw new Error(`readUnderstanding ${what}: ${error.message}`);
-    return (data ?? []) as T;
-  };
-  const [coverage, domains, questions, answers, scores, patterns, whys, goals, summaries, flags] = await Promise.all([
-    q<ContractRows['coverage']>(db.from(Tables.DOMAIN_COVERAGE).select('domain_id,label,may_speak').eq('user_id', userId), 'coverage'),
-    q<ContractRows['domains']>(db.from(Tables.QUESTION_DOMAINS).select('id,confidence_floor'), 'domains'),
-    q<ContractRows['questions']>(db.from(Tables.CANONICAL_QUESTIONS).select('id,domain_id,text'), 'questions'),
+  const q = read;
+  // The real clock for the caches (tests pin `now`).
+  const nowMs = Date.now();
+  // The moves are independent of the rows, so they are read alongside them (audit C6), not after.
+  const [{ coverage, scores }, { domains, questions }, answers, patterns, whys, goals, summaries, flags, m] = await Promise.all([
+    scoresAndCoverage(userId, db, nowMs),
+    questionBank(db, nowMs),
     q<ContractRows['answers']>(db.from(Tables.QUESTION_ANSWERS).select('id,question_id,answer,user_verdict,last_moved_at').eq('user_id', userId).eq('status', 'active'), 'answers'),
-    q<ContractRows['scores']>(db.from(Tables.ANSWER_CONFIDENCE).select('answer_id,confidence,independent_sources').eq('user_id', userId), 'confidence'),
     q<ContractRows['patterns']>(db.from(Tables.BEHAVIOR_PATTERNS).select('id,label,status,episode_promotable,confidence,instance_count,first_seen_at,last_seen_at,trajectory,trajectory_detail').eq('user_id', userId), 'patterns'),
     q<ContractRows['whys']>(db.from(Tables.BEHAVIOR_PATTERN_WHYS).select('id,pattern_id,mechanism,confidence,status').eq('user_id', userId), 'whys'),
     q<ContractRows['goals']>(db.from(Tables.GOALS).select('id,title,description,created_at,is_active').eq('user_id', userId), 'goals'),
     q<DailySummary[]>(db.from(Tables.DAILY_SUMMARIES).select('day,domain,metrics,items,source_ids').eq('user_id', userId).gte('day', since), 'summaries'),
     q<NonNullable<ContractRows['flags']>>(db.from(Tables.LINT_FINDINGS).select('subject_kind,subject_ids,check_id').eq('user_id', userId).eq('resolution', 'open').neq('severity', 'info'), 'lint'),
+    readAnswerMoves(userId, db, now),
   ]);
-  const m = await readAnswerMoves(userId, db, now);
   return assembleContract(userId, { coverage, domains, questions, answers, scores, patterns, whys, goals, summaries, flags }, today, { since: m.since, items: m.moves });
 }

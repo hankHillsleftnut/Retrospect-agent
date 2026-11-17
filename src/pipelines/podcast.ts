@@ -537,40 +537,44 @@ export async function runPodcast(options: PodcastOptions, deps: PodcastDeps = de
     // The trace keeps what was spoken and saved, not the writer's raw draft (#170).
     trace.setFinalScript(script);
 
-    // Title / description / mood
-    const titleDescRes = await deps.titleDesc(
-      EPISODE_TITLE_DESC_SYSTEM_PROMPT,
-      `Theme: "${outlineV2.theme}"\n\nScript preview:\n${script.slice(0, 600)}`
-    );
-    trace.addCost(
-      {
-        openai_tokens_input: titleDescRes.usage.promptTokens,
-        openai_tokens_output: titleDescRes.usage.completionTokens,
-      },
-      config.openai.chatModel
-    );
-    const titleDesc = titleDescRes.data;
-
-    // Summary (will be embedded and saved)
-    const summaryRes = await deps.summarise(
-      EPISODE_SUMMARY_SYSTEM_PROMPT,
-      `Theme: ${outlineV2.theme}\n\nScript:\n${script}`
-    );
-    trace.addCost(
-      {
-        openai_tokens_input: summaryRes.usage.promptTokens,
-        openai_tokens_output: summaryRes.usage.completionTokens,
-      },
-      config.openai.chatModel
-    );
-    const summary = summaryRes.text.trim();
-    trace.setEpisodeSummary(summary);
-
     // Pick persona
     let persona: VoicePersona = options.persona ?? 'thoughtful_friend';
     if (!options.persona && ctx.user?.voice_persona && ctx.user.voice_persona in VOICE_PERSONAS) {
       persona = ctx.user.voice_persona as VoicePersona;
     }
+
+    // The title and the summary each need only the script, so they are made together (audit C17).
+    // The audio waits for both (PR #174 review L1): it is the one paid step that is thrown away when
+    // the episode fails, so it never starts until the title and summary are in. If either fails the
+    // episode fails as before, once both have settled; what the one that answered cost is still counted.
+    const [titled, summarised] = await Promise.allSettled([
+      // Title / description / mood
+      deps.titleDesc(
+        EPISODE_TITLE_DESC_SYSTEM_PROMPT,
+        `Theme: "${outlineV2.theme}"\n\nScript preview:\n${script.slice(0, 600)}`
+      ),
+      // Summary (will be embedded and saved)
+      deps.summarise(
+        EPISODE_SUMMARY_SYSTEM_PROMPT,
+        `Theme: ${outlineV2.theme}\n\nScript:\n${script}`
+      ),
+    ]);
+    for (const r of [titled, summarised]) {
+      if (r.status !== 'fulfilled') continue;
+      trace.addCost(
+        {
+          openai_tokens_input: r.value.usage.promptTokens,
+          openai_tokens_output: r.value.usage.completionTokens,
+        },
+        config.openai.chatModel
+      );
+    }
+    // The first failure, in the order the steps used to run.
+    if (titled.status === 'rejected') throw titled.reason;
+    if (summarised.status === 'rejected') throw summarised.reason;
+    const titleDesc = titled.value.data;
+    const summary = summarised.value.text.trim();
+    trace.setEpisodeSummary(summary);
 
     // TTS: the object path is what is kept; the public URL only for app versions before X07 (BEA.7).
     let audioPath: string | null = null;

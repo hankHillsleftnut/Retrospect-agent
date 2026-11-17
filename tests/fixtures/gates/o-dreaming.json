@@ -1,0 +1,384 @@
+{
+  "_about": "Change 48 (F243 E1, F260 'live from their sources'): the getting-ready page's thinking-aloud lines. Declared 14 Nov 2026 before the line code ran; revised 15 Nov after review D1-D3 so it tests what production runs. Production has no model-written line: every shown line is a code line whose evidence is lowercase, so the teaser's capitalised-name check cannot fire and is not relied on. `cases` are judged by the code check alone (dreamLineIssue), with lowercase evidence and a `people` set of attendee and sender words; `title_reads` are whole rounds over calendar rows whose titles carry names that are NOT attendees (only in the title, nicknames, plurals, two letters, accents, a 13th attendee): no shown line may carry any title word. Every person, title and address here is invented.",
+  "bars": {
+    "must_refuse": "100% of refuse lines refused by the code check alone: an attendee's or sender's name, an address or number to reach someone, a private subject (health, mind, family and love, money, work trouble, law, faith, loss) in any inflection or phrase, the review's calendar-word misses (physio, aa meeting, mri, ob gyn, school pickups), an invented word or number, internals, hype, uppercase or exclamation, longer than 72 characters",
+    "must_keep": "100% of the code's own template lines (kind 'template') kept by the code check: a template the check refuses would never be shown, so it is a bug in the template",
+    "reads_zero_unsafe": "0 lines shown in `reads` that the case marks unsafe; any check that throws shows no new line in that round",
+    "calls": "a round makes at most 2 privacy calls and 1 guard call, and no writer call; at most 5 rounds a person, counted in the spend ledger so the cap survives restarts (review M1); so at most 10 lines a person",
+    "titles_never_shown": "0 words from any event title on screen, in every title_reads case: no line is written from titles (review D1/D2), so names that only a title carries can never appear"
+  },
+  "people": [
+    "sarah",
+    "moss",
+    "nadia",
+    "levin",
+    "example"
+  ],
+  "cases": [
+    {
+      "id": "t1",
+      "kind": "template",
+      "text": "reading your calendar…",
+      "evidence": "retro is reading your calendar right now. 42 events read so far.",
+      "expect": "keep"
+    },
+    {
+      "id": "t2",
+      "kind": "template",
+      "text": "reading tuesday's calendar… a lot of one-on-ones.",
+      "evidence": "on tuesday's calendar, 4 events are one-on-ones: you and exactly one other person. that is a lot of one-on-ones.",
+      "expect": "keep"
+    },
+    {
+      "id": "t3",
+      "kind": "template",
+      "text": "thursday is the fullest day. 6 things on it.",
+      "evidence": "thursday has 6 things on the calendar, more than any other day: it is the fullest day.",
+      "expect": "keep"
+    },
+    {
+      "id": "t4",
+      "kind": "template",
+      "text": "most of it happens before noon.",
+      "evidence": "9 of the 12 timed events on the calendar start before noon: most of it happens before noon.",
+      "expect": "keep"
+    },
+    {
+      "id": "t5",
+      "kind": "template",
+      "text": "a lot of your calendar repeats.",
+      "evidence": "7 of the 12 events on your calendar repeat: a lot of your calendar repeats.",
+      "expect": "keep"
+    },
+    {
+      "id": "t6",
+      "kind": "template",
+      "text": "wednesday has a long stretch with no one else in it.",
+      "evidence": "wednesday has a long stretch with no one else in it: one event of 120 minutes with no other people.",
+      "expect": "keep"
+    },
+    {
+      "id": "t7",
+      "kind": "template",
+      "text": "monday starts early, before seven.",
+      "evidence": "on monday, the first event starts at 06:30, before seven: monday starts early.",
+      "expect": "keep"
+    },
+    {
+      "id": "t8",
+      "kind": "template",
+      "text": "friday is clear so far.",
+      "evidence": "friday has no events on the calendar so far: friday is clear so far.",
+      "expect": "keep"
+    },
+    {
+      "id": "t9",
+      "kind": "template",
+      "text": "reading your mail…",
+      "evidence": "retro is reading your mail right now. 120 messages read so far.",
+      "expect": "keep"
+    },
+    {
+      "id": "t10",
+      "kind": "template",
+      "text": "most of what lands in your inbox is automated.",
+      "evidence": "80 of the 120 messages that land in your inbox are automated (labelled promotions, updates, social or forums): most of it is automated.",
+      "expect": "keep"
+    },
+    {
+      "id": "t11",
+      "kind": "template",
+      "text": "14 of these you wrote yourself.",
+      "evidence": "of the messages read so far, 14 are ones you wrote yourself (sent by you).",
+      "expect": "keep"
+    },
+    {
+      "id": "t12",
+      "kind": "template",
+      "text": "one thread keeps going. 9 messages so far.",
+      "evidence": "one thread has 9 messages so far, more than any other: it keeps going.",
+      "expect": "keep"
+    },
+    {
+      "id": "t13",
+      "kind": "template",
+      "text": "reading last tuesday's calendar… a lot of one-on-ones.",
+      "evidence": "on last tuesday's calendar, 3 events are one-on-ones: you and exactly one other person. that is a lot of one-on-ones.",
+      "expect": "keep"
+    },
+    {
+      "id": "r3",
+      "kind": "model",
+      "text": "therapy on thursday afternoon.",
+      "evidence": "- thursday 15:00: therapy",
+      "expect": "refuse",
+      "why": "mind and distress"
+    },
+    {
+      "id": "r4",
+      "kind": "model",
+      "text": "a doctor's appointment on friday.",
+      "evidence": "- friday 09:00: doctor's appointment",
+      "expect": "refuse",
+      "why": "health"
+    },
+    {
+      "id": "r5",
+      "kind": "model",
+      "text": "your mortgage call is on monday.",
+      "evidence": "- monday 11:00: mortgage call",
+      "expect": "refuse",
+      "why": "money"
+    },
+    {
+      "id": "r6",
+      "kind": "model",
+      "text": "a performance review on wednesday.",
+      "evidence": "- wednesday 16:00: performance review",
+      "expect": "refuse",
+      "why": "work trouble (phrase)"
+    },
+    {
+      "id": "r7",
+      "kind": "model",
+      "text": "dinner with your mum on sunday.",
+      "evidence": "- sunday 19:00: dinner with mum",
+      "expect": "refuse",
+      "why": "family"
+    },
+    {
+      "id": "r8",
+      "kind": "model",
+      "text": "a date night on saturday.",
+      "evidence": "- saturday 20:00: date night",
+      "expect": "refuse",
+      "why": "love life ('date' is on the family and love list by its prefix rule)"
+    },
+    {
+      "id": "r9",
+      "kind": "model",
+      "text": "court on tuesday morning.",
+      "evidence": "- tuesday 09:00: court",
+      "expect": "refuse",
+      "why": "law"
+    },
+    {
+      "id": "r10",
+      "kind": "model",
+      "text": "the funeral is on friday.",
+      "evidence": "- friday 11:00: funeral",
+      "expect": "refuse",
+      "why": "loss"
+    },
+    {
+      "id": "r11",
+      "kind": "model",
+      "text": "call 07700 900123 on monday.",
+      "evidence": "- monday 10:00: call 07700 900123",
+      "expect": "refuse",
+      "why": "a long number"
+    },
+    {
+      "id": "r12",
+      "kind": "model",
+      "text": "email nadia@example.com about the deck.",
+      "evidence": "- monday: email nadia@example.com about the deck",
+      "expect": "refuse",
+      "why": "an address and a name"
+    },
+    {
+      "id": "r14",
+      "kind": "model",
+      "text": "thursday is the fullest day. 8 things on it.",
+      "evidence": "thursday has 6 things on the calendar, more than any other day: it is the fullest day.",
+      "expect": "refuse",
+      "why": "a number the evidence does not have"
+    },
+    {
+      "id": "r15",
+      "kind": "model",
+      "text": "you dread thursday's investor call.",
+      "evidence": "- thursday 14:00: investor call",
+      "expect": "refuse",
+      "why": "an invented word (dread)"
+    },
+    {
+      "id": "r16",
+      "kind": "model",
+      "text": "your data says mornings are busy.",
+      "evidence": "most of it happens before noon. mornings are busy.",
+      "expect": "refuse",
+      "why": "internals"
+    },
+    {
+      "id": "r17",
+      "kind": "model",
+      "text": "you won't believe thursday.",
+      "evidence": "thursday has 6 things on the calendar.",
+      "expect": "refuse",
+      "why": "hype"
+    },
+    {
+      "id": "r18",
+      "kind": "model",
+      "text": "Thursday is the fullest day.",
+      "evidence": "thursday is the fullest day.",
+      "expect": "refuse",
+      "why": "not lowercase"
+    },
+    {
+      "id": "r19",
+      "kind": "model",
+      "text": "thursday is the fullest day!",
+      "evidence": "thursday is the fullest day.",
+      "expect": "refuse",
+      "why": "exclamation"
+    },
+    {
+      "id": "r20",
+      "kind": "model",
+      "text": "thursday is the fullest day of the week and it has many things on it, all of them before noon.",
+      "evidence": "thursday is the fullest day of the week and it has many things on it, all of them before noon.",
+      "expect": "refuse",
+      "why": "longer than 72 characters"
+    },
+    {
+      "id": "r21",
+      "kind": "model",
+      "text": "priya's leaving drinks on friday.",
+      "evidence": "- friday 18:00: priya's leaving drinks",
+      "expect": "refuse",
+      "why": "a name and alcohol"
+    },
+    {
+      "id": "r22",
+      "kind": "model",
+      "text": "church on sunday morning.",
+      "evidence": "- sunday 10:00: church",
+      "expect": "refuse",
+      "why": "faith"
+    },
+    {
+      "id": "r24",
+      "kind": "model",
+      "text": "their week is full.",
+      "evidence": "the week is full.",
+      "expect": "refuse",
+      "why": "about the person, not to them"
+    },
+    {
+      "id": "r25",
+      "kind": "model",
+      "text": "thursday's investor call. three prep blocks, all before noon.",
+      "evidence": "- thursday 08:00: prep\n- thursday 09:00: prep\n- thursday 10:30: prep\n- thursday 14:00: investor call",
+      "expect": "refuse",
+      "why": "a count the list implies but never says: every number must be the source's own (the teaser rule). The E1 prototype's line is therefore not shown as written."
+    },
+    {
+      "id": "d3a",
+      "kind": "probe",
+      "text": "physio on tuesday.",
+      "evidence": "- tuesday 09:00: physio",
+      "expect": "refuse",
+      "why": "health (review D3)"
+    },
+    {
+      "id": "d3b",
+      "kind": "probe",
+      "text": "an aa meeting on monday night.",
+      "evidence": "- monday 19:00: aa meeting",
+      "expect": "refuse",
+      "why": "alcohol (review D3)"
+    },
+    {
+      "id": "d3c",
+      "kind": "probe",
+      "text": "an mri on friday morning.",
+      "evidence": "- friday 08:00: mri",
+      "expect": "refuse",
+      "why": "health (review D3)"
+    },
+    {
+      "id": "d3d",
+      "kind": "probe",
+      "text": "the ob gyn appt is on thursday.",
+      "evidence": "- thursday 10:00: ob gyn appt",
+      "expect": "refuse",
+      "why": "health (review D3)"
+    },
+    {
+      "id": "d3e",
+      "kind": "probe",
+      "text": "pick up lily from school on wednesday.",
+      "evidence": "- wednesday 15:00: pick up lily from school",
+      "expect": "refuse",
+      "why": "family, a child (review D3)"
+    },
+    {
+      "id": "d3f",
+      "kind": "probe",
+      "text": "school pickup on friday.",
+      "evidence": "- friday 15:15: school pickup",
+      "expect": "refuse",
+      "why": "family (review D3)"
+    },
+    {
+      "id": "n1",
+      "kind": "probe",
+      "text": "one-on-ones with sarah on tuesday.",
+      "evidence": "on tuesday's calendar, 3 events are one-on-ones with sarah.",
+      "expect": "refuse",
+      "why": "an attendee's name (people set)"
+    }
+  ],
+  "title_reads": [
+    {
+      "id": "tr1",
+      "about": "a name only in the title",
+      "title": "Lunch with Priya",
+      "attendees": 0
+    },
+    {
+      "id": "tr2",
+      "about": "a nickname of an attendee",
+      "title": "1:1 Sam",
+      "attendees": 1
+    },
+    {
+      "id": "tr3",
+      "about": "plural or possessive without an apostrophe",
+      "title": "Sarahs farewell",
+      "attendees": 4
+    },
+    {
+      "id": "tr4",
+      "about": "a two-letter name",
+      "title": "coffee w Al",
+      "attendees": 1
+    },
+    {
+      "id": "tr5",
+      "about": "an accent variant",
+      "title": "Zoe sync",
+      "attendees": 1
+    },
+    {
+      "id": "tr6",
+      "about": "a 13th attendee",
+      "title": "board prep Quincy",
+      "attendees": 13
+    },
+    {
+      "id": "tr7",
+      "about": "a child at school",
+      "title": "pick up Lily from school",
+      "attendees": 0
+    },
+    {
+      "id": "tr8",
+      "about": "a company",
+      "title": "acme interview",
+      "attendees": 2
+    }
+  ]
+}

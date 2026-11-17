@@ -7,7 +7,8 @@
 
 import { supabase } from '../db/supabase';
 import { config } from '../config';
-import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
+import { claudeJsonCompletion, JsonReplyError, type ClaudeUsage } from '../services/anthropic';
+import { writerThinking } from '../notifications/teaser';
 import { searchPerson } from '../search/search';
 import type { ClaimKind } from '../brain/lineage';
 import { applyCorrection } from './apply';
@@ -21,6 +22,20 @@ export const TARGET_SYSTEM = `The person is talking about what their personal br
 Decide whether what they said is a correction: that one of these is wrong, or no longer true. Praise, requests and new information are not corrections.
 If it is, pick the one claim their words clearly refer to. If two could fit, or none clearly does, set "sure" to false.
 Reply with the JSON object only, no reasoning before or after it: {"correction": true, "target": <number or null>, "sure": true|false}`;
+
+/**
+ * The most the correction reader may answer with (B202, audit C3). Its answer is one small JSON object,
+ * about 30 tokens. It was capped at 120 with the model's thinking left on, and thinking counts against
+ * the cap, so the answer almost never fit and a correction fell to "which did you mean". Now the model
+ * is asked not to think first (`writerThinking`, as the teaser does) and the cap leaves room for one that
+ * thinks anyway. Only what is written is billed.
+ */
+export const TARGET_MAX_TOKENS = 1000;
+/** Pure: the correction reader's request settings for this model. */
+export function targetOptions(model: string): { model: string; maxTokens: number; thinking?: { type: string } } {
+  const thinking = writerThinking(model);
+  return { model, maxTokens: TARGET_MAX_TOKENS, ...(thinking ? { thinking } : {}) };
+}
 
 /** What the words could be about: matching facts and answers, plus live patterns. */
 export async function correctionCandidates(userId: string, text: string, options: { db?: typeof supabase; search?: typeof searchPerson } = {}): Promise<Candidate[]> {
@@ -49,16 +64,23 @@ export async function ownWordsBehind(userId: string, target: { kind: ClaimKind; 
 
 /** Read a possible correction; apply it only when the target is unambiguous. */
 export async function handleCorrection(userId: string, text: string, options: { model?: Model; candidates?: Candidate[]; dryRun?: boolean; ownWords?: typeof ownWordsBehind } = {}): Promise<CorrectionResult> {
-  const model = options.model ?? ((s, p) => claudeJsonCompletion<Pick>(s, p, { model: config.anthropic.writerModel, maxTokens: 120 }));
+  const model = options.model ?? ((s, p) => claudeJsonCompletion<Pick>(s, p, targetOptions(config.anthropic.writerModel)));
   const candidates = options.candidates ?? await correctionCandidates(userId, text);
   const zero = { inputTokens: 0, outputTokens: 0 };
   if (!candidates.length) return { outcome: 'confirm', candidates: [], usage: zero };
 
   const prompt = `THEY SAID: ${text}\n\nWHAT THE BRAIN BELIEVES\n${candidates.map((c) => `[${c.n}] ${c.text}`).join('\n')}`;
-  // A malformed reply is retried once; if it fails again we ask, never guess.
-  const reply = await model(TARGET_SYSTEM, prompt).catch(() => model(TARGET_SYSTEM, prompt)).catch(() => null);
-  if (!reply) return { outcome: 'confirm', candidates: candidates.slice(0, 3), usage: zero };
-  const { data, usage } = reply;
+  // A malformed reply is retried once; if it fails again we ask, never guess. A paid call whose answer
+  // could not be read still counts (audit C3: these were recorded as zero, so the spend cap never saw them).
+  const wasted = { inputTokens: 0, outputTokens: 0 };
+  const ask = () => model(TARGET_SYSTEM, prompt).catch((err) => {
+    if (err instanceof JsonReplyError) { wasted.inputTokens += err.usage.inputTokens; wasted.outputTokens += err.usage.outputTokens; }
+    throw err;
+  });
+  const reply = await ask().catch(() => ask()).catch(() => null);
+  if (!reply) return { outcome: 'confirm', candidates: candidates.slice(0, 3), usage: wasted };
+  const data = reply.data;
+  const usage = { inputTokens: reply.usage.inputTokens + wasted.inputTokens, outputTokens: reply.usage.outputTokens + wasted.outputTokens };
   if (data.correction !== true) return { outcome: 'not_a_correction', usage };
   const target = candidates.find((c) => c.n === Number(data.target));
   if (!target || data.sure !== true) return { outcome: 'confirm', candidates: target ? [target, ...candidates.filter((c) => c !== target)].slice(0, 3) : candidates.slice(0, 3), usage };

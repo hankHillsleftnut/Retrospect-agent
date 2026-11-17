@@ -66,6 +66,7 @@ export async function runPromoter(options: {
   // one upload share an id and onePerSource() counts them once. See promoter.ts.
   const contentKeyByRow = await contentKeys(
     (rows ?? []).map((r: any) => r.metadata?.raw_content_id).filter(Boolean) as string[],
+    options.userId,
   );
 
   const facts: FactForPromotion[] = (rows ?? []).map((r: any) => ({
@@ -227,19 +228,31 @@ export async function runPromoter(options: {
  * cannot be read is simply absent from the map, and its fact falls back to the
  * row id -- the old behaviour -- rather than failing the run.
  *
- * At scale this should read a stored content hash instead of the full text;
- * raw_content.dedup_key (migration 117) is that hash for new rows once the
- * historical ones are backfilled.
+ * The hash is computed where the text is (brain 167's raw_content_hashes, audit C14): the same sha256
+ * the brain computed, without sending every source's full text here only to hash it (tens of MB for a
+ * person with a mailbox). Before 167 is applied, or if a chunk's call fails, that chunk is read and hashed
+ * here as before. (raw_content.dedup_key, migration 117, is not this hash: it differs by kind of content.)
  */
-async function contentKeys(rawContentIds: string[]): Promise<Map<string, string>> {
+export async function contentKeys(rawContentIds: string[], userId: string, db: Pick<typeof supabase, 'rpc' | 'from'> = supabase): Promise<Map<string, string>> {
   const keys = new Map<string, string>();
   const ids = [...new Set(rawContentIds)];
   const CHUNK = 150;
+  let inDatabase = true;
   for (let i = 0; i < ids.length; i += CHUNK) {
-    const { data, error } = await supabase
+    const part = ids.slice(i, i + CHUNK);
+    if (inDatabase) {
+      const hashed = await Promise.resolve(db.rpc('raw_content_hashes', { p_user: userId, p_ids: part })).catch(() => ({ data: null, error: { message: 'call failed' } }));
+      if (!hashed.error && hashed.data && typeof hashed.data === 'object' && !Array.isArray(hashed.data)) {
+        for (const [id, key] of Object.entries(hashed.data as Record<string, unknown>)) if (typeof key === 'string') keys.set(id, key);
+        continue;
+      }
+      // Not on this database yet (or unreachable): the rest of this run reads the text.
+      inDatabase = false;
+    }
+    const { data, error } = await db
       .from(Tables.RAW_CONTENT)
       .select('id,content')
-      .in('id', ids.slice(i, i + CHUNK));
+      .in('id', part);
     if (error) {
       console.warn(`[promoter] could not read source content for de-duplication: ${error.message}`);
       continue;

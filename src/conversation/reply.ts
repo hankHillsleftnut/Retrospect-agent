@@ -11,7 +11,8 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { config } from '../config';
-import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
+import { claudeJsonCompletion, JsonReplyError, type ClaudeUsage } from '../services/anthropic';
+import { writerThinking } from '../notifications/teaser';
 import { usageLines } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
 import { searchPerson, type SearchHit } from '../search/search';
@@ -62,6 +63,23 @@ export function tombstoneBlock(marks: ForgottenMark[]): { block: string; gists: 
 
 
 export const WORKING_MEMORY_HOURS = 18;
+
+/**
+ * The most the reply writer may answer with (B202, audit C3). A reply is at most six short sentences
+ * of JSON, about 300 tokens. It was capped at 500 with the model's thinking left on: thinking is billed
+ * as output and counts against the cap (the teaser measured 440 to 550 thinking tokens on a 40-token
+ * answer, notifications/teaser.ts), so replies were cut off mid-JSON, retried, and fell to the fixed
+ * line ("reply failed twice"). Two changes, both needed: the writer is asked not to think before a
+ * few sentences (`writerThinking`, the same switch the teaser uses), and the cap leaves room for a
+ * model that thinks anyway (one `writerThinking` does not list keeps its default). Only what is
+ * written is billed, so a higher cap costs nothing on a normal reply.
+ */
+export const REPLY_MAX_TOKENS = 2000;
+/** Pure: the reply writer's request settings for this model. */
+export function replyWriterOptions(model: string): { model: string; maxTokens: number; thinking?: { type: string } } {
+  const thinking = writerThinking(model);
+  return { model, maxTokens: REPLY_MAX_TOKENS, ...(thinking ? { thinking } : {}) };
+}
 
 export const CONVERSE_SYSTEM = `You are a calm, specific companion the person talks to during their day. You know them only through the numbered CONTEXT and what they just wrote.
 First use common sense to decide what their new message is:
@@ -243,7 +261,7 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
 export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
-  const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, { model: config.anthropic.writerModel, maxTokens: 500 }));
+  const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, replyWriterOptions(config.anthropic.writerModel)));
   const zero = { inputTokens: 0, outputTokens: 0 };
   // The real clock, not `now` (tests pin `now`): the deadline is about how long this run takes.
   const deadlineMs = options.deadlineMs ?? CONVERSE_DEADLINE_MS;
@@ -253,7 +271,9 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const spent = { writer: { ...zero }, guard: { ...zero } };
   const running: Promise<unknown>[] = [];
   const track = <T extends { usage: ClaudeUsage }>(p: Promise<T>, k: 'writer' | 'guard'): Promise<T> => {
-    const counted = p.then((v) => { spent[k].inputTokens += v.usage.inputTokens; spent[k].outputTokens += v.usage.outputTokens; return v; });
+    const add = (u: ClaudeUsage) => { spent[k].inputTokens += u.inputTokens; spent[k].outputTokens += u.outputTokens; };
+    // A paid call whose answer had no usable JSON is spending too (audit C3: a cut-off reply was free to the cap).
+    const counted = p.then((v) => { add(v.usage); return v; }, (err) => { if (err instanceof JsonReplyError) add(err.usage); throw err; });
     running.push(counted.catch(() => undefined));
     return counted;
   };
@@ -327,13 +347,26 @@ export async function converse(userId: string, text: string, options: { now?: Da
 
   async function reply(): Promise<ConverseResult> {
   const theyAsked = asks(text);
-  const contract = options.contract ?? await readUnderstanding(userId, db);
   // Their message was just saved; it is not context about itself.
   const thisRaw = (raw as { id: string } | null)?.id;
-  const found = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
-  // Search returns no trust, so each item's is looked up here (#170). A lookup that fails leaves it unknown, and unknown stays out.
-  const trustOf = await (options.trustOf ?? trustOfItems)(found.filter((h) => h.kind === 'item').map((h) => h.id)).catch(() => new Map<string, string>());
-  const hits = found.map((h) => (h.kind === 'item' ? { ...h, trust: trustOf.get(h.id) ?? null } : h));
+  // The three reads are independent, so they run together (audit C6), the search first: it embeds the
+  // message, the slowest step. Each keeps its own failure rule: a failed search is no hits, a failed
+  // tombstone read shows nothing, a failed understanding read fails the reply as before.
+  const searching = (async () => {
+    const found = (await (options.search ?? searchPerson)(userId, text, { limit: 12 }).catch(() => [] as SearchHit[])).filter((h) => h.id !== thisRaw);
+    // Search returns no trust, so each item's is looked up here (#170). A lookup that fails leaves it unknown, and unknown stays out.
+    const items = found.filter((h) => h.kind === 'item').map((h) => h.id);
+    const trustOf = await (options.trustOf ?? trustOfItems)(items).catch(() => new Map<string, string>());
+    return found.map((h) => (h.kind === 'item' ? { ...h, trust: trustOf.get(h.id) ?? null } : h));
+  })();
+  // F265: what they removed, read-only. A failed read shows nothing (the reply never depends on it).
+  const readingMarks: Promise<ForgottenMark[]> = options.tombstones ? Promise.resolve(options.tombstones) : (async () => {
+    try {
+      const { data } = await db.from(Tables.USER_UNDERSTANDING).select('document').eq('user_id', userId).order('version', { ascending: false }).limit(1).maybeSingle();
+      return forgottenOf((data as { document?: { forgotten?: unknown } } | null)?.document);
+    } catch { return []; }
+  })();
+  const [contract, hits, marks] = await Promise.all([options.contract ?? readUnderstanding(userId, db), searching, readingMarks]);
   // What they said earlier is their own words, so it can be cited like anything else. Retro's own
   // turns are never numbered here: its words are not evidence about them (migration 150).
   const ctx = [...buildContext(contract, hits, theyAsked)];
@@ -347,13 +380,6 @@ export async function converse(userId: string, text: string, options: { now?: Da
     for (const t of turns) if (t.role === 'person' && t.raw_content_id && t.raw_content_id !== thisRaw && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'entry', id: t.raw_content_id, text: `(they said today) ${t.text}` });
   }
   const budget = sentenceBudget(text);
-  // F265: what they removed, read-only. A failed read shows nothing (the reply never depends on it).
-  const marks = options.tombstones ?? await (async () => {
-    try {
-      const { data } = await db.from(Tables.USER_UNDERSTANDING).select('document').eq('user_id', userId).order('version', { ascending: false }).limit(1).maybeSingle();
-      return forgottenOf((data as { document?: { forgotten?: unknown } } | null)?.document);
-    } catch { return []; }
-  })();
   const removed = tombstoneBlock(marks);
 
   // The new message is named on its own: turn order in the history can tie, and replying to the wrong one is the worst kind of forgetting.

@@ -11,6 +11,38 @@ import { decorateWithSourceIntelligence } from '../integrations/source-intellige
 const STALE_PROCESSING_MS = 20 * 60 * 1000;
 const DISCONNECTED = 'Connection is disconnected';
 
+/** How many items of one batch are stored at once. */
+export const ITEM_CONCURRENCY = 4;
+
+/**
+ * Runs `store` over the items, at most `limit` at a time, and answers in the items' order. Items that
+ * share a key are one lane: they run one after another, in order. A lane that throws rejects the whole
+ * call once the lanes already running have settled (nothing is left running behind the caller).
+ */
+export async function storeItems<T, R>(items: T[], store: (item: T) => Promise<R>, keyOf: (item: T) => string, limit = ITEM_CONCURRENCY): Promise<R[]> {
+  const lanes = new Map<string, number[]>();
+  items.forEach((item, i) => {
+    const key = keyOf(item);
+    lanes.set(key, [...(lanes.get(key) ?? []), i]);
+  });
+  const queue = [...lanes.values()];
+  const out = new Array<R>(items.length);
+  let failed = false;
+  let failure: unknown;
+  const worker = async () => {
+    for (let lane = queue.shift(); lane && !failed; lane = queue.shift()) {
+      for (const i of lane) {
+        if (failed) return;
+        try { out[i] = await store(items[i]!); }
+        catch (err) { if (!failed) { failed = true; failure = err; } return; }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, queue.length)) }, worker));
+  if (failed) throw failure;
+  return out;
+}
+
 export async function processIntegrationBatch(
   input: ProcessIntegrationBatchInput
 ): Promise<ProcessIntegrationBatchResult> {
@@ -77,7 +109,13 @@ export async function processIntegrationBatch(
   let ingestionTraceId: string | null = null;
 
   try {
-    for (const originalItem of input.items) {
+    // Items are stored a few at a time (audit C16): each is its own RPC and round trip, and they
+    // ran one after another (6 to 15 s per 150). Two items for the same provider object keep their
+    // order (the second must see the first), and the tallies are folded in the batch's order, so the
+    // result is what the one-by-one loop gave.
+    type Stored = { item_created?: boolean; content_changed?: boolean; raw_content_id?: string | null; source_item_id?: string | null };
+    type Outcome = { failure: { providerObjectId: string; error: string }; result: null } | { failure: null; result: Stored };
+    const outcomes = await storeItems(input.items, async (originalItem): Promise<Outcome> => {
       const item = decorateWithSourceIntelligence(input.providerId, originalItem);
       const { data, error } = await supabase.rpc('ingest_integration_source_item', {
         p_user_id: input.userId,
@@ -102,17 +140,8 @@ export async function processIntegrationBatch(
       });
       const result = Array.isArray(data) ? data[0] : null;
       if (error || !result) {
-        failures.push({
-          providerObjectId: item.providerObjectId,
-          error: error?.message ?? 'source item ingestion returned no result',
-        });
-        continue;
+        return { failure: { providerObjectId: item.providerObjectId, error: error?.message ?? 'source item ingestion returned no result' }, result: null };
       }
-      if (result.item_created) created++;
-      else if (result.content_changed) updated++;
-      else skipped++;
-      if (result.raw_content_id) projectedRawContentIds.add(result.raw_content_id);
-      if (result.source_item_id) sourceItemIds.add(result.source_item_id);
       if (result.source_item_id) {
         await supabase.from(Tables.SOURCE_ASSETS).update({ source_item_id: result.source_item_id })
           .eq('connection_id', connection.id)
@@ -120,6 +149,16 @@ export async function processIntegrationBatch(
           .eq('provider_object_id', item.providerObjectId)
           .is('source_item_id', null);
       }
+      return { failure: null, result: result as Stored };
+    }, (item) => `${item.providerObjectType}\u0000${item.providerObjectId}`);
+    for (const outcome of outcomes) {
+      if (outcome.failure) { failures.push(outcome.failure); continue; }
+      const { result } = outcome;
+      if (result.item_created) created++;
+      else if (result.content_changed) updated++;
+      else skipped++;
+      if (result.raw_content_id) projectedRawContentIds.add(result.raw_content_id);
+      if (result.source_item_id) sourceItemIds.add(result.source_item_id);
     }
 
     if (projectedRawContentIds.size > 0) {

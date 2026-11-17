@@ -21,6 +21,24 @@ import {
 import type { DbRawContent } from '../types';
 
 /**
+ * Which of these rows already produced facts (audit C13). One call to brain 167's raw_ids_with_facts
+ * instead of one `origin_key LIKE 'journal:<id>:%'` query per claimed row (up to 250 a claim). Before
+ * 167 is applied, or on any error, the old per-row check answers: a bookkeeping read never blocks ingest.
+ */
+export async function rowsWithFacts(userId: string, ids: string[], db: Pick<typeof supabase, 'rpc'> = supabase): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  try {
+    const { data, error } = await db.rpc('raw_ids_with_facts', { p_user: userId, p_ids: ids });
+    if (!error && Array.isArray(data)) {
+      const have = new Set((data as unknown[]).map((x) => String(x).toLowerCase()));
+      return new Set(ids.filter((id) => have.has(id.toLowerCase())));
+    }
+  } catch { /* fall through to the per-row check */ }
+  const checks = await Promise.all(ids.map(async (id) => ({ id, done: await hasExistingFacts(userId, id) })));
+  return new Set(checks.filter((c) => c.done).map((c) => c.id));
+}
+
+/**
  * How many overdue rows one run may pick up on top of new content.
  *
  * The backlog is thousands of rows. Without a bound, the first run after this
@@ -115,9 +133,8 @@ export async function claimWork(options: ClaimOptions): Promise<ClaimResult> {
   // so this is purely saved spend -- and it makes retry cheap enough to
   // be the default response to a failure.
   if (!options.force && rows.length > 0) {
-    const checks = await Promise.all(
-      rows.map(async (row) => ({ row, done: await hasExistingFacts(options.userId, row.id) }))
-    );
+    const have = await rowsWithFacts(options.userId, rows.map((row) => row.id));
+    const checks = rows.map((row) => ({ row, done: have.has(row.id) }));
     const already = checks.filter((c) => c.done).map((c) => c.row.id);
     if (already.length > 0) {
       await supabase

@@ -29,6 +29,8 @@ export type SpendKind =
   /** A first-episode attempt that made no episode ($0; `model` = quiet_week | nothing_safe_to_say | failed). BR.quiet. */
   | 'first_episode_try'
   | 'notification'
+  /** The getting-ready page's thinking-aloud lines (change 48): the line checks and the title writer. */
+  | 'onboarding_dreaming'
   /** The daily goal read (BR.goal-read): the strong model, one call per person. */
   | 'goal_read' | 'goal_eval'
   /** The backend's journal topic-break check (app T-threads, change 36): an embedding and one small-model call, written by the backend. */
