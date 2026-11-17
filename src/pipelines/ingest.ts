@@ -192,6 +192,9 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
         notes: options.notes,
       });
 
+  // Stopped in `finally`, however the run ends (audit C12): on a failure the heartbeat used to be left
+  // running for the life of the process.
+  let stopHeartbeat: () => void = () => {};
   try {
     // 1. Claim the entries this run will read (capture side; claim-work.ts).
     let promoterResult: PromoterRunResult | null = null;
@@ -204,6 +207,7 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     });
     if (claim.kind === 'empty') return completeEmptyIngest(trace, claim.note);
     const { leasesReclaimed, factsSkippedRows, heartbeat } = claim;
+    stopHeartbeat = () => heartbeat.stop();
     const newRawContent = claim.rows;
     processingRawContentIds.push(...claim.leasedIds);
     let rawEmbedded = 0;
@@ -548,6 +552,8 @@ export async function runIngest(options: IngestOptions): Promise<IngestSummary> 
     }
     await trace.fail(err);
     throw err;
+  } finally {
+    stopHeartbeat();
   }
 }
 

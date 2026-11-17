@@ -146,24 +146,48 @@ export async function reclaimUnstampedLeases(userId?: string): Promise<ReclaimRe
   return { reclaimed: ids.length, ids };
 }
 
-/** Keeps a lease alive while a long run is legitimately still working. */
-export function startHeartbeat(rawContentIds: string[], intervalMs = HEARTBEAT_INTERVAL_MS) {
+/** Live heartbeat timers in this process (tests; a number that only grows is a leak). */
+let liveHeartbeats = 0;
+export function heartbeatsRunning(): number {
+  return liveHeartbeats;
+}
+
+/**
+ * Keeps a lease alive while a long run is legitimately still working.
+ *
+ * It also ends itself (audit C12): once none of its rows is still 'processing' there is nothing left to
+ * keep alive, so the timer stops. A run that failed without calling stop() used to leave its timer
+ * updating up to 250 ids every minute for the life of the process, one more per failed run.
+ */
+export function startHeartbeat(rawContentIds: string[], intervalMs = HEARTBEAT_INTERVAL_MS, db: typeof supabase = supabase) {
   if (rawContentIds.length === 0) return { stop: () => {} };
 
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    liveHeartbeats -= 1;
+    clearInterval(timer);
+  };
   const timer = setInterval(() => {
-    void supabase
+    void db
       .from(Tables.RAW_CONTENT)
       .update({ processing_started_at: new Date().toISOString() })
       .in('id', rawContentIds)
       .eq('processing_status', 'processing')
+      .select('id')
       .then(
-        () => {},
+        ({ data, error }: { data: unknown; error: { message: string } | null }) => {
+          if (error) console.warn(`[lease] heartbeat failed: ${error.message}`);
+          else if (Array.isArray(data) && data.length === 0) stop();
+        },
         (err: unknown) => console.warn(`[lease] heartbeat failed: ${String(err)}`)
       );
   }, intervalMs);
+  liveHeartbeats += 1;
 
   if (typeof timer.unref === 'function') timer.unref();
-  return { stop: () => clearInterval(timer) };
+  return { stop };
 }
 
 /**

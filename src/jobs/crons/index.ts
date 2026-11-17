@@ -4,7 +4,7 @@ import { dailyBrief, dailyBriefCatchUp, dailyBriefWatchdog } from './daily-brief
 import { materialArrivals } from './material-arrivals';
 import { onboardingPipeline } from './onboarding-pipeline';
 import { dailyIngestion } from './daily-ingestion';
-import { weeklyPodcast } from './weekly-podcast';
+import { weeklyPodcast, weeklyPodcastCatchUp } from './weekly-podcast';
 import { questionResearch } from './question-research';
 import { integrationWorker } from './integration-worker';
 import { integrationScheduler } from './integration-scheduler';
@@ -26,6 +26,7 @@ export const crons: readonly CronJob[] = [
   dailyIngestion,
   weeklyPodcast,
   questionResearch,
+  weeklyPodcastCatchUp,
 ];
 
 /** The in-process loops started at boot and stopped at shutdown, in order. */

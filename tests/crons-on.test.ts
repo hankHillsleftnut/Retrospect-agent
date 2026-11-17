@@ -20,8 +20,8 @@ test('cronsOn is empty with no flags, and only the literal "true" counts', () =>
   assert.deepEqual(cronsOn({ ENABLE_MATERIAL_ARRIVALS: '1' }), []);
 });
 
-test('cronsOn lists both jobs behind ENABLE_AGENT_CRONS in table order', () => {
-  assert.deepEqual(cronsOn({ ENABLE_AGENT_CRONS: 'true' }), ['daily-ingestion', 'weekly-podcast']);
+test('cronsOn lists the jobs behind ENABLE_AGENT_CRONS in table order (the weekly catch-up was added last, review of #175)', () => {
+  assert.deepEqual(cronsOn({ ENABLE_AGENT_CRONS: 'true' }), ['daily-ingestion', 'weekly-podcast', 'weekly-podcast-catch-up']);
 });
 
 test('loopsOn reads the loop flag, else the runtime fallback', () => {

@@ -237,11 +237,23 @@ export function supabaseOnPglite(db: PGlite) {
     async rpc(fn: string, args: Record<string, unknown>): Promise<Result> {
       const names = Object.keys(args);
       const call = `${ident(fn)}(${names.map((n, i) => `${ident(n)} => $${i + 1}`).join(', ')})`;
-      const values = names.map((n) => {
-        const v = args[n];
-        return v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
-      });
       try {
+        // A JS array goes to a Postgres array parameter (uuid[], text[]) as an array, the way PostgREST
+        // sends it; to a json/jsonb parameter, like every other object, as JSON text.
+        const arrayParams = new Set<string>();
+        if (names.some((n) => Array.isArray(args[n]))) {
+          const { rows } = await db.query<{ name: string }>(
+            `SELECT a.name FROM pg_proc p, unnest(p.proargnames, p.proargtypes::oid[]) AS a(name, type)
+             JOIN pg_type t ON t.oid = a.type WHERE p.proname = $1 AND t.typcategory = 'A'`,
+            [fn],
+          );
+          for (const r of rows) arrayParams.add(r.name);
+        }
+        const values = names.map((n) => {
+          const v = args[n];
+          if (Array.isArray(v) && arrayParams.has(n)) return v;
+          return v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
+        });
         // PostgREST returns a list for set-returning functions, a value otherwise.
         const { rows: [proc] } = await db.query<{ set: boolean }>(`SELECT bool_or(proretset) AS set FROM pg_proc WHERE proname = $1`, [fn]);
         if (proc?.set) {

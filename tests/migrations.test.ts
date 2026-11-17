@@ -670,7 +670,11 @@ test('132: a failed run releases the claim so it is tried again', async () => {
   await db.query(`UPDATE material_arrivals SET last_arrival_at = now() - interval '1 minute' WHERE user_id = $1`, [user]);
   const [c] = (await claimAll()).filter((r) => r.user_id === user);
   assert.equal(await finish(user, c!.claimed_at, false), 'released');
-  assert.ok((await claimAll()).some((r) => r.user_id === user));
+  // Since 166 (review of #175) it is tried again after a wait, not at once: released straight back to the
+  // head of the queue, one person who kept failing held up everyone behind them.
+  assert.ok(!(await claimAll()).some((r) => r.user_id === user), 'not while they wait');
+  await db.query(`UPDATE material_arrivals SET next_attempt_at = now() - interval '1 second' WHERE user_id = $1`, [user]);
+  assert.ok((await claimAll()).some((r) => r.user_id === user), 'tried again once the wait has passed');
 });
 
 test('132: if the arrival record cannot be written, the upload still lands', async () => {

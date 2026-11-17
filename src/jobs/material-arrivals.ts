@@ -12,7 +12,8 @@ import { checkDailySpend } from '../pipelines/spend-guard';
 import { claimFromDb, finishInDb, handleArrivals, type ArrivalDeps } from '../events/arrivals';
 
 export const defaultArrivalDeps: ArrivalDeps = {
-  claim: () => claimFromDb(),
+  // One person per ask: a claim starts its 30-minute clock, so it is taken only when a reader is free (audit C10).
+  claim: (limit) => claimFromDb(undefined, limit ?? 1),
   finish: (c, ok) => finishInDb(c, ok),
   mayRun: async (userId) => (await checkDailySpend(userId)).allowed,
   read: async (userId) => {
