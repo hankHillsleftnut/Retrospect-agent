@@ -33,15 +33,27 @@ async function person() {
   return { user, self };
 }
 
-/** A fact as the extractor writes it: stated_goal with the person's words in object_value. */
-async function fact(user: string, self: string, predicate: string, raw: string, extra: { status?: string; validTo?: string | null } = {}) {
+/**
+ * A fact as the extractor writes it: stated_goal with the person's words in object_value, resting on one
+ * stored item. By default that item is a journal entry (said or typed to Retrospect); `from` makes it
+ * something a connector brought in instead, and `from: null` leaves the fact with no evidence at all.
+ */
+async function fact(user: string, self: string, predicate: string, raw: string, extra: { status?: string; validTo?: string | null; from?: string | null; metadata?: Record<string, unknown> } = {}) {
   const key = `k-${Math.random().toString(36).slice(2)}`;
   const { id } = await one<{ id: string }>(
     `INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind, status, valid_to)
      VALUES ($1, $2, $3, $4, 0.8, $5, 'observed', $6, $7) RETURNING id`,
     [user, self, predicate, JSON.stringify({ raw, normalized: raw.toLowerCase() }), key, extra.status ?? 'active', extra.validTo ?? null],
   );
+  if (extra.from !== null) await evidence(user, id, extra.from ?? 'journal_entry', raw, extra.metadata);
   return id;
+}
+
+/** One more stored item supporting a fact. Returns the item's id. */
+async function evidence(user: string, factId: string, type: string, words: string, metadata: Record<string, unknown> = {}) {
+  const item = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, $2, $3, $4) RETURNING id`, [user, type, words, JSON.stringify(metadata)]);
+  await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1, $2, $3, 'supports', $4)`, [user, factId, item.id, words]);
+  return item.id;
 }
 
 async function supersede(user: string, from: string, to: string) {
@@ -436,4 +448,174 @@ test('(q6) eight onboarding goals become eight rows; a ninth is left out; why an
   assert.equal(rows[2]!.description, 'About learn Spanish.', 'a goal with neither reads exactly as it did before');
   assert.equal((await bridgeGoals(user, d.deps)).onboarding, 0);
   assert.equal(d.calls.model, 1, 'still read once, ever');
+});
+
+
+// ── SHA-108 (F391, "Suggest, you confirm"): what a connector brought in is never a goal; it is a guess to confirm ──
+
+import { SET_ASIDE_REASON, CONFIRMED_REASON, RESTATED_REASON } from '../src/goals/bridge';
+
+const SENT = { labels: ['SENT'] };
+async function suggestions(user: string) {
+  return (await db.query<{ id: string; title: string; suggested: boolean; source: string; source_label: string; origin_key: string; assertion_id: string; source_raw_content_id: string; status: string; goal_id: string | null; decided_at: string | null }>(
+    `SELECT id, title, suggested, source, source_label, origin_key, assertion_id, source_raw_content_id, status, goal_id, decided_at FROM goal_suggestions WHERE user_id = $1 ORDER BY created_at, title`, [user])).rows;
+}
+
+test('(sha108-a) a goal stated only in Gmail (sent mail included), a Google Doc or a calendar entry never becomes a goal row; each becomes a suggestion that carries its source', async () => {
+  const { user, self } = await person();
+  const mail = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  const draft = await fact(user, self, 'stated_goal', 'Quit my job this year', { from: 'gmail', metadata: { labels: ['DRAFT'] } });
+  const inbox = await fact(user, self, 'stated_goal', 'Join the board', { from: 'gmail', metadata: { labels: ['INBOX'], from: 'Sam <sam@example.com>' } });
+  const doc = await fact(user, self, 'stated_goal', 'Write a book about my father', { from: 'google_docs' });
+  const cal = await fact(user, self, 'stated_goal', 'Run the Berlin marathon', { from: 'google_calendar' });
+  const said = await fact(user, self, 'stated_goal', 'Learn to sail');
+  const d = deps();
+  const first = await bridgeGoals(user, d.deps);
+  assert.deepEqual({ facts: first.facts, suggested: first.suggested, setAside: first.setAside }, { facts: 1, suggested: 5, setAside: 0 });
+
+  const rows = await goals(user);
+  assert.deepEqual(rows.map((g) => [g.title, g.origin_key, g.status]), [['Learn to sail', `fact:${said}`, 'active']], 'only what they told Retrospect is a goal');
+  assert.equal(d.calls.embed, 1, 'no embedding is paid for a guess');
+
+  const sg = await suggestions(user);
+  const by = (id: string) => sg.find((x) => x.assertion_id === id)!;
+  assert.equal(sg.length, 5);
+  assert.ok(sg.every((x) => x.suggested === true && x.status === 'suggested' && x.goal_id === null && x.source_raw_content_id), 'each is marked a guess and points at the item it came from');
+  assert.deepEqual([by(mail).source, by(mail).source_label, by(mail).title, by(mail).origin_key], ['gmail', 'a guess from your email', 'Move to Lisbon by spring', `fact:${mail}`]);
+  assert.equal(by(draft).source_label, 'a guess from your email');
+  assert.equal(by(inbox).source_label, 'a guess from your email');
+  assert.deepEqual([by(doc).source, by(doc).source_label], ['google_docs', 'a guess from your documents']);
+  assert.deepEqual([by(cal).source, by(cal).source_label], ['google_calendar', 'a guess from your calendar']);
+
+  // A second run: nothing new, and still no goal row.
+  const second = await bridgeGoals(user, d.deps);
+  assert.deepEqual({ facts: second.facts, suggested: second.suggested }, { facts: 0, suggested: 0 });
+  assert.equal((await goals(user)).length, 1);
+  assert.equal((await suggestions(user)).length, 5);
+});
+
+test('(sha108-b) "you confirm": a yes makes the goal row and links it; a no is never suggested again; a fact that is gone withdraws its open suggestion', async () => {
+  const { user, self } = await person();
+  const yes = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  const no = await fact(user, self, 'stated_goal', 'Write a book about my father', { from: 'google_docs' });
+  const gone = await fact(user, self, 'stated_goal', 'Run the Berlin marathon', { from: 'google_calendar' });
+  const d = deps();
+  await bridgeGoals(user, d.deps);
+  assert.equal((await goals(user)).length, 0, 'nothing counts as their goal without their yes');
+
+  // What the app's API does on a tap.
+  await db.query(`UPDATE goal_suggestions SET status = 'accepted', decided_at = now() WHERE user_id = $1 AND assertion_id = $2`, [user, yes]);
+  await db.query(`UPDATE goal_suggestions SET status = 'dismissed', decided_at = now() WHERE user_id = $1 AND assertion_id = $2`, [user, no]);
+  await db.query(`UPDATE assertions SET status = 'superseded', valid_to = now() WHERE id = $1`, [gone]);
+
+  const r = await bridgeGoals(user, d.deps);
+  assert.deepEqual({ facts: r.facts, suggested: r.suggested }, { facts: 1, suggested: 0 });
+  const rows = await goals(user);
+  assert.deepEqual(rows.map((g) => [g.title, g.origin_key, g.status]), [['Move to Lisbon by spring', `fact:${yes}`, 'active']]);
+  const sg = await suggestions(user);
+  const by = (id: string) => sg.find((x) => x.assertion_id === id)!;
+  assert.equal(by(yes).goal_id, rows[0]!.id, 'the accepted suggestion points at its goal');
+  assert.equal(by(no).status, 'dismissed');
+  assert.equal(by(gone).status, 'withdrawn');
+  assert.ok(by(gone).decided_at);
+
+  // Later runs change nothing: the no stays a no, the yes is one goal.
+  await bridgeGoals(user, d.deps);
+  assert.equal((await goals(user)).length, 1);
+  assert.deepEqual((await suggestions(user)).map((x) => x.status).sort(), ['accepted', 'dismissed', 'withdrawn']);
+  // The set-aside pass leaves an accepted goal alone.
+  assert.equal((await goals(user))[0]!.status, 'active');
+});
+
+test('(sha108-c) a goal row an earlier version made from mail is set aside (kept, not deleted) and suggested; their own goals and rows of unknown source are left alone; a yes brings it back', async () => {
+  const { user, self } = await person();
+  const mail = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  const said = await fact(user, self, 'stated_goal', 'Learn to sail');
+  const unknown = await fact(user, self, 'stated_goal', 'Climb a mountain', { from: null });
+  // As Feed B wrote them before this change: one active goal row per fact.
+  for (const [id, title] of [[mail, 'Move to Lisbon by spring'], [said, 'Learn to sail'], [unknown, 'Climb a mountain']] as const) {
+    await db.query(`INSERT INTO goals (user_id, title, status, is_active, origin_key) VALUES ($1, $2, 'active', true, $3)`, [user, title, `fact:${id}`]);
+  }
+  const d = deps();
+  const r = await bridgeGoals(user, d.deps);
+  assert.deepEqual({ facts: r.facts, suggested: r.suggested, setAside: r.setAside }, { facts: 0, suggested: 1, setAside: 1 });
+  const status = async () => Object.fromEntries((await goals(user)).map((g) => [g.title, [g.status, g.is_active, g.status_reason]]));
+  assert.deepEqual(await status(), {
+    'Move to Lisbon by spring': ['expired', false, SET_ASIDE_REASON],
+    'Learn to sail': ['active', true, null],
+    'Climb a mountain': ['active', true, null],
+  });
+  assert.deepEqual((await suggestions(user)).map((x) => [x.title, x.source_label, x.status]), [['Move to Lisbon by spring', 'a guess from your email', 'suggested']]);
+  assert.equal((await bridgeGoals(user, d.deps)).setAside, 0, 'once');
+
+  await db.query(`UPDATE goal_suggestions SET status = 'accepted', decided_at = now() WHERE user_id = $1`, [user]);
+  await bridgeGoals(user, d.deps);
+  const back = (await goals(user)).find((g) => g.title === 'Move to Lisbon by spring')!;
+  assert.deepEqual([back.status, back.is_active, back.status_reason], ['active', true, CONFIRMED_REASON]);
+  assert.equal((await suggestions(user))[0]!.goal_id, back.id);
+  assert.equal((await goals(user)).length, 3, 'the same row came back; no second one was made');
+  assert.equal((await bridgeGoals(user, d.deps)).setAside, 0, 'an accepted goal is not set aside again');
+  assert.equal(d.calls.embed, 0);
+});
+
+test('(sha108-d) a fact that mail AND something they said to us support is theirs: a goal, no suggestion; a set-aside row comes back once they say it themselves', async () => {
+  const { user, self } = await person();
+  const both = await fact(user, self, 'stated_goal', 'Open a bakery', { from: 'gmail', metadata: SENT });
+  await evidence(user, both, 'voice_journal', 'I want to open a bakery');
+  const later = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  await db.query(`INSERT INTO goals (user_id, title, status, is_active, origin_key) VALUES ($1, 'Move to Lisbon by spring', 'active', true, $2)`, [user, `fact:${later}`]);
+  const d = deps();
+  const r = await bridgeGoals(user, d.deps);
+  assert.deepEqual({ facts: r.facts, suggested: r.suggested, setAside: r.setAside }, { facts: 1, suggested: 1, setAside: 1 });
+  assert.deepEqual((await suggestions(user)).map((x) => x.assertion_id), [later]);
+
+  await evidence(user, later, 'journal_entry', 'I want to move to Lisbon by spring');
+  await bridgeGoals(user, d.deps);
+  const back = (await goals(user)).find((g) => g.origin_key === `fact:${later}`)!;
+  assert.deepEqual([back.status, back.status_reason], ['active', RESTATED_REASON]);
+});
+
+test('(sha108-e) a set-aside pass never strands their own words: a connector goal that one of their own goals was merged into is left alone', async () => {
+  const { user, self } = await person();
+  const mail = await fact(user, self, 'stated_goal', 'Run a half marathon', { from: 'gmail', metadata: SENT });
+  const keep = await one<{ id: string }>(`INSERT INTO goals (user_id, title, status, is_active, origin_key) VALUES ($1, 'Run a half marathon', 'active', true, $2) RETURNING id`, [user, `fact:${mail}`]);
+  const own = await fact(user, self, 'stated_goal', 'Run a half-marathon');
+  await db.query(`INSERT INTO goals (user_id, title, status, is_active, origin_key, merged_into) VALUES ($1, 'Run a half-marathon', 'merged', false, $2, $3)`, [user, `fact:${own}`, keep.id]);
+  const r = await bridgeGoals(user, deps().deps);
+  assert.equal(r.setAside, 0);
+  assert.equal((await goals(user)).find((g) => g.id === keep.id)!.status, 'active');
+});
+
+test('(sha108-f) before migration 168 is applied: nothing is suggested, the connector fact still never becomes a goal, and the rest of the bridge runs', async () => {
+  const fresh = await freshDatabase();
+  try {
+    await fresh.db.query('DROP TABLE goal_suggestions');
+    const client = supabaseOnPglite(fresh.db) as unknown as typeof supabase;
+    const user = await insertUser(fresh.db);
+    const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[]) => (await fresh.db.query<T>(sql, params)).rows[0]!;
+    const { id: self } = await q<{ id: string }>(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'self') RETURNING id`, [user]);
+    for (const [type, words] of [['gmail', 'Move to Lisbon by spring'], ['journal_entry', 'Learn to sail']] as const) {
+      const f = await q<{ id: string }>(`INSERT INTO assertions (user_id, subject_entity_id, predicate, object_value, confidence, origin_key, assertion_kind) VALUES ($1, $2, 'stated_goal', $3, 0.8, $4, 'observed') RETURNING id`, [user, self, JSON.stringify({ raw: words }), `k-${type}`]);
+      const item = await q<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, $2, $3, $4) RETURNING id`, [user, type, words, JSON.stringify(SENT)]);
+      await fresh.db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt) VALUES ($1, $2, $3, 'supports', $4)`, [user, f.id, item.id, words]);
+    }
+    const r = await bridgeGoals(user, { ...deps().deps, db: client });
+    assert.deepEqual({ facts: r.facts, suggested: r.suggested, setAside: r.setAside }, { facts: 1, suggested: 0, setAside: 0 });
+    const titles = (await fresh.db.query<{ title: string }>(`SELECT title FROM goals WHERE user_id = $1`, [user])).rows.map((g) => g.title);
+    assert.deepEqual(titles, ['Learn to sail']);
+  } finally { await fresh.db.close(); }
+});
+
+test('(sha108-g) forgetting the email removes the suggestion made from it (the row carries its words)', async () => {
+  const { user, self } = await person();
+  const mail = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  await bridgeGoals(user, deps().deps);
+  const [sg] = await suggestions(user);
+  assert.equal(sg!.assertion_id, mail);
+  await db.query(`DELETE FROM raw_content WHERE id = $1`, [sg!.source_raw_content_id]);
+  assert.equal((await suggestions(user)).length, 0, 'the item went, and the guess with it');
+  const again = await fact(user, self, 'stated_goal', 'Write a book', { from: 'google_docs' });
+  await bridgeGoals(user, deps().deps);
+  await db.query(`DELETE FROM assertions WHERE id = $1`, [again]);
+  assert.equal((await suggestions(user)).length, 0, 'the fact went, and the guess with it');
 });

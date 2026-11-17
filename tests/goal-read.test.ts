@@ -1017,3 +1017,21 @@ test('(sha108-4) a fact with no evidence, or evidence that names no item, fails 
   const broken = { from: () => { const q: Record<string, unknown> = {}; for (const m of ['select', 'eq', 'in', 'is', 'order']) q[m] = () => q; q.range = async () => ({ data: null, error: { code: '57014', message: 'timeout with words' } }); return q; } };
   await assert.rejects(factStandings(p.user, [bare.id], broken as never, (code) => new Error(code)), (e: Error) => e.message === 'db_excerpts_57014');
 });
+
+test('(sha108-5) their yes on a suggestion is what makes a connector goal theirs: background before, a goal they can be read on after; still never quoted', async () => {
+  const p = await seedPerson('uma');
+  const mail = await factFrom(p.user, 'gmail', 'stated_goal', 'I want to move to Lisbon by spring', { metadata: { labels: ['SENT'] }, goal: true });
+  await db.query(`INSERT INTO goal_suggestions (user_id, title, source, source_label, origin_key, assertion_id, source_raw_content_id) VALUES ($1, 'I want to move to Lisbon by spring', 'gmail', 'a guess from your email', $2, $3, $4)`,
+    [p.user, mail.fact, mail.factId, mail.raw]);
+  const kindOfGoal = async () => (await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW)).find((i) => i.id === mail.goal)!;
+  assert.equal((await kindOfGoal()).kind, 'goal_title_background', 'suggested is not accepted');
+  await db.query(`UPDATE goal_suggestions SET status = 'dismissed' WHERE user_id = $1`, [p.user]);
+  assert.equal((await kindOfGoal()).kind, 'goal_title_background');
+  await db.query(`UPDATE goal_suggestions SET status = 'accepted' WHERE user_id = $1`, [p.user]);
+  const goal = await kindOfGoal();
+  assert.equal(goal.kind, 'goal_title');
+  assert.equal(goal.own, undefined, 'a yes makes it a goal, not a quotation');
+  // The email's own fact and excerpt stay background: the yes was to the goal, not to being quoted from mail.
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+  assert.deepEqual([mail.fact, mail.ex].map((id) => items.find((i) => i.id === id)!.kind), ['stated_goal_background', 'excerpt_background']);
+});

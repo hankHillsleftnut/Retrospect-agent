@@ -16,9 +16,24 @@
  *    and stamps nothing, so the whole set retries tomorrow; a failed insert
  *    stamps nothing, and the retry inserts only the goals still missing.
  *    A failure in this feed is logged and never stops Feed B or the quit pass.
- *  - Feed B, entries: every active stated_goal fact becomes a row keyed
- *    'fact:<assertion id>', at most MAX_FACT_GOALS_PER_RUN per run (bounds
- *    embedding cost; the rest tomorrow).
+ *  - Feed B, entries: an active stated_goal fact that rests on something the
+ *    person said or typed to Retrospect (goals/evidence-source.ts) becomes a
+ *    row keyed 'fact:<assertion id>', at most MAX_FACT_GOALS_PER_RUN per run
+ *    (bounds embedding cost; the rest tomorrow).
+ *    A fact that rests only on what a connector brought in (mail, sent mail
+ *    included; a document; calendar; any other record) is NEVER a goal row
+ *    (SHA-108; F391, "Suggest, you confirm"). It becomes a row in
+ *    goal_suggestions (migration 168) with its source and the words shown
+ *    beside it ("a guess from your email"), keyed the same way, once. The
+ *    person's yes (status 'accepted', set by the app's API) is what makes it a
+ *    goal: the next run inserts the goal row and links it. A no ('dismissed')
+ *    is never suggested again. An open suggestion whose fact is gone or
+ *    superseded is 'withdrawn'. Until migration 168 is applied nothing is
+ *    suggested, and the fact still stays out of `goals`.
+ *  - Set aside: a goal row an earlier version made from such a fact is set to
+ *    'expired' with SET_ASIDE_REASON (nothing is deleted; a yes on its
+ *    suggestion brings it back). Only when the fact is KNOWN to rest on a
+ *    connector item; a fact whose source cannot be found is left alone.
  *  - Quit: a bridged goal whose fact a quit_or_stopped fact superseded is set
  *    to 'quit'. A stated_goal superseded by a newer stated_goal (a refinement)
  *    closes nothing; the lifecycle job merges the two rows. A quit on the
@@ -40,10 +55,17 @@ import { extractStatedGoals, type StatedGoal, type StatedGoalsModel } from '../o
 import { checkDailySpend, type SpendDecision } from '../pipelines/spend-guard';
 import { recordSpend, usageLines, type SpendKind } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
+import { factStandings, loadSuggestions, tableMissing, type FactStanding, type SuggestionRow } from './evidence-source';
 
 export const MAX_FACT_GOALS_PER_RUN = 20;
 export const MAX_TITLE = 120;
 export const QUIT_REASON = 'stopped: a later entry says you stopped';
+/** A goal row made from mail, a document or calendar before SHA-108: no longer a goal, kept as a suggestion to confirm. */
+export const SET_ASIDE_REASON = 'set aside: it came from your connected data, not from something you told Retrospect. It is a suggestion until you confirm it';
+export const CONFIRMED_REASON = 'confirmed: you said yes to this suggestion';
+export const RESTATED_REASON = 'stated: you said it to Retrospect yourself';
+/** Suggestions made per run. No embedding is paid for one, so this only bounds a first run over a large mailbox. */
+export const MAX_SUGGESTIONS_PER_RUN = 50;
 /** raw_content.metadata key on the onboarding_profile row: when its answers were read for goals. */
 export const GOALS_BRIDGED_AT = 'goals_bridged_at';
 /** How many restatements a quit is followed back through (fact A -> B -> C -> quit). */
@@ -68,6 +90,10 @@ export interface BridgeSummary {
   quit: number;
   /** Goals skipped this run (embedding failed); they retry tomorrow. */
   skipped: number;
+  /** Suggestions made this run from facts a connector brought in (never goal rows). */
+  suggested: number;
+  /** Goal rows set aside this run: made from a connector fact by an earlier version. */
+  setAside: number;
 }
 
 export function onboardingKey(title: string): string {
@@ -129,7 +155,7 @@ export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promis
   const db = deps.db ?? supabase;
   const now = deps.now ?? new Date();
   const embed = deps.embed ?? generateEmbedding;
-  const summary: BridgeSummary = { onboarding: 0, facts: 0, quit: 0, skipped: 0 };
+  const summary: BridgeSummary = { onboarding: 0, facts: 0, quit: 0, skipped: 0, suggested: 0, setAside: 0 };
 
   const existing = await existingKeys(db, userId);
 
@@ -149,24 +175,65 @@ export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promis
     .select('id,object_value').eq('user_id', userId).eq('predicate', 'stated_goal')
     .eq('status', 'active').is('valid_to', null).order('created_at', { ascending: true });
   if (fErr) throw new Error(`bridgeGoals facts: ${fErr.message}`);
+  const live = (facts ?? []) as Array<{ id: string; object_value: unknown }>;
+  // Where each fact came from decides what it may become (SHA-108). The goal rows already made from a fact
+  // are asked about too, so one made from mail by an earlier version can be set aside below.
+  const open = await openFactGoals(db, userId);
+  const standing = await factStandings(userId, [...new Set([...live.map((f) => f.id), ...open.map((g) => g.fact)])], db, (code) => new Error(`bridgeGoals sources: ${code}`));
+  // null: migration 168 is not applied, so nothing has been suggested or accepted yet.
+  const suggestions = await loadSuggestions(userId, db, (code) => new Error(`bridgeGoals suggestions: ${code}`));
+  const acceptedFact = (id: string) => suggestions?.get(factKey(id))?.status === 'accepted';
+  const setAside = await setAsideKeys(db, userId);
+
   let budget = MAX_FACT_GOALS_PER_RUN;
-  for (const f of (facts ?? []) as Array<{ id: string; object_value: unknown }>) {
-    if (budget <= 0) break;
+  let suggestBudget = MAX_SUGGESTIONS_PER_RUN;
+  for (const f of live) {
     const key = factKey(f.id);
-    if (existing.has(key)) continue;
     const title = titleFromFact(f.object_value);
     if (!title) continue;
-    budget -= 1;
-    const r = await insertGoal(db, userId, { title, description: null, origin_key: key }, embed);
-    if (r === 'inserted') { summary.facts += 1; existing.add(key); }
-    else if (r === 'skipped') summary.skipped += 1;
+    const from = standing.get(f.id);
+    if (from?.told || acceptedFact(f.id)) {
+      // Theirs: they told us, or they said yes to the suggestion.
+      const suggestion = suggestions?.get(key);
+      if (existing.has(key)) {
+        // The row was set aside as a guess, and has since become theirs (a yes, or they said it to us): it comes back.
+        if (setAside.has(key)) await reviveSetAsideGoal(db, userId, key, from?.told ? RESTATED_REASON : CONFIRMED_REASON, now);
+        if (suggestion?.status === 'accepted' && !suggestion.goal_id) await linkSuggestion(db, userId, key, suggestion);
+        continue;
+      }
+      if (budget <= 0) continue;
+      budget -= 1;
+      const r = await insertGoal(db, userId, { title, description: null, origin_key: key }, embed);
+      if (r === 'inserted') { summary.facts += 1; existing.add(key); }
+      else if (r === 'skipped') summary.skipped += 1;
+      if (r !== 'skipped' && suggestion?.status === 'accepted' && !suggestion.goal_id) await linkSuggestion(db, userId, key, suggestion);
+      continue;
+    }
+    // Not told to us. With a known source it is a guess to confirm; with none it is nothing (fails closed).
+    if (!from?.guess || !suggestions || suggestions.has(key) || suggestBudget <= 0) continue;
+    suggestBudget -= 1;
+    if (await insertSuggestion(db, userId, f.id, title, from)) summary.suggested += 1;
   }
+
+  // ---- Withdraw: an open suggestion whose fact is no longer a live stated goal ----
+  if (suggestions) {
+    const liveKeys = new Set(live.map((f) => factKey(f.id)));
+    const stale = [...suggestions.values()].filter((sg) => sg.status === 'suggested' && !liveKeys.has(sg.origin_key)).map((sg) => sg.id);
+    for (const ids of chunks(stale)) {
+      const { error } = await db.from(Tables.GOAL_SUGGESTIONS).update({ status: 'withdrawn', decided_at: now.toISOString() })
+        .eq('user_id', userId).eq('status', 'suggested').in('id', ids);
+      if (error) throw new Error(`bridgeGoals withdraw: ${error.code ?? 'error'}`);
+    }
+  }
+
+  // ---- Set aside: goal rows an earlier version made from a connector fact ----
+  summary.setAside = await setAsideConnectorGoals(db, userId, open, standing, acceptedFact, now);
 
   // ---- Quit: a bridged goal whose fact a quit_or_stopped fact superseded ----
   summary.quit = await closeQuitGoals(db, userId, now);
 
-  if (summary.onboarding || summary.facts || summary.quit || summary.skipped) {
-    console.log(`[goals-bridge] user=${userId} onboarding=${summary.onboarding} facts=${summary.facts} quit=${summary.quit} skipped=${summary.skipped}`);
+  if (summary.onboarding || summary.facts || summary.quit || summary.skipped || summary.suggested || summary.setAside) {
+    console.log(`[goals-bridge] user=${userId} onboarding=${summary.onboarding} facts=${summary.facts} quit=${summary.quit} skipped=${summary.skipped} suggested=${summary.suggested} set_aside=${summary.setAside}`);
   }
   return summary;
 }
@@ -224,6 +291,83 @@ async function bridgeOnboardingGoals(
     existing.add(key); // inserted now or by another run: either way the row is there
   }
   await stampOnboardingRead(db, userId, row.id, row.metadata, now);
+}
+
+/** Active goal rows the bridge made from a fact, with the fact each came from. */
+async function openFactGoals(db: typeof supabase, userId: string): Promise<Array<{ id: string; fact: string }>> {
+  const { data, error } = await db.from(Tables.GOALS).select('id,origin_key').eq('user_id', userId).eq('status', 'active').like('origin_key', 'fact:%');
+  if (error) throw new Error(`bridgeGoals fact goals: ${error.message}`);
+  return ((data ?? []) as Array<{ id: string; origin_key: string }>).map((g) => ({ id: g.id, fact: g.origin_key.slice('fact:'.length) }));
+}
+
+/**
+ * One suggestion from a fact a connector brought in: the title, where it came from and the words shown
+ * beside it. Never a goal row. False when it was not stored: another run got there first (23505), the fact
+ * or its source item was forgotten meanwhile (23503), or the table is not there yet (migration 168).
+ */
+async function insertSuggestion(db: typeof supabase, userId: string, factId: string, title: string, from: FactStanding): Promise<boolean> {
+  const { error } = await db.from(Tables.GOAL_SUGGESTIONS).insert({
+    user_id: userId, title, suggested: true, source: from.guess!.source, source_label: from.guess!.label,
+    origin_key: factKey(factId), assertion_id: factId, source_raw_content_id: from.guess!.rawContentId, status: 'suggested',
+  });
+  if (!error) return true;
+  if (error.code === '23505' || error.code === '23503' || tableMissing(error)) return false;
+  throw new Error(`bridgeGoals suggestion: ${error.code ?? 'error'}`);
+}
+
+/** After a yes: the suggestion points at the goal row made from the same fact. */
+async function linkSuggestion(db: typeof supabase, userId: string, key: string, suggestion: SuggestionRow): Promise<void> {
+  const { data, error } = await db.from(Tables.GOALS).select('id').eq('user_id', userId).eq('origin_key', key).limit(1);
+  if (error) throw new Error(`bridgeGoals link: ${error.code ?? 'error'}`);
+  const goalId = ((data ?? []) as Array<{ id: string }>)[0]?.id;
+  if (!goalId) return;
+  const up = await db.from(Tables.GOAL_SUGGESTIONS).update({ goal_id: goalId }).eq('id', suggestion.id).eq('user_id', userId);
+  if (up.error) throw new Error(`bridgeGoals link: ${up.error.code ?? 'error'}`);
+}
+
+/** The origin keys of goal rows that were set aside as guesses (and not brought back since). */
+async function setAsideKeys(db: typeof supabase, userId: string): Promise<Set<string>> {
+  const { data, error } = await db.from(Tables.GOALS).select('origin_key').eq('user_id', userId).eq('status', 'expired').eq('status_reason', SET_ASIDE_REASON);
+  if (error) throw new Error(`bridgeGoals set-aside keys: ${error.code ?? 'error'}`);
+  return new Set(((data ?? []) as Array<{ origin_key: string | null }>).map((r) => r.origin_key).filter((k): k is string => Boolean(k)));
+}
+
+/** A set-aside row that has become the person's own (a yes, or they said it to us) comes back, and only that row. */
+async function reviveSetAsideGoal(db: typeof supabase, userId: string, key: string, reason: string, now: Date): Promise<void> {
+  const { error } = await db.from(Tables.GOALS)
+    .update({ status: 'active', is_active: true, status_at: now.toISOString(), status_reason: reason })
+    .eq('user_id', userId).eq('origin_key', key).eq('status', 'expired').eq('status_reason', SET_ASIDE_REASON);
+  if (error) throw new Error(`bridgeGoals revive: ${error.code ?? 'error'}`);
+}
+
+/**
+ * Goal rows made from a connector fact before SHA-108 are no longer goals. Each is set to 'expired' with
+ * SET_ASIDE_REASON: kept, never deleted, and brought back by a yes on its suggestion. Only when the fact is
+ * known to rest on a connector item and on nothing they told us; a row with no known source is left alone,
+ * and so is one the person accepted, and one another goal was merged into (its copy may be their own words).
+ */
+async function setAsideConnectorGoals(
+  db: typeof supabase, userId: string, open: Array<{ id: string; fact: string }>,
+  standing: Map<string, FactStanding>, acceptedFact: (id: string) => boolean, now: Date,
+): Promise<number> {
+  const candidates = open.filter((g) => { const s = standing.get(g.fact); return Boolean(s && !s.told && s.guess) && !acceptedFact(g.fact); });
+  if (!candidates.length) return 0;
+  const hasCopies = new Set<string>();
+  for (const ids of chunks(candidates.map((g) => g.id))) {
+    const { data, error } = await db.from(Tables.GOALS).select('merged_into').eq('user_id', userId).eq('status', 'merged').in('merged_into', ids);
+    if (error) throw new Error(`bridgeGoals merged copies: ${error.code ?? 'error'}`);
+    for (const r of (data ?? []) as Array<{ merged_into: string | null }>) if (r.merged_into) hasCopies.add(r.merged_into);
+  }
+  let n = 0;
+  for (const g of candidates) {
+    if (hasCopies.has(g.id)) continue;
+    const { data, error } = await db.from(Tables.GOALS)
+      .update({ status: 'expired', is_active: false, status_at: now.toISOString(), status_reason: SET_ASIDE_REASON })
+      .eq('id', g.id).eq('user_id', userId).eq('status', 'active').select('id');
+    if (error) throw new Error(`bridgeGoals set aside: ${error.code ?? 'error'}`);
+    n += (data ?? []).length;
+  }
+  return n;
 }
 
 async function existingKeys(db: typeof supabase, userId: string): Promise<Set<string>> {
