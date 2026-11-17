@@ -5,10 +5,13 @@ import { runPodcast, type PodcastResult } from '../pipelines/podcast';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
-import { advanceTowardEpisode, loadOnboardingFacts, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
+import { advanceTowardEpisode, loadOnboardingFacts, nothingMadeYetFor, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
 import { chunks, selectAll } from '../db/paged';
 import { peopleWithMaterialSince } from './people-with-material';
 import { withLease, type WithLeaseOptions } from './job-lease';
+import { bridgeGoals } from '../goals/bridge';
+import { applyGoalLifecycle } from '../goals/lifecycle';
+import { readGoals } from '../goals/read';
 
 export interface FirstPassStepDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
@@ -166,13 +169,200 @@ export function makeEpisodeStep(deps: EpisodeStepDeps = {}): AdvanceDeps['makeEp
   };
 }
 
+/** The ledger kind every START of the onboarding goals step leaves, before anything is called. $0; a count, not a cost. */
+export const ONBOARDING_GOALS_TRY = 'onboarding_goals_try';
+/** The ledger kind that says the onboarding goals step is over for this person. $0; `model` = how it ended. */
+export const ONBOARDING_GOALS_DONE = 'onboarding_goals_done';
+/** Starts one person may have in a rolling 24 hours; after that the 05:00 UTC job is the net. */
+export const ONBOARDING_GOALS_TRIES_PER_DAY = 3;
+/** After a start, the next one waits this long, doubling each time (5, 10 minutes). */
+export const ONBOARDING_GOALS_BACKOFF_MS = 5 * 60 * 1000;
+
+/** The goals step waits for the onboarding answers to be read into facts, but only for answers this recent. */
+export const ONBOARDING_GOALS_WAIT_MS = 30 * 60 * 1000;
+/** While the first episode is being made, the goals step asks again this often whether the answers are read. */
+export const ONBOARDING_GOALS_POLL_MS = 15 * 1000;
+
+/**
+ * How the step ended: a goal read was stored ('read'), or why not (readGoals' own skip), or it failed.
+ * 'waiting': nothing was started (no try used) because their onboarding answers are still being read.
+ */
+export type GoalsStepOutcome = 'read' | 'failed' | 'waiting' | NonNullable<Awaited<ReturnType<typeof readGoals>>['skipped']>;
+
+export interface GoalsStepDeps {
+  bridge?: (userId: string) => Promise<unknown>;
+  lifecycle?: (userId: string) => Promise<unknown>;
+  read?: (userId: string) => Promise<{ read: number; skipped: string | null }>;
+  db?: typeof supabase;
+  now?: () => Date;
+}
+
+export type GoalsStep = (userId: string) => Promise<GoalsStepOutcome | null>;
+
+/**
+ * Goals at the end of onboarding (F387/F390, quick win Q1). Until 16 Nov 2026 the goal rows (the
+ * bridge) and the goal read were made only by the 05:00 UTC job, so a new person's Goals tab was
+ * empty for up to a day. This runs the same three calls the daily job makes, in the same order
+ * (bridge, lifecycle, read), once the first pass has left its answers.
+ *
+ * Nothing new is decided here: the bridge is still stamped once per person, the read still has its
+ * own gates (flag, who may be read, 20 hours, evidence, the daily spend cap) and its forget-epoch
+ * guard, and each records its own spend. This only decides WHEN, and bounds how often:
+ *  - a `onboarding_goals_done` row ends it for good (the daily job carries on from there);
+ *  - every start first leaves a `onboarding_goals_try` row (fail closed when it cannot be read or
+ *    written), at most ONBOARDING_GOALS_TRIES_PER_DAY in 24 hours, each after a doubling back-off.
+ *    A read that keeps failing after its paid call can therefore cost three calls, not one a minute.
+ * It is not marked done when the spend cap refused the read, there was too little evidence yet, or
+ * something threw: the next try, or the daily job, picks it up.
+ *
+ * It waits ('waiting', no try used) while their onboarding answers are still being read into facts:
+ * a read made a minute too early has no words of theirs to quote, keeps almost no line, and then
+ * blocks a better read for 20 hours. Only answers from the last ONBOARDING_GOALS_WAIT_MS are waited
+ * for, so a stuck entry cannot hold goals back for good.
+ *
+ * Returns null when nothing was started for any other reason. Logs carry codes only.
+ */
+export function makeGoalsStep(deps: GoalsStepDeps = {}): GoalsStep {
+  const db = deps.db ?? supabase;
+  const bridge = deps.bridge ?? ((userId: string) => bridgeGoals(userId));
+  const lifecycle = deps.lifecycle ?? ((userId: string) => applyGoalLifecycle(userId));
+  const read = deps.read ?? ((userId: string) => readGoals(userId));
+  const clock = deps.now ?? (() => new Date());
+  return async (userId) => {
+    const startedAt = clock();
+    const dayAgo = new Date(startedAt.getTime() - 24 * 60 * 60 * 1000).toISOString();
+    const done = await db.from(Tables.SPEND_LEDGER).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', ONBOARDING_GOALS_DONE);
+    if (done.error) {
+      console.error(`[onboarding-goals] user=${userId} not started: the done mark could not be read code=${done.error.code ?? 'unknown'}`);
+      return null;
+    }
+    if ((done.count ?? 0) > 0) return null;
+    const unread = await db.from(Tables.RAW_CONTENT).select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('content_type', 'onboarding_profile')
+      .in('processing_status', ['pending', 'processing']).gte('created_at', new Date(startedAt.getTime() - ONBOARDING_GOALS_WAIT_MS).toISOString());
+    if (unread.error) {
+      console.error(`[onboarding-goals] user=${userId} not started: their answers' reading could not be checked code=${unread.error.code ?? 'unknown'}`);
+      return null;
+    }
+    if ((unread.count ?? 0) > 0) return 'waiting';
+    const tries = await db.from(Tables.SPEND_LEDGER).select('at').eq('user_id', userId).eq('kind', ONBOARDING_GOALS_TRY).gte('at', dayAgo).order('at', { ascending: false }).limit(ONBOARDING_GOALS_TRIES_PER_DAY + 1);
+    if (tries.error) {
+      console.error(`[onboarding-goals] user=${userId} not started: its tries could not be read code=${tries.error.code ?? 'unknown'}`);
+      return null;
+    }
+    const earlier = (tries.data ?? []) as Array<{ at: string }>;
+    if (earlier.length >= ONBOARDING_GOALS_TRIES_PER_DAY) return null;
+    if (earlier.length > 0 && startedAt.getTime() - new Date(earlier[0]!.at).getTime() < ONBOARDING_GOALS_BACKOFF_MS * 2 ** (earlier.length - 1)) return null;
+    const mark = await db.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at: startedAt.toISOString(), kind: ONBOARDING_GOALS_TRY, usd: 0, model: null });
+    if (mark.error) {
+      console.error(`[onboarding-goals] user=${userId} not started: the try could not be marked code=${mark.error.code ?? 'unknown'}`);
+      return null;
+    }
+
+    // The daily job's order: rows from their stated words, then merge and expire, then the read.
+    let bridged = true;
+    try {
+      await bridge(userId);
+      await lifecycle(userId);
+    } catch (err) {
+      bridged = false;
+      console.warn(`[onboarding-goals] user=${userId} goal rows not made code=${(err as { code?: string }).code ?? (err as Error).name}`);
+    }
+    let outcome: GoalsStepOutcome;
+    try {
+      const r = await read(userId);
+      outcome = r.read > 0 ? 'read' : ((r.skipped ?? 'failed') as GoalsStepOutcome);
+    } catch (err) {
+      outcome = 'failed';
+      console.warn(`[onboarding-goals] user=${userId} read failed code=${(err as { code?: string }).code ?? (err as Error).name}`);
+    }
+    console.log(`[onboarding-goals] user=${userId} rows=${bridged ? 'ok' : 'failed'} read=${outcome}`);
+    // The cap refused, too little has been read yet, or something threw: left open for the next try
+    // (bounded above; a refusal or "too little" calls no model) and the daily job.
+    if (!bridged || outcome === 'failed' || outcome === 'spend' || outcome === 'too_little') return outcome;
+    const end = await db.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at: clock().toISOString(), kind: ONBOARDING_GOALS_DONE, usd: 0, model: outcome });
+    if (end.error) console.error(`[onboarding-goals] user=${userId} could not mark the goals step done code=${end.error.code ?? 'unknown'}`);
+    return outcome;
+  };
+}
+
+/** One goals step per person at a time in this process (the episode step and the tick's catch-up share it). */
+export function oneGoalsStepPerPerson(step: GoalsStep): GoalsStep {
+  const running = new Set<string>();
+  return async (userId) => {
+    if (running.has(userId)) return null;
+    running.add(userId);
+    try {
+      return await step(userId);
+    } finally {
+      running.delete(userId);
+    }
+  };
+}
+
+/**
+ * The first episode with the goals step beside it, not after it: the episode takes minutes, and the
+ * Goals tab should not wait for it (nor the episode for the goals: F341). While the step says
+ * 'waiting' (their answers are still being read) it is asked again every `pollMs`, but only for as
+ * long as the episode is still being made: the episode's result is never held back for it, beyond one
+ * step already under way. Whatever is left is the minute tick's catch-up. The goals step can never
+ * fail the episode; its errors stay in its own log.
+ */
+export function withGoals(episode: AdvanceDeps['makeEpisode'], goals: GoalsStep, pollMs: number = ONBOARDING_GOALS_POLL_MS): AdvanceDeps['makeEpisode'] {
+  return async (userId) => {
+    let episodeOver = false;
+    let wake: (() => void) | undefined;
+    const beside = (async () => {
+      for (;;) {
+        const outcome = await goals(userId);
+        if (outcome !== 'waiting' || episodeOver) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, pollMs);
+          wake = () => { clearTimeout(timer); resolve(); };
+        });
+        if (episodeOver) return;
+      }
+    })().catch(() => undefined);
+    try {
+      return await episode(userId);
+    } finally {
+      episodeOver = true;
+      wake?.();
+      await beside;
+    }
+  };
+}
+
+/** The real goals step: the episode step and the tick's catch-up both use this one. */
+export const defaultGoalsStep: GoalsStep = oneGoalsStepPerPerson(makeGoalsStep());
+
+/**
+ * Of these people, the ones whose onboarding goals step is not over (no `onboarding_goals_done`
+ * row). One read per 500 people. When it cannot be asked, nobody is named: the step is skipped this
+ * tick rather than started blind.
+ */
+export async function goalsStepPending(people: string[], db: typeof supabase = supabase): Promise<Set<string>> {
+  const done = new Set<string>();
+  for (const part of chunks(people, 500)) {
+    const { data, error }: { data: unknown; error: { code?: string } | null } = await Promise.resolve()
+      .then(() => db.from(Tables.SPEND_LEDGER).select('user_id').eq('kind', ONBOARDING_GOALS_DONE).in('user_id', part))
+      .then((r) => r, () => ({ data: null, error: { code: 'call_failed' } }));
+    if (error) {
+      console.warn(`[onboarding-goals] could not ask whose goals step is over code=${error.code ?? 'unknown'}; none started this tick`);
+      return new Set();
+    }
+    for (const r of (data ?? []) as Array<{ user_id: string }>) done.add(r.user_id);
+  }
+  return new Set(people.filter((id) => !done.has(id)));
+}
+
 /** The real steps behind advanceOnboarding. */
 export const defaultAdvanceDeps: AdvanceDeps = {
   loadFacts: (userId) => loadOnboardingFacts(userId),
   firstPass: onePerPerson(makeFirstPassStep()),
   // One episode run per person at a time in this process: a retried POST /onboarding/advance (the
   // caller timed out) must not start a second one before the first's trace says "running" (review, finding 7).
-  makeEpisode: onePerPerson(makeEpisodeStep()) as AdvanceDeps['makeEpisode'],
+  // The goals step runs beside it (Q1), so the Goals tab fills while the episode is being made.
+  makeEpisode: withGoals(onePerPerson(makeEpisodeStep()) as AdvanceDeps['makeEpisode'], defaultGoalsStep),
   mayMakeEpisode: async (userId) => (await checkDailySpend(userId)).allowed,
 };
 
@@ -248,7 +438,14 @@ export interface OnboardingTickOptions {
   /** Who of them is finished; the database by default. */
   settled?: (people: string[]) => Promise<Set<string>>;
   lease?: WithLeaseOptions;
+  /** Whose onboarding goals step is not over; the database by default. */
+  goalsPending?: (people: string[]) => Promise<Set<string>>;
+  /** The onboarding goals step (Q1); the real one by default. */
+  goals?: GoalsStep;
 }
+
+/** Stages at which the first pass has left its answers: the goals step may run. */
+const PAST_UNDERSTANDING = new Set(['making_episode', 'quiet', 'ready']);
 
 /**
  * Every minute: move each person mid-onboarding along (the first pass and the
@@ -264,13 +461,26 @@ export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDe
   const everyone = await (options.people ?? (() => peopleMidOnboarding(since)))();
   if (!everyone) return;
   const settled = everyone.length > 0 ? await (options.settled ?? ((ids: string[]) => settledPeople(ids)))(everyone) : new Set<string>();
+  // Q1: the goals step is the last thing onboarding does. Most people get it beside their first episode
+  // (withGoals); this is the catch-up for everyone else past the first pass: the episode ended quiet, its
+  // tries ran out, or the step's own try was refused. Settled people are asked about in one read, not each.
+  const goalsPending = everyone.length > 0 ? await (options.goalsPending ?? ((ids: string[]) => goalsStepPending(ids)))(everyone) : new Set<string>();
+  const goals = options.goals ?? defaultGoalsStep;
   for (const id of everyone) {
-    if (settled.has(id)) continue;
+    const isSettled = settled.has(id);
+    if (isSettled && !goalsPending.has(id)) continue;
     try {
       const stepped = await advanceOnce(
         id,
         async () => {
-          const leased = await withLease(`onboarding:${id}`, () => advanceTowardEpisode(id, deps), { ttlSeconds: PERSON_LEASE_SECONDS, ...options.lease });
+          const leased = await withLease(`onboarding:${id}`, async () => {
+            const step = isSettled ? null : await advanceTowardEpisode(id, deps);
+            // Settled people skipped stageFor, which is what holds back someone suspended: asked here instead.
+            const past = isSettled ? !(await nothingMadeYetFor(id)) : (step !== null && PAST_UNDERSTANDING.has(step.stage));
+            // A failure here is the goals step's own: it never undoes or re-runs the step above.
+            if (past && goalsPending.has(id)) await goals(id).catch((err) => console.warn(`[onboarding-goals] user=${id} failed code=${(err as { code?: string }).code ?? (err as Error).name}`));
+            return step;
+          }, { ttlSeconds: PERSON_LEASE_SECONDS, ...options.lease });
           return leased.ran ? leased.value : null;
         },
         () => null,

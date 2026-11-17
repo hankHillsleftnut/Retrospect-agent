@@ -22,6 +22,10 @@
  *   ready           a finished episode exists -- the app can bring them in
  *
  * advanceOnboarding() does the next step and is safe to call repeatedly.
+ *
+ * Goals are the last thing it leaves (Q1, 16 Nov 2026): once the first pass has
+ * run, the goal rows and the goal read are made beside the first episode, not
+ * only by the 05:00 UTC job (jobs/onboarding-pipeline.ts, makeGoalsStep).
  */
 
 import { supabase } from '../db/supabase';
@@ -170,6 +174,16 @@ export async function loadOnboardingFacts(userId: string, db: typeof supabase = 
 
 /** Postgres "undefined column": a database without backend migration 007. */
 const UNDEFINED_COLUMN = '42703';
+
+/**
+ * Nothing may be made for this person right now: still answering the questions, or suspended.
+ * For steps that do not go through stageFor (the goals catch-up for someone already settled).
+ * Throws when access cannot be read, so the caller stops rather than spends.
+ */
+export async function nothingMadeYetFor(userId: string, db: typeof supabase = supabase): Promise<boolean> {
+  const access = await loadAccess(userId, db);
+  return access !== null && NOTHING_MADE_YET.has(access);
+}
 
 async function loadAccess(userId: string, db: typeof supabase): Promise<string | null> {
   const { data, error } = await db.from(Tables.USERS).select('access').eq('id', userId).maybeSingle();
