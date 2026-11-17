@@ -5,7 +5,8 @@
  *    two different known cites;
  *  - verdict words: dropped (`verdict`);
  *  - quotes: every span in quotation marks must pass `verifyExcerpt` against a CITED item's text, else the line
- *    is dropped (`quote_failed`), never repaired;
+ *    is dropped (`quote_failed`), never repaired. A background item (answer_who / answer_do, Q5) is never
+ *    quotable, and is not a cite at all on wants / shootingToward;
  *  - a line not named in `guesses` needs at least one verified quote (`no_quote`); a named line may have none but
  *    still needs its cite. couldAchieve is always `guess: true`.
  * Drop reasons are codes only, never the line's text. Pure: nothing here logs or writes.
@@ -15,7 +16,7 @@ import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { chunks } from '../db/paged';
 import { hasVerdictWord } from './verdict-words';
-import { LINE_KEYS, factText, type GoalRead, type LineKey } from './read';
+import { LINE_KEYS, OWN_EVIDENCE_LINES, factText, isContextKind, type GoalRead, type LineKey } from './read';
 
 export type DropCode = 'no_cite' | 'quote_failed' | 'verdict' | 'no_quote';
 export interface CheckedLine { text: string; cites: string[]; guess: boolean }
@@ -58,11 +59,15 @@ export function checkRead(read: GoalRead, items: Map<string, PackItem>): CheckRe
     const raw = read?.lines?.[key];
     if (!raw) continue;
     const text = typeof raw.text === 'string' ? raw.text.trim() : '';
-    const cites = [...new Set((Array.isArray(raw.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && items.has(c)))];
+    // Q5: background items (who they are, a normal week) may be cited, but what the person wants never rests on
+    // one: on wants / shootingToward a background cite is removed like an unknown one.
+    const cites = [...new Set((Array.isArray(raw.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && items.has(c) && !(OWN_EVIDENCE_LINES.has(key) && isContextKind(items.get(c)!.kind))))];
     if (!text || cites.length < (key === 'couldAchieve' ? 2 : 1)) { dropped[key] = 'no_cite'; continue; }
     if (hasVerdictWord(text)) { dropped[key] = 'verdict'; continue; }
     const { spans, balanced } = quotedSpans(text);
-    if (!balanced || !spans.every((s) => cites.some((c) => verifyExcerpt(s, items.get(c)!.text).ok))) { dropped[key] = 'quote_failed'; continue; }
+    // A quote is the person's words: it must be found in a cited item that is not background, on every line.
+    const quotable = cites.filter((c) => !isContextKind(items.get(c)!.kind));
+    if (!balanced || !spans.every((s) => quotable.some((c) => verifyExcerpt(s, items.get(c)!.text).ok))) { dropped[key] = 'quote_failed'; continue; }
     const guess = key === 'couldAchieve' || named.has(key);
     if (!guess && !spans.length) { dropped[key] = 'no_quote'; continue; }
     lines[key] = { text, cites, guess };

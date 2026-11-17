@@ -631,3 +631,137 @@ test('(r7) no way round the guard: an insert that names no epoch is refused afte
   await assert.rejects(insert(', forget_seen', ', NULL'), (e: { code?: string }) => e.code === '23502');
   await assert.rejects(insert(', forget_seen', ', 0'), (e: { code?: string }) => e.code === 'GR001');
 });
+
+// ── Q5 (F390): the read sees who they are and what their weeks look like, as background ──
+
+import { vetReply, isContextKind, CONTEXT_MAX_TOKENS_DEFAULT } from '../src/goals/read';
+import { checkRead } from '../src/goals/read-check';
+
+/** One current answer on a canonical question (1-5 who, 6-11 want, 12-17 do, 22-26 people, 27-30 how). */
+async function answer(user: string, questionId: number, text: string): Promise<string> {
+  const raw = await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', $2, '2026-11-01T08:00:00Z') RETURNING id`, [user, text]);
+  const key = `k-${Math.random().toString(36).slice(2)}`;
+  const a = await one<{ id: string }>(
+    `WITH a AS (INSERT INTO question_answers (user_id, question_id, answer, derived_by, derivation_key) VALUES ($1, $2, $3, 'first_pass', $4) RETURNING id)
+     INSERT INTO answer_evidence (user_id, answer_id, stance, raw_content_id, kind_id, source_key, observed_at, excerpt)
+     SELECT $1, a.id, 'supports', $5, 'journal', $4, now(), 'x' FROM a RETURNING answer_id AS id`, [user, questionId, text, key, raw.id]);
+  return `ans:${a.id}`;
+}
+const goalsOf = async (user: string) => (await db.query<{ id: string; title: string; description: string | null; created_at: Date }>(
+  `SELECT id, title, description, created_at FROM goals WHERE user_id = $1 ORDER BY created_at, id`, [user])).rows.map((g) => ({ ...g, created_at: g.created_at.toISOString() }));
+
+test('(u) Q5: who they are, a normal week and what changed reach the model as BACKGROUND; other domains still do not', async () => {
+  const p = await seedPerson('uniform');
+  const who = await answer(p.user, 2, 'uniform is building a bakery with two friends');
+  const week = await answer(p.user, 12, 'uniform works six days and runs on Sunday mornings');
+  const changed = await answer(p.user, 16, 'uniform stopped the evening shifts last month');
+  const people = await answer(p.user, 22, 'uniform spends most time with Sam');
+  const how = await answer(p.user, 27, 'uniform is tired');
+
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+  const kind = (id: string) => items.find((i) => i.id === id)?.kind;
+  assert.deepEqual([kind(who), kind(week), kind(changed)], ['answer_who', 'answer_do', 'answer_do']);
+  assert.equal(kind(people), undefined);
+  assert.equal(kind(how), undefined);
+  assert.ok(isContextKind('answer_who') && isContextKind('answer_do') && !isContextKind('answer_want') && !isContextKind('answer_in_the_way'));
+
+  const h = harness();
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  const [evidence, background] = h.prompts[0]!.split('\nBACKGROUND');
+  for (const id of p.ids) assert.ok(evidence!.includes(`[${id}]`), `${id} is still evidence`);
+  for (const id of [who, week, changed]) {
+    assert.ok(background!.includes(`[${id}]`), `${id} is background`);
+    assert.ok(!evidence!.includes(`[${id}]`), 'and is not mixed in with their own words');
+  }
+  assert.ok(h.systems[0]!.includes('never quote a BACKGROUND item'));
+  const row = (await readRows(p.user))[0]!;
+  for (const id of [who, week, changed]) assert.ok(row.evidence_ids.includes(id), 'what the model saw is what is stored');
+});
+
+test('(u2) Q5: a person with no background answers gets the prompt exactly as before', async () => {
+  const p = await seedPerson('victor');
+  const h = harness();
+  await readGoals(p.user, h.deps);
+  assert.ok(!h.prompts[0]!.includes('BACKGROUND'));
+});
+
+test('(u3) Q5: background never counts as evidence: someone known only by profile and calendar is not read', async () => {
+  const user = await insertUser(db);
+  await db.query(`INSERT INTO goals (user_id, title, status, is_active) VALUES ($1, 'whiskey goal', 'active', true)`, [user]);
+  for (const q of [1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17]) await answer(user, q, `whiskey answer ${q}`);
+  const h = harness();
+  assert.deepEqual(await readGoals(user, h.deps), { goals: 1, read: 0, skipped: 'too_little' }, 'eleven background answers and one goal are not six pieces of evidence');
+  assert.equal(h.calls.model + h.calls.spend, 0);
+  assert.equal((await readGoals(user, { ...h.deps, minItems: 1 })).read, 1, 'with enough of their own, the background rides along');
+});
+
+test('(u4) Q5: the background has its own cap and is paid for last: it never pushes the person\'s own words out', async () => {
+  const p = await seedPerson('xray');
+  const bg: string[] = [];
+  for (const q of [1, 2, 3, 4, 5, 12, 13, 14, 15, 16, 17]) bg.push(await answer(p.user, q, `xray background answer number ${q} ` + 'and more about their week '.repeat(12)));
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+
+  const roomy = buildPrompt(items, 1_000_000, 1_000_000);
+  assert.equal(roomy.included.length, items.length);
+  const capped = buildPrompt(items, 1_000_000, 200);
+  const keptBg = capped.included.filter((id) => bg.includes(id));
+  assert.ok(keptBg.length >= 1 && keptBg.length < bg.length, `the background cap trims background only (kept ${keptBg.length} of ${bg.length})`);
+  for (const id of p.ids) assert.ok(capped.included.includes(id), 'every piece of their own evidence is still in');
+  assert.ok(buildPrompt(items, 1_000_000).included.length <= items.length);
+  assert.ok(CONTEXT_MAX_TOKENS_DEFAULT <= 4_000, 'a small share of the 40,000-token budget');
+
+  // A tight overall budget goes to their own evidence first; background gets only what is left.
+  const base = countTokens(GOAL_READ_SYSTEM) + countTokens('EVIDENCE (cite by id)\n');
+  const own = items.filter((i) => !bg.includes(i.id));
+  const ownCost = own.reduce((n, i) => n + countTokens(`[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) ${i.text}`) + 1, 0);
+  const tight = buildPrompt(items, base + ownCost + 5);
+  assert.deepEqual(tight.included.slice().sort(), own.map((i) => i.id).sort());
+  assert.ok(!tight.prompt.includes('BACKGROUND'));
+});
+
+test('(u5) Q5: the trust rule holds in code: what they want cannot rest on background, and background is never quoted', async () => {
+  const p = await seedPerson('yankee');
+  const week = await answer(p.user, 12, 'yankee trains for a marathon every Sunday');
+  const who = await answer(p.user, 2, 'yankee is building a bakery');
+  const known = new Set([...p.ids, week, who]);
+  const background = new Set([week, who]);
+  const own = p.ids[1]!; // an excerpt of their words: "yankee I want to run a half marathon"
+
+  const vetted = vetReply({ lines: {
+    wants: { text: 'You want to run a marathon.', cites: [week] },
+    shootingToward: { text: 'You said "I want to run a half marathon".', cites: [own, week] },
+    whereTheyAre: { text: 'You train every Sunday.', cites: [week] },
+    couldAchieve: { text: 'A marathon and a bakery.', cites: [week, who] },
+  }, guesses: ['wants', 'whereTheyAre'] }, known, background);
+  assert.equal(vetted.lines.wants, undefined, 'a want that rests only on the calendar is not a want they stated');
+  assert.deepEqual(vetted.lines.shootingToward!.cites, [own], 'the background cite is taken off; their own words stay');
+  assert.deepEqual(vetted.lines.whereTheyAre!.cites, [week], 'where they are may rest on what they do');
+  assert.deepEqual(vetted.lines.couldAchieve!.cites, [week, who], 'the guess may use background');
+
+  // The check (what decides what anyone sees) holds the same line, on its own.
+  const pack = new Map<string, { kind: string; text: string }>([
+    [own, { kind: 'excerpt', text: 'yankee I want to run a half marathon' }],
+    [week, { kind: 'answer_do', text: 'yankee trains for a marathon every Sunday' }],
+    [who, { kind: 'answer_who', text: 'yankee is building a bakery' }],
+  ]);
+  const checked = checkRead({ v: 2, guesses: ['wants'], lines: {
+    wants: { text: 'You want to run a marathon.', cites: [week] },
+    shootingToward: { text: 'You said "trains for a marathon every Sunday".', cites: [own, week] },
+    whereTheyAre: { text: 'You said "is building a bakery".', cites: [who] },
+    couldAchieve: { text: 'A marathon and a bakery.', cites: [week, who] },
+  } }, pack).checked;
+  assert.equal(checked.dropped.wants, 'no_cite');
+  assert.equal(checked.dropped.shootingToward, 'quote_failed', 'words from a background item are not the person\'s words');
+  assert.equal(checked.dropped.whereTheyAre, 'quote_failed');
+  assert.deepEqual(checked.lines.couldAchieve, { text: 'A marathon and a bakery.', cites: [week, who], guess: true });
+
+  // End to end: a reply that leans on background for a want stores no such line.
+  const h = harness({ replies: [{ v: 2, lines: {
+    wants: { text: 'You want to run a marathon.', cites: [week] },
+    couldAchieve: { text: 'A marathon and a bakery.', cites: [week, who] },
+  }, guesses: ['wants'] }] });
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  const row = (await db.query<{ read: { lines: Lines }; checked: { lines: Lines } }>(`SELECT read, checked FROM goal_reads WHERE user_id = $1`, [p.user])).rows[0]!;
+  assert.deepEqual(Object.keys(row.read.lines), ['couldAchieve']);
+  assert.deepEqual(Object.keys(row.checked.lines), ['couldAchieve']);
+});

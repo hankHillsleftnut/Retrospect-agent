@@ -8,6 +8,9 @@
  *  - the person's stated_goal facts, and felt / emotional / said_about_self facts of the last
  *    35 days, with their excerpts;
  *  - current answers in the `want` and `in_the_way` domains;
+ *  - BACKGROUND (Q5): current answers in the `who` and `do` domains (who they are, a normal week, what
+ *    changed). Shown so the lines fit the person's life; never quoted, never what a want rests on, never
+ *    counted toward "enough evidence", and capped (GOAL_READ_CONTEXT_TOKENS) so it cannot crowd their words out;
  *  - the person's past yes/no on hypotheses;
  *  - active goal titles, as plain items.
  * The model may cite only these ids; `cites` is filtered to them in code.
@@ -39,6 +42,21 @@ export const MAX_OUTPUT_TOKENS = 4000;
 const HOUR = 3600e3, DAY = 864e5;
 const FELT_PREDICATES = ['felt', 'emotional', 'said_about_self'];
 const ANSWER_DOMAINS = ['want', 'in_the_way'];
+/**
+ * Background answers (Q5, F390): who they are (work, what they are building, stage of life, where they
+ * live) and what they actually do (a normal week, what they reliably do or skip, what changed in the last
+ * month). These come largely from records (calendar, profiles), not from the person saying what they want,
+ * so the trust rule holds in code, not only in the prompt (see isContextKind's callers): a background item
+ * can be cited, but it is never quoted, and `wants` / `shootingToward` cannot rest on one.
+ */
+export const CONTEXT_DOMAINS = ['who', 'do'];
+/** Tokens of background shown at most (GOAL_READ_CONTEXT_TOKENS). About 12 answers of 400 characters fit. */
+export const CONTEXT_MAX_TOKENS_DEFAULT = 2_000;
+const CONTEXT_KINDS = new Set(CONTEXT_DOMAINS.map((d) => `answer_${d}`));
+/** A background item: shown for context, never the person's own words about what they want. */
+export const isContextKind = (kind: string): boolean => CONTEXT_KINDS.has(kind);
+/** The lines that say what the person wants: they rest on the person's own evidence, never on background. */
+export const OWN_EVIDENCE_LINES: ReadonlySet<string> = new Set(['wants', 'shootingToward']);
 
 export type Skipped = 'off' | 'not_allowed' | 'read_today' | 'no_new_content' | 'too_little' | 'spend' | 'forgotten';
 
@@ -64,6 +82,8 @@ export interface ReadDeps {
   checkSpend?: (userId: string) => Promise<SpendDecision>;
   recordSpend?: (userId: string, kind: SpendKind, lines: CostLine[]) => Promise<number>;
   maxInputTokens?: number;
+  /** Cap on the background section (Q5); defaults to GOAL_READ_CONTEXT_TOKENS, else CONTEXT_MAX_TOKENS_DEFAULT. */
+  maxContextTokens?: number;
   minItems?: number;
   /** Eval personas (BR.goal-eval): ids read whatever their ambient switch says. Only these ids; nobody else is widened. */
   allowUserIds?: string[];
@@ -82,6 +102,7 @@ Each is at most two sentences, in the second person ("you"), plain and warm. No 
 Leave a line out when the evidence is too thin for it. Cite ONLY evidence ids given to you, in "cites".
 wants, shootingToward and whereTheyAre must each include one short quote of their own words, copied EXACTLY (same letters, no changes) from one of the evidence items you cite for that line, inside double quotation marks, in the form: You said "<their exact words>". Never put words in quotation marks that are not copied exactly from a cited item. A line you cannot support with an exact quote goes in "guesses" instead (it still needs a cite).
 couldAchieve is always your guess: cite at least two different items, no quotation marks needed, and always list it in "guesses".
+Items under BACKGROUND say who they are and what their weeks look like. Use them so each line fits their real life, and cite one where a line rests on it. They are not the person's own words: never quote a BACKGROUND item, and never cite one for wants or shootingToward, which rest on EVIDENCE only.
 Reply with JSON only: {"v":2,"lines":{"wants":{"text":"","cites":[]},"shootingToward":{"text":"","cites":[]},"whereTheyAre":{"text":"","cites":[]},"couldAchieve":{"text":"","cites":[]}},"guesses":["couldAchieve"]}`;
 
 interface GoalRow { id: string; title: string; description: string | null; created_at: string }
@@ -124,7 +145,7 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
   }
 
   const answers = await paged<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>('answers', (a, b) =>
-    db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', ANSWER_DOMAINS).order('answer_id').range(a, b));
+    db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', [...ANSWER_DOMAINS, ...CONTEXT_DOMAINS]).order('answer_id').range(a, b));
   for (const a of answers) items.push({ id: `ans:${a.answer_id}`, kind: `answer_${a.domain_id}`, at: a.last_moved_at, text: a.answer });
 
   const hyps = await paged<{ id: string; question: string; status: string; status_at: string }>('hypotheses', (a, b) =>
@@ -137,22 +158,38 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
 
 const line = (i: EvidenceItem) => `[${i.id}] (${i.kind}, ${i.at.slice(0, 10)}) ${i.text}`;
 
-/** The prompt, and the ids that made it in under the token cap (newest evidence kept first). */
-export function buildPrompt(items: EvidenceItem[], maxInputTokens: number): { prompt: string; included: string[] } {
+/**
+ * The prompt, and the ids that made it in under the token cap (newest evidence kept first).
+ * Background (Q5) is a section of its own after the evidence. It is paid for last, out of what the
+ * evidence left, and never more than `maxContextTokens`: the person's own words always come first.
+ */
+export function buildPrompt(items: EvidenceItem[], maxInputTokens: number, maxContextTokens: number = CONTEXT_MAX_TOKENS_DEFAULT): { prompt: string; included: string[] } {
   const head = 'EVIDENCE (cite by id)\n';
+  const contextHead = '\nBACKGROUND (who they are and what their weeks look like; cite by id, never quote)\n';
   let budget = maxInputTokens - countTokens(GOAL_READ_SYSTEM) - countTokens(head);
   // The cap spends its budget on the person's own stated goals and goal titles first (they can be weeks old and
   // are what a read must rest on), then on the rest newest first. The prompt keeps the newest-first order.
   const core = (i: EvidenceItem) => i.kind === 'stated_goal' || i.kind === 'goal_title';
+  const own = items.filter((i) => !isContextKind(i.kind));
   const keep = new Set<string>();
-  for (const i of [...items.filter(core), ...items.filter((x) => !core(x))]) {
+  for (const i of [...own.filter(core), ...own.filter((x) => !core(x))]) {
     const cost = countTokens(line(i)) + 1;
     if (cost > budget) continue;
     budget -= cost;
     keep.add(i.id);
   }
-  const kept = items.filter((i) => keep.has(i.id));
-  return { prompt: head + kept.map(line).join('\n'), included: kept.map((i) => i.id) };
+  const kept = own.filter((i) => keep.has(i.id));
+  // Background: newest first, within its own cap and whatever the evidence left over.
+  let contextBudget = Math.min(maxContextTokens, budget - countTokens(contextHead));
+  const background: EvidenceItem[] = [];
+  for (const i of items.filter((x) => isContextKind(x.kind))) {
+    const cost = countTokens(line(i)) + 1;
+    if (cost > contextBudget) continue;
+    contextBudget -= cost;
+    background.push(i);
+  }
+  const prompt = head + kept.map(line).join('\n') + (background.length ? contextHead + background.map(line).join('\n') : '');
+  return { prompt, included: [...kept, ...background].map((i) => i.id) };
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -160,15 +197,17 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 /**
  * The model's reply, vetted: unknown line keys dropped, cites kept only if in the pack, text coerced.
  * A line with no known cite is dropped (every stored line rests on evidence); couldAchieve needs two different known cites and is always a guess. Nothing usable -> bad_reply.
+ * `background` (Q5) is the ids of background items: they are removed from the cites of wants and shootingToward, so such a line with nothing else is dropped.
  */
-export function vetReply(reply: ModelReply, known: Set<string>): GoalRead {
+export function vetReply(reply: ModelReply, known: Set<string>, background: ReadonlySet<string> = new Set()): GoalRead {
   if (!reply || typeof reply.lines !== 'object' || reply.lines === null || Array.isArray(reply.lines)) throw new GoalReadError('bad_reply');
   const lines: Partial<Record<LineKey, ReadLine>> = {};
   for (const key of LINE_KEYS) {
     const raw = reply.lines[key] as { text?: unknown; cites?: unknown } | undefined;
     const text = str(raw?.text);
     if (!text) continue;
-    const cites = [...new Set((Array.isArray(raw?.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && known.has(c)))];
+    // Q5: what the person wants never rests on background: a background cite is taken off those lines.
+    const cites = [...new Set((Array.isArray(raw?.cites) ? raw.cites : []).filter((c): c is string => typeof c === 'string' && known.has(c) && !(OWN_EVIDENCE_LINES.has(key) && background.has(c))))];
     if (cites.length < (key === 'couldAchieve' ? 2 : 1)) continue;
     lines[key] = { text, cites };
   }
@@ -236,11 +275,13 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   const goals = await rows<GoalRow>(db.from(Tables.GOALS).select('id,title,description,created_at').eq('user_id', userId).eq('status', 'active').order('created_at').order('id').limit(MAX_GOALS), 'goals');
   const items = await buildEvidence(userId, goals, db, now);
   const minItems = deps.minItems ?? envInt('GOAL_READ_MIN_ITEMS', MIN_ITEMS_DEFAULT);
-  if (items.length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
+  // Background (Q5) never counts as evidence: a person known only by their calendar and profile is not read.
+  const background = new Set(items.filter((i) => isContextKind(i.kind)).map((i) => i.id));
+  if (items.length - background.size < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
   // The token cap trims before anything is counted or paid for: too little means too little that reaches the model.
-  const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000));
-  if (included.length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
+  const { prompt, included } = buildPrompt(items, deps.maxInputTokens ?? envInt('GOAL_READ_MAX_INPUT_TOKENS', 40_000), deps.maxContextTokens ?? envInt('GOAL_READ_CONTEXT_TOKENS', CONTEXT_MAX_TOKENS_DEFAULT));
+  if (included.filter((id) => !background.has(id)).length < minItems) return { goals: goals.length, read: 0, skipped: 'too_little' };
 
   const decision = await (deps.checkSpend ?? ((u) => checkDailySpend(u, { now, db })))(userId);
   if (!decision.allowed) return { goals: goals.length, read: 0, skipped: 'spend' };
@@ -257,7 +298,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     let reply: { data: ModelReply; usage: ClaudeUsage };
     try { reply = await call(GOAL_READ_SYSTEM, prompt); } catch (e) { throw e instanceof GoalReadError ? e : new GoalReadError('model_call'); }
     usage = reply.usage;
-    const read = vetReply(reply.data, new Set(included));
+    const read = vetReply(reply.data, new Set(included), background);
 
     // BR.goal-read.check: every line is checked on the reply already in memory and stored in the SAME insert. A throw
     // stores the row with checked NULL (nothing is shown for it); the warn carries a code only.
@@ -281,7 +322,7 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
     if (error?.code === 'GR001') { console.warn(`[goal-read] user=${userId} code=forgotten_during_read`); return { goals: goals.length, read: 0, skipped: 'forgotten' }; }
     if (error?.code === '23505') return { goals: goals.length, read: 0, skipped: 'read_today' };
     if (error) throw new GoalReadError(`db_insert_${error.code ?? 'error'}`);
-    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} lines=${Object.keys(read.lines).length} check=${verdict ? 'ok' : 'failed'} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} codes=${verdict ? Object.entries(verdict.checked.dropped).map(([k, c]) => `${k}:${c}`).join(',') || '-' : '-'} in=${usage.inputTokens} out=${usage.outputTokens}`);
+    console.log(`[goal-read] user=${userId} goals=${goals.length} items=${included.length} background=${included.filter((id) => background.has(id)).length} lines=${Object.keys(read.lines).length} check=${verdict ? 'ok' : 'failed'} kept=${verdict?.kept ?? 0} dropped=${verdict?.droppedCount ?? 0} codes=${verdict ? Object.entries(verdict.checked.dropped).map(([k, c]) => `${k}:${c}`).join(',') || '-' : '-'} in=${usage.inputTokens} out=${usage.outputTokens}`);
     return { goals: goals.length, read: 1, skipped: null };
   } finally {
     const lines = usageLines([{ model: modelName, usage }]);
