@@ -765,3 +765,82 @@ test('(u5) Q5: the trust rule holds in code: what they want cannot rest on backg
   assert.deepEqual(Object.keys(row.read.lines), ['couldAchieve']);
   assert.deepEqual(Object.keys(row.checked.lines), ['couldAchieve']);
 });
+
+// ── H1 (review of PR #176; F390, F391): connectors only suggest. A want that mail, a document or calendar helped write is never quotable ──
+
+import { recheck } from '../src/goals/read-check';
+import { answerKinds, backgroundAnswerKind } from '../src/goals/read';
+
+/** A current answer resting on these stored items: [content type, evidence kind] each, as record_answer would have written them. */
+async function answerFrom(user: string, questionId: number, text: string, support: Array<[string, string]>): Promise<string> {
+  const key = `k-${Math.random().toString(36).slice(2)}`;
+  // One transaction: an answer must have its support by the time it commits (migration 121).
+  const a = await db.transaction(async (tx) => {
+    const row = (await tx.query<{ id: string }>(`INSERT INTO question_answers (user_id, question_id, answer, derived_by, derivation_key) VALUES ($1, $2, $3, 'first_pass', $4) RETURNING id`, [user, questionId, text, key])).rows[0]!;
+    for (const [i, [type, kind]] of support.entries()) {
+      const raw = (await tx.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, $2, $3, '2026-11-01T08:00:00Z') RETURNING id`, [user, type, `${text} (${type})`])).rows[0]!;
+      await tx.query(`INSERT INTO answer_evidence (user_id, answer_id, stance, raw_content_id, kind_id, source_key, observed_at, excerpt) VALUES ($1, $2, 'supports', $3, $4, $5, now(), 'x')`, [user, row.id, raw.id, kind, `${key}-${i}`]);
+    }
+    return row;
+  });
+  return `ans:${a.id}`;
+}
+
+test('(h1) a want or in_the_way answer that Gmail, a Google Doc or calendar helped write is BACKGROUND: never evidence, never quoted, never what wants rests on', async () => {
+  const p = await seedPerson('hotel');
+  const fromMail = await answerFrom(p.user, 7, 'You want to move to Lisbon by spring', [['gmail', 'mail']]);
+  const fromSentMail = await answerFrom(p.user, 8, 'You want to leave your job this year', [['gmail', 'sent_mail']]);
+  const fromDoc = await answerFrom(p.user, 9, 'You want to write a book about your father', [['google_docs', 'document']]);
+  // The case the review names: the profile is the one own-words cite, and mail and calendar are blended in.
+  const blended = await answerFrom(p.user, 31, 'You are held back by the investor updates every Friday', [['onboarding_profile', 'onboarding'], ['gmail', 'mail'], ['calendar', 'calendar']]);
+  const spoken = await answerFrom(p.user, 11, 'hotel said they want to run a marathon', [['voice_journal', 'journal'], ['onboarding_profile', 'onboarding']]);
+  const connector = [fromMail, fromSentMail, fromDoc, blended];
+
+  const items = await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW);
+  const kind = (id: string) => items.find((i) => i.id === id)!.kind;
+  assert.deepEqual(connector.map(kind), [backgroundAnswerKind('want'), backgroundAnswerKind('want'), backgroundAnswerKind('want'), backgroundAnswerKind('in_the_way')]);
+  for (const id of connector) assert.ok(isContextKind(kind(id)), `${kind(id)} is background`);
+  assert.equal(kind(spoken), 'answer_want', 'what they said or typed is still their own evidence');
+
+  // The model does its worst: it rests wants on the mail answer and quotes the document and the blended one as "You said".
+  const h = harness({ replies: [{ v: 2, guesses: [], lines: {
+    wants: { text: 'You said "You want to move to Lisbon by spring".', cites: [fromMail] },
+    shootingToward: { text: 'You said "You want to write a book about your father".', cites: [fromDoc, fromSentMail] },
+    whereTheyAre: { text: 'You said "You are held back by the investor updates every Friday".', cites: [blended, p.ids[1]!] },
+    couldAchieve: { text: 'A move and a book.', cites: [fromMail, fromDoc] },
+  } }] });
+  assert.equal((await readGoals(p.user, h.deps)).read, 1);
+  const [evidence, background] = h.prompts[0]!.split('\nBACKGROUND');
+  for (const id of connector) {
+    assert.ok(background!.includes(`[${id}]`), 'shown as background');
+    assert.ok(!evidence!.includes(`[${id}]`), 'never among the evidence the model may quote');
+  }
+  assert.ok(evidence!.includes(`[${spoken}]`));
+
+  const row = (await db.query<{ id: string; read: { lines: Lines }; checked: { lines: Lines; dropped: Record<string, string> } }>(`SELECT id, read, checked FROM goal_reads WHERE user_id = $1`, [p.user])).rows[0]!;
+  assert.equal(row.read.lines.wants, undefined, 'a want resting only on mail is not stored at all');
+  assert.equal(row.read.lines.shootingToward, undefined, 'nor one resting on a document and sent mail');
+  assert.equal(row.checked.lines.wants, undefined);
+  assert.equal(row.checked.lines.shootingToward, undefined);
+  assert.equal(row.checked.dropped.whereTheyAre, 'quote_failed', 'words mail and calendar helped write are not "You said", even with an own-words item cited beside them');
+  const shown = JSON.stringify(row.checked.lines);
+  for (const words of ['Lisbon', 'book about your father', 'investor updates']) assert.ok(!shown.includes(words), `"${words}" reaches nobody as a quote`);
+  assert.deepEqual(Object.keys(row.checked.lines), ['couldAchieve'], 'only the guess, which quotes nothing, may lean on background');
+
+  // The stored row checks the same way again later (BR.goal-eval).
+  const again = await recheck(supabase, row.id);
+  assert.equal(again.checked.dropped.whereTheyAre, 'quote_failed');
+  assert.deepEqual(Object.keys(again.checked.lines), ['couldAchieve']);
+});
+
+test('(h1b) an answer with no live support, or whose support cannot be read, is never the person\'s own evidence', async () => {
+  const p = await seedPerson('india');
+  const bare = await answerFrom(p.user, 7, 'You want to sail around the world', [['voice_journal', 'journal']]);
+  await db.query(`UPDATE answer_evidence SET retired_at = now() WHERE answer_id = $1`, [bare.slice(4)]);
+  const kinds = await answerKinds(p.user, [{ answer_id: bare.slice(4), domain_id: 'want' }, { answer_id: 'x', domain_id: 'who' }], supabase);
+  assert.equal(kinds.get(bare.slice(4)), backgroundAnswerKind('want'), 'fail closed: nothing they said stands behind it');
+  assert.equal(kinds.get('x'), 'answer_who');
+
+  const broken = { from: () => { const q: Record<string, unknown> = {}; for (const m of ['select', 'eq', 'in', 'is', 'order']) q[m] = () => q; q.range = async () => ({ data: null, error: { code: '57014', message: 'timeout' } }); return q; } };
+  await assert.rejects(answerKinds(p.user, [{ answer_id: bare.slice(4), domain_id: 'want' }], broken as never), (e: Error) => e.message === 'db_answer_evidence_57014', 'a failed read stops the read; it is never taken as "their own words"');
+});

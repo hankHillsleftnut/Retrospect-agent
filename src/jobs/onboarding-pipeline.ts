@@ -1,6 +1,6 @@
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
-import { runFirstPass } from '../questions/run-first-pass';
+import { runFirstPass, type FirstPassModel } from '../questions/run-first-pass';
 import { runPodcast, type PodcastResult } from '../pipelines/podcast';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
@@ -368,9 +368,18 @@ const SYNC_JOB_TYPES = ['oauth_sync', 'initial_backfill', 'incremental_sync'];
 export type FirstPassRerunOutcome = 'ran' | 'not_needed';
 export type FirstPassRerunStep = (userId: string) => Promise<FirstPassRerunOutcome | null>;
 
+/**
+ * The domains the re-run may write (review of PR #176, H1; F391): who the person is and what they do.
+ * It runs because mail, calendar and documents have just arrived, so it must never re-derive `want` or
+ * `in_the_way`: those rest on what the person said or typed, and connector data only ever proposes.
+ */
+export const RERUN_DOMAINS: readonly string[] = ['who', 'do'];
+
 export interface FirstPassRerunDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
   run?: (userId: string) => Promise<{ cost: CostLine[]; poolSize: number }>;
+  /** The model under the default `run` (the real first pass, limited to RERUN_DOMAINS). Ignored when `run` is given. */
+  model?: FirstPassModel;
   ambientOn?: (userId: string) => Promise<boolean>;
   db?: typeof supabase;
   now?: () => Date;
@@ -391,15 +400,17 @@ export interface FirstPassRerunDeps {
  * If no Google material arrived after the first pass started, the pass already saw it all: the mark
  * is written as 'not_needed' and no model is called. Otherwise the mark ('ran') is written BEFORE
  * the run and never taken back, so a run that fails or is cut off is not tried again: one re-run,
- * at most ~13 model calls, whatever happens. A re-run updates each guess in place (one first-pass
- * derivation per question, run-first-pass.ts); it never adds a second.
+ * whatever happens. It asks only the background domains (RERUN_DOMAINS: who, do), so at most two
+ * model calls, and the `want` / `in_the_way` answers are never touched by what a sync brought in.
+ * A re-run updates each guess in place (one first-pass derivation per question, run-first-pass.ts);
+ * it never adds a second.
  *
  * Returns null while it is waiting (or when anything it needs could not be read: fail closed).
  */
 export function makeFirstPassRerunStep(deps: FirstPassRerunDeps = {}): FirstPassRerunStep {
   const checkSpend = deps.checkSpend ?? checkDailySpend;
-  const run = deps.run ?? runFirstPass;
   const db = deps.db ?? supabase;
+  const run = deps.run ?? ((userId: string) => runFirstPass(userId, { db, domains: RERUN_DOMAINS, ...(deps.model ? { model: deps.model } : {}) }));
   const ambientOn = deps.ambientOn ?? ((userId: string) => isAmbientOn(userId, db));
   const clock = deps.now ?? (() => new Date());
   const wait = (userId: string, what: string, code?: string) => {

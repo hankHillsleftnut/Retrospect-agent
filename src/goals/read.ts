@@ -7,7 +7,9 @@
  * Evidence, every item `{ id, kind, at, text }` with the stored text, never re-worded:
  *  - the person's stated_goal facts, and felt / emotional / said_about_self facts of the last
  *    35 days, with their excerpts;
- *  - current answers in the `want` and `in_the_way` domains;
+ *  - current answers in the `want` and `in_the_way` domains, when they rest only on what the person said or
+ *    typed (journal, conversation, onboarding, a confirmation). One that mail, a document, calendar or any
+ *    other record supports is BACKGROUND instead (H1, F391: connectors only suggest);
  *  - BACKGROUND (Q5): current answers in the `who` and `do` domains (who they are, a normal week, what
  *    changed). Shown so the lines fit the person's life; never quoted, never what a want rests on, never
  *    counted toward "enough evidence", and capped (GOAL_READ_CONTEXT_TOKENS) so it cannot crowd their words out;
@@ -52,9 +54,45 @@ const ANSWER_DOMAINS = ['want', 'in_the_way'];
 export const CONTEXT_DOMAINS = ['who', 'do'];
 /** Tokens of background shown at most (GOAL_READ_CONTEXT_TOKENS). About 12 answers of 400 characters fit. */
 export const CONTEXT_MAX_TOKENS_DEFAULT = 2_000;
-const CONTEXT_KINDS = new Set(CONTEXT_DOMAINS.map((d) => `answer_${d}`));
+/**
+ * What a `want` / `in_the_way` answer must rest on to count as the person's own evidence (review of PR #176,
+ * H1; F391): things they said or typed to us. A journal entry or voice note, a conversation (their own turns),
+ * an onboarding answer, something they confirmed. Mail (sent mail too), documents, profiles, calendar, patterns
+ * and every other record are NOT here: connectors may only suggest, so an answer any of them supports is
+ * background and is never quoted or what a want rests on.
+ */
+export const SPOKEN_OR_TYPED_KINDS: ReadonlySet<string> = new Set(['journal', 'onboarding', 'confirmation']);
+/** The kind of a `want` / `in_the_way` answer that does not rest only on what the person said or typed. */
+export const backgroundAnswerKind = (domainId: string): string => `answer_${domainId}_background`;
+const CONTEXT_KINDS = new Set([...CONTEXT_DOMAINS.map((d) => `answer_${d}`), ...ANSWER_DOMAINS.map(backgroundAnswerKind)]);
 /** A background item: shown for context, never the person's own words about what they want. */
 export const isContextKind = (kind: string): boolean => CONTEXT_KINDS.has(kind);
+
+/**
+ * The kind each answer is shown as. `who` / `do` answers are always background. A `want` / `in_the_way`
+ * answer is the person's own evidence only when it has live supporting evidence and ALL of it is something
+ * they said or typed (SPOKEN_OR_TYPED_KINDS); one mail, document or calendar entry among its support makes it
+ * background, and so does having no support at all (fail closed). A failed read throws: nothing is guessed.
+ */
+export async function answerKinds(userId: string, answers: Array<{ answer_id: string; domain_id: string }>, db: typeof supabase): Promise<Map<string, string>> {
+  const kinds = new Map<string, string>();
+  const own = answers.filter((a) => ANSWER_DOMAINS.includes(a.domain_id));
+  const support = new Map<string, string[]>();
+  for (const part of chunks(own.map((a) => a.answer_id))) {
+    const ev = await selectAll<{ answer_id: string; kind_id: string }>(async (from, to) => {
+      const r = await db.from(Tables.ANSWER_EVIDENCE).select('id,answer_id,kind_id').eq('user_id', userId).in('answer_id', part)
+        .eq('stance', 'supports').is('retired_at', null).order('id').range(from, to);
+      return r.error ? { data: null, error: { message: `db_answer_evidence_${r.error.code ?? 'error'}` } } : r;
+    }).catch((e: Error) => { throw new GoalReadError(e.message.startsWith('db_') ? e.message : 'db_answer_evidence_error'); });
+    for (const e of ev) support.set(e.answer_id, [...(support.get(e.answer_id) ?? []), e.kind_id]);
+  }
+  for (const a of answers) {
+    const rests = support.get(a.answer_id) ?? [];
+    const spoken = rests.length > 0 && rests.every((k) => SPOKEN_OR_TYPED_KINDS.has(k));
+    kinds.set(a.answer_id, ANSWER_DOMAINS.includes(a.domain_id) && !spoken ? backgroundAnswerKind(a.domain_id) : `answer_${a.domain_id}`);
+  }
+  return kinds;
+}
 /** The lines that say what the person wants: they rest on the person's own evidence, never on background. */
 export const OWN_EVIDENCE_LINES: ReadonlySet<string> = new Set(['wants', 'shootingToward']);
 
@@ -146,7 +184,9 @@ export async function buildEvidence(userId: string, goals: GoalRow[], db: typeof
 
   const answers = await paged<{ answer_id: string; domain_id: string; answer: string; last_moved_at: string }>('answers', (a, b) =>
     db.from(Tables.CURRENT_ANSWERS).select('answer_id,domain_id,answer,last_moved_at').eq('user_id', userId).in('domain_id', [...ANSWER_DOMAINS, ...CONTEXT_DOMAINS]).order('answer_id').range(a, b));
-  for (const a of answers) items.push({ id: `ans:${a.answer_id}`, kind: `answer_${a.domain_id}`, at: a.last_moved_at, text: a.answer });
+  // H1 (review of PR #176): a want / in_the_way answer that mail, documents or calendar helped write is background.
+  const kindOf = await answerKinds(userId, answers, db);
+  for (const a of answers) items.push({ id: `ans:${a.answer_id}`, kind: kindOf.get(a.answer_id)!, at: a.last_moved_at, text: a.answer });
 
   const hyps = await paged<{ id: string; question: string; status: string; status_at: string }>('hypotheses', (a, b) =>
     db.from(Tables.HYPOTHESES).select('id,question,status,status_at').eq('user_id', userId).in('status', ['confirmed', 'declined']).order('id').range(a, b));

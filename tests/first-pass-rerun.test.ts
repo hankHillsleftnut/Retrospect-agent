@@ -6,7 +6,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  makeFirstPassRerunStep, firstPassRerunPending, runOnboardingPipeline, FIRST_PASS_RERUN, FIRST_PASS_TRY,
+  makeFirstPassRerunStep, firstPassRerunPending, runOnboardingPipeline, FIRST_PASS_RERUN, FIRST_PASS_TRY, RERUN_DOMAINS,
 } from '../src/jobs/onboarding-pipeline';
 import { QUIET_MS, type AdvanceDeps, type OnboardingFacts } from '../src/onboarding/pipeline';
 import { usageLines } from '../src/pipelines/spend-ledger';
@@ -217,4 +217,38 @@ test('Q3: the tick offers the re-run to settled people too (their episode is lon
     rerun: async (id) => { offered.push(id); return 'ran'; },
   });
   assert.deepEqual(offered, [settled.user]);
+});
+
+test('H1 (PR #176 review): the real re-run asks only who / do, so what mail and documents brought in never rewrites a want', async () => {
+  assert.deepEqual([...RERUN_DOMAINS], ['who', 'do']);
+  const { user } = await person();
+  const DOC = 'Plan for the year. I want to move to Lisbon and I want to write a book about my father. I work as a baker and I open the shop six days a week.';
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, processing_status, created_at) VALUES ($1, 'google_docs', $2, 'completed', $3)`, [user, DOC, ago(9 * MIN)]);
+  // The first pass's want answer, from what they said in onboarding.
+  const said = (await db.query<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, processing_status, created_at) VALUES ($1, 'onboarding_profile', 'I want to run a marathon before I am forty.', 'completed', $2) RETURNING id`, [user, ago(26 * MIN)])).rows[0]!;
+  const wants = () => db.query<{ id: string; question_id: number; answer: string; updated: string }>(
+    `SELECT a.id, a.question_id, a.answer, a.last_moved_at::text AS updated FROM question_answers a JOIN canonical_questions q ON q.id = a.question_id WHERE a.user_id = $1 AND q.domain_id IN ('want', 'in_the_way') ORDER BY a.question_id`, [user]).then((r) => r.rows);
+  await db.query(
+    `WITH a AS (INSERT INTO question_answers (user_id, question_id, answer, derived_by, derivation_key) VALUES ($1, 6, 'You want to run a marathon before you are forty.', 'first_pass', 'first_pass:q6') RETURNING id)
+     INSERT INTO answer_evidence (user_id, answer_id, stance, raw_content_id, kind_id, source_key, observed_at, excerpt) SELECT $1, a.id, 'supports', $2, 'onboarding', 'k-h1', now(), 'I want to run a marathon' FROM a`, [user, said.id]);
+  const before = await wants();
+  assert.equal(before.length, 1);
+
+  // No `run` is injected: this is the real first pass, with only the model under it faked. The model does its
+  // worst and answers EVERY question it can see from the document, quoting it.
+  const asked: string[] = [];
+  const step = makeFirstPassRerunStep({
+    db: supabase, now: () => NOW, ambientOn: async () => true, checkSpend: async () => ({ allowed: true }),
+    model: async (_system, prompt) => {
+      asked.push(prompt.split('\n')[0]!);
+      const handle = /(E\d+) · [^\n]*\nPlan for the year/.exec(prompt)?.[1];
+      const ids = [...prompt.matchAll(/^(\d+)\. /gm)].map((m) => Number(m[1]));
+      return { data: { answers: ids.map((question) => ({ question, answer: 'You want to move to Lisbon.', evidence: handle ? [{ handle, quote: 'I want to move to Lisbon' }] : [] })) }, usage: { inputTokens: 1000, outputTokens: 50 } };
+    },
+  });
+  assert.equal(await step(user), 'ran');
+  assert.equal(asked.length, 2, 'two domains are asked, not all of them');
+  assert.deepEqual(await wants(), before, 'the want answer is exactly what it was, and the document added no other want or in_the_way answer');
+  const written = (await db.query<{ domain_id: string }>(`SELECT DISTINCT q.domain_id FROM question_answers a JOIN canonical_questions q ON q.id = a.question_id WHERE a.user_id = $1 AND a.answer = 'You want to move to Lisbon.'`, [user])).rows.map((r) => r.domain_id).sort();
+  assert.deepEqual(written, ['do', 'who'], 'the re-run did write, and only to the background domains');
 });

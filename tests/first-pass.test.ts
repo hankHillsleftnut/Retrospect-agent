@@ -247,3 +247,31 @@ test('a recurring event is shown once, with how often it occurs, leaving room fo
   assert.equal(out[0]!.repeats, 15);
   assert.equal(out[1]!.repeats, 1);
 });
+
+test('H1 (PR #176 review): asked for the background domains only, the pass never asks or rewrites what they want or what is in the way', async () => {
+  const { db, rpc } = fakeDb({
+    canonical_questions: [
+      { id: 1, domain_id: 'who', text: 'What do they do?', requires_own_words: false, hypothesis_only: false },
+      { id: 6, domain_id: 'want', text: 'What have they said they want?', requires_own_words: true, hypothesis_only: false },
+      { id: 11, domain_id: 'in_the_way', text: 'What is in the way?', requires_own_words: true, hypothesis_only: false },
+      { id: 12, domain_id: 'do', text: 'What does a normal week look like?', requires_own_words: false, hypothesis_only: false },
+    ],
+    question_domains: [{ id: 'who', label: 'Who they are' }, { id: 'want', label: 'What they want' }, { id: 'in_the_way', label: 'What is in the way' }, { id: 'do', label: 'What they do' }],
+    // A Google Doc: marked THEIR WORDS in the pool, which is exactly how a document became a "want".
+    raw_content: [{ id: 'raw-doc', content_type: 'google_docs', content: JOURNAL, created_at: '2026-06-09' }],
+  });
+  const calls: string[] = [];
+  const report = await runFirstPass('u1', {
+    db,
+    domains: ['who', 'do'],
+    model: async (_system, user) => {
+      calls.push(user.split('\n')[0]!);
+      const handle = /(E\d+) · THEIR WORDS/.exec(user)![1];
+      // Even a model that answers the want questions unasked changes nothing.
+      return { data: { answers: [1, 6, 11, 12].map((question) => ({ question, answer: 'A guess.', evidence: [{ handle, quote: 'I want to build something' }] })) }, usage: { inputTokens: 1000, outputTokens: 100 } };
+    },
+  });
+  assert.deepEqual(calls.sort(), ['# Part of their life: What they do', '# Part of their life: Who they are'], 'two calls: who and do');
+  assert.deepEqual(rpc.map((p) => p.question_id).sort((a, b) => a - b), [1, 12], 'only who / do answers are written');
+  assert.ok(report.outcomes.every((o) => o.questionId === 1 || o.questionId === 12), 'the want and in_the_way questions are not even vetted');
+});

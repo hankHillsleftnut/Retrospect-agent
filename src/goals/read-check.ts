@@ -5,7 +5,8 @@
  *    two different known cites;
  *  - verdict words: dropped (`verdict`);
  *  - quotes: every span in quotation marks must pass `verifyExcerpt` against a CITED item's text, else the line
- *    is dropped (`quote_failed`), never repaired. A background item (answer_who / answer_do, Q5) is never
+ *    is dropped (`quote_failed`), never repaired. A background item (answer_who / answer_do, Q5; a want /
+ *    in_the_way answer that mail, documents or calendar helped write, H1) is never
  *    quotable, and is not a cite at all on wants / shootingToward;
  *  - a line not named in `guesses` needs at least one verified quote (`no_quote`); a named line may have none but
  *    still needs its cite. couldAchieve is always `guess: true`.
@@ -16,7 +17,7 @@ import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { chunks } from '../db/paged';
 import { hasVerdictWord } from './verdict-words';
-import { LINE_KEYS, OWN_EVIDENCE_LINES, factText, isContextKind, type GoalRead, type LineKey } from './read';
+import { LINE_KEYS, OWN_EVIDENCE_LINES, answerKinds, factText, isContextKind, type GoalRead, type LineKey } from './read';
 
 export type DropCode = 'no_cite' | 'quote_failed' | 'verdict' | 'no_quote';
 export interface CheckedLine { text: string; cites: string[]; guess: boolean }
@@ -97,6 +98,10 @@ export async function recheck(db: typeof supabase, rowId: string): Promise<Check
   await load('fact', Tables.ASSERTIONS, 'id', 'id,predicate,object_value', (x) => ({ kind: x.predicate as string, text: factText(x.object_value) }));
   await load('ex', Tables.ASSERTION_EVIDENCE, 'id', 'id,excerpt', (x) => ({ kind: 'excerpt', text: (x.excerpt as string | null) ?? '' }));
   await load('ans', Tables.CURRENT_ANSWERS, 'answer_id', 'answer_id,domain_id,answer', (x) => ({ kind: `answer_${x.domain_id as string}`, text: x.answer as string }));
+  // H1: the same rule as the read. A want / in_the_way answer that rests on anything but what they said or typed is background.
+  const answers = [...items].filter(([id]) => id.startsWith('ans:')).map(([id, item]) => ({ answer_id: id.slice(4), domain_id: item.kind.slice('answer_'.length) }));
+  const kindOf = await answerKinds(row.user_id, answers, db).catch((e: Error) => { throw new Error(`recheck_ans_kind_${e.message}`); });
+  for (const a of answers) items.get(`ans:${a.answer_id}`)!.kind = kindOf.get(a.answer_id)!;
   await load('hyp', Tables.HYPOTHESES, 'id', 'id,question,status', (x) => ({ kind: 'hypothesis', text: `${x.question as string} (they said ${x.status === 'confirmed' ? 'yes' : 'no'})` }));
   await load('goal', Tables.GOALS, 'id', 'id,title,description', (x) => ({ kind: 'goal_title', text: x.description ? `${x.title as string} — ${x.description as string}` : (x.title as string) }));
   return checkRead(row.read, items);
