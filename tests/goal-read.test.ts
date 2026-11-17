@@ -268,24 +268,47 @@ test('(j3) Q2: the master switch off stops the read for everyone but the extra l
     const h = harness();
     assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed');
     assert.equal(h.calls.model + h.calls.spend, 0);
-    assert.equal((await readGoals(q.user, h.deps)).skipped, null, 'a listed id is read whatever the switches say');
+    assert.equal((await readGoals(q.user, h.deps)).skipped, null, 'a listed id (own switch on) is read while the master is off');
     assert.equal(h.calls.model, 1);
   } finally { delete process.env.AMBIENT_MASTER; }
 });
 
-test('(j4) Q2: GOAL_READ_USER_IDS is an extra list: a listed id is read with their own ambient off; the deps list is for its ids only', async () => {
+test('(j4) M1: GOAL_READ_USER_IDS skips only the master switch, never the person\'s own: a listed id who turned ambient off is not read', async () => {
   const p = await seedPerson('oscar');
   const q = await seedPerson('papa');
   await db.query(`UPDATE users SET ambient_enabled = false WHERE id = ANY($1)`, [[p.user, q.user]]);
   process.env.GOAL_READ_USER_IDS = p.user;
   const h = harness();
-  assert.equal((await readGoals(p.user, h.deps)).skipped, null);
-  assert.equal((await readGoals(q.user, h.deps)).skipped, 'not_allowed', 'the list adds only the ids on it');
+  assert.deepEqual(await readGoals(p.user, h.deps), { goals: 0, read: 0, skipped: 'not_allowed' }, 'listed, but they switched ambient off themselves');
+  assert.equal((await readGoals(q.user, h.deps)).skipped, 'not_allowed');
+  assert.equal(h.calls.model + h.calls.spend, 0, 'no model call, no spend');
+  assert.equal(await countRows(p.user), 0);
 
+  // Master off as well: the list lifts the master only, so their own "off" still holds.
+  process.env.AMBIENT_MASTER = 'off';
+  try {
+    assert.equal((await readGoals(p.user, h.deps)).skipped, 'not_allowed', 'own switch off wins with the master off too');
+    assert.equal(h.calls.model + h.calls.spend, 0);
+    // They turn it back on: now the list carries them past the master.
+    await db.query(`UPDATE users SET ambient_enabled = true WHERE id = $1`, [p.user]);
+    assert.equal((await readGoals(p.user, h.deps)).skipped, null, 'listed and own switch on: read while the master is off');
+    assert.equal(h.calls.model, 1);
+  } finally { delete process.env.AMBIENT_MASTER; }
+
+  // A listed id whose own switch cannot be read is not read either (a code, never "on").
+  const r = await seedPerson('papa2');
+  const failing = new Proxy(supabase, { get: (t, k) => (k === 'from' ? (name: string) => (name === 'users'
+    ? { select: () => ({ eq: () => ({ limit: async () => ({ data: null, error: { code: '57014', message: 'timeout' } }) }) }) }
+    : t.from(name)) : Reflect.get(t, k)) });
+  await assert.rejects(readGoals(r.user, { ...h.deps, db: failing }), (e: Error) => e.message === 'db_ambient_57014');
+
+  // The eval list passed in code (made-up personas) is the one full bypass, and only for its ids.
   process.env.GOAL_READ_USER_IDS = '';
   const he = harness({ extra: { allowUserIds: [q.user] } });
   assert.equal((await readGoals(q.user, he.deps)).skipped, null, 'eval persona id passed through deps');
-  assert.equal((await readGoals(p.user, { ...he.deps, now: hoursAfter(48) })).skipped, 'not_allowed', 'deps bypass does not widen to other ids');
+  assert.equal((await readGoals(r.user, { ...he.deps, allowUserIds: [q.user] })).skipped, null, 'someone else with ambient on is read as anyone is');
+  await db.query(`UPDATE users SET ambient_enabled = false WHERE id = $1`, [r.user]);
+  assert.equal((await readGoals(r.user, { ...he.deps, now: hoursAfter(48) })).skipped, 'not_allowed', 'deps bypass does not widen to other ids');
 });
 
 test('(j5) Q2: the flag is still the one switch: off (or anything but "true") reads nobody, ambient on or listed', async () => {

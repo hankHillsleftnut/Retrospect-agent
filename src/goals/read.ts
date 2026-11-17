@@ -18,7 +18,7 @@
  * The model may cite only these ids; `cites` is filtered to them in code.
  *
  * Gates, in order, zero model calls on any skip: flag off (ENABLE_GOAL_READ), not someone who may be
- * read (ambient off and not on the extra list GOAL_READ_USER_IDS; see mayBeRead), a read in the last
+ * read (their own ambient switch off, or the master off and not on the extra list GOAL_READ_USER_IDS; see mayBeRead), a read in the last
  * 20 hours, no raw_content newer than the last read, too little evidence, the daily spend cap. One
  * model call per person.
  * A failure throws a GoalReadError carrying a code only: logs never carry a title, excerpt or line.
@@ -123,10 +123,12 @@ export interface ReadDeps {
   /** Cap on the background section (Q5); defaults to GOAL_READ_CONTEXT_TOKENS, else CONTEXT_MAX_TOKENS_DEFAULT. */
   maxContextTokens?: number;
   minItems?: number;
-  /** Eval personas (BR.goal-eval): ids read whatever their ambient switch says. Only these ids; nobody else is widened. */
+  /** Eval personas (BR.goal-eval), made-up people only: ids read whatever their ambient switch says. Only these ids; nobody else is widened. */
   allowUserIds?: string[];
   /** Test seam for the ambient switch; defaults to the person's own switch and the master (ambientOn). */
   ambientOn?: (userId: string) => Promise<boolean>;
+  /** Test seam for the person's own switch alone, asked for ids on GOAL_READ_USER_IDS; defaults to ownAmbientOn. */
+  ownAmbientOn?: (userId: string) => Promise<boolean>;
   /** Test seam for the line check (BR.goal-read.check); defaults to checkRead. */
   check?: (read: GoalRead, items: Map<string, { kind: string; text: string }>) => CheckResult;
 }
@@ -260,9 +262,10 @@ export function vetReply(reply: ModelReply, known: Set<string>, background: Read
 
 /**
  * GOAL_READ_USER_IDS: an optional comma list of extra ids. Since Q2 (F390, 16 Nov 2026) it is no longer the
- * only way in: everyone with ambient on is read. The ids listed here are read as well, whatever their ambient
- * switch or the master says (the founder's own account while ambient is off for everyone, say). Empty or
- * unset adds nobody. The weekly "still on it?" question (goals/question.ts) still asks only these ids.
+ * only way in: everyone with ambient on is read. The ids listed here are read as well while the MASTER switch
+ * is off (the founder's own account while ambient is off for everyone, say). The list never overrides a
+ * person's OWN switch (review of PR #176, M1): someone who turned ambient off is not read, listed or not.
+ * Empty or unset adds nobody. The weekly "still on it?" question (goals/question.ts) still asks only these ids.
  */
 export const allowedIds = (): Set<string> => new Set((process.env.GOAL_READ_USER_IDS ?? '').split(',').map((s) => s.trim()).filter(Boolean));
 
@@ -270,13 +273,11 @@ export const allowedIds = (): Set<string> => new Set((process.env.GOAL_READ_USER
 const UNDEFINED_COLUMN = '42703';
 
 /**
- * The person's ambient switch, read strictly: this decides whether a paid read happens, so a failed
- * read of the switch throws (a code only) instead of counting as "on". Off: the master is off, their
- * own switch is off, or there is no such person. A database without the column behaves as before it
- * existed: on.
+ * The person's OWN ambient switch (users.ambient_enabled), read strictly and without the master: a failed
+ * read throws (a code only) instead of counting as "on". Off: their switch is off, or there is no such
+ * person. A database without the column behaves as before it existed: on.
  */
-export async function ambientOn(userId: string, db: typeof supabase = supabase, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  if (masterOff(env)) return false;
+export async function ownAmbientOn(userId: string, db: typeof supabase = supabase): Promise<boolean> {
   const { data, error } = await db.from(Tables.USERS).select('ambient_enabled').eq('id', userId).limit(1);
   if (error?.code === UNDEFINED_COLUMN) return true;
   if (error) throw new GoalReadError(`db_ambient_${error.code ?? 'error'}`);
@@ -285,12 +286,26 @@ export async function ambientOn(userId: string, db: typeof supabase = supabase, 
 }
 
 /**
- * Who the goal read is for (Q2): everyone with ambient on, plus the ids on the extra list. The flag
- * (ENABLE_GOAL_READ) is checked before this and stays the one switch that turns the read off for all.
+ * The person's ambient switch, read strictly: this decides whether a paid read happens, so a failed
+ * read of the switch throws (a code only) instead of counting as "on". Off: the master is off, their
+ * own switch is off, or there is no such person.
  */
-export async function mayBeRead(userId: string, deps: Pick<ReadDeps, 'db' | 'allowUserIds' | 'ambientOn'> = {}): Promise<boolean> {
-  if (allowedIds().has(userId) || (deps.allowUserIds ?? []).includes(userId)) return true;
-  return (deps.ambientOn ?? ((u: string) => ambientOn(u, deps.db ?? supabase)))(userId);
+export async function ambientOn(userId: string, db: typeof supabase = supabase, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (masterOff(env)) return false;
+  return ownAmbientOn(userId, db);
+}
+
+/**
+ * Who the goal read is for (Q2): everyone with ambient on, plus the ids on the extra list while the master
+ * is off. A listed id skips ONLY the master switch (M1): their own switch is still read, strictly, and off
+ * means not read. The eval list passed in code (deps.allowUserIds, made-up personas) is the one full bypass.
+ * The flag (ENABLE_GOAL_READ) is checked before this and stays the one switch that turns the read off for all.
+ */
+export async function mayBeRead(userId: string, deps: Pick<ReadDeps, 'db' | 'allowUserIds' | 'ambientOn' | 'ownAmbientOn'> = {}): Promise<boolean> {
+  if ((deps.allowUserIds ?? []).includes(userId)) return true;
+  const db = deps.db ?? supabase;
+  if (allowedIds().has(userId)) return (deps.ownAmbientOn ?? ((u: string) => ownAmbientOn(u, db)))(userId);
+  return (deps.ambientOn ?? ((u: string) => ambientOn(u, db)))(userId);
 }
 
 export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ goals: number; read: number; skipped: Skipped | null }> {

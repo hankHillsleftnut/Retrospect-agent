@@ -50,8 +50,9 @@ export async function runDailyIngestion(): Promise<void> {
         if (ids.length) await runIngest({ userId, rawContentIds: ids, triggeredBy: 'cron', notes: 'ambient off: sent only' });
         // Goals from their own stated words (BR.goals-bridge); a failure never stops ingestion.
         await bridgeGoals(userId).catch((err) => console.warn(`[goals-bridge] user=${userId} ${(err as Error).message}`));
-        // Q2: with ambient off the goal read is only for ids the founder listed by hand (GOAL_READ_USER_IDS);
-        // readGoals turns everyone else away before any evidence is read. It reads their own words only.
+        // Q2 / M1: this branch is the master off OR the person's own switch off. The goal read here is only for
+        // ids the founder listed by hand (GOAL_READ_USER_IDS) while the MASTER is off; readGoals reads each
+        // person's own switch itself and turns away anyone who switched ambient off, listed or not.
         await readGoals(userId)
           .then((r) => { if (r.skipped !== 'off' && r.skipped !== 'not_allowed') console.log(`[goal-read] user=${userId} goals=${r.goals} read=${r.read} skipped=${r.skipped ?? 'none'}`); })
           .catch((err) => console.warn(`[goal-read] user=${userId} failed ${(err as { code?: string }).code ?? (err as Error).name}`));
