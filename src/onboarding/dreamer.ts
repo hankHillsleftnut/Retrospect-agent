@@ -51,7 +51,20 @@ interface PersonState {
   running: boolean;
   touchedAt: number;
   sources: DreamSource[];
+  /** When the sources were last read from the rows (0: never). */
+  sourcesAt: number;
   reading: boolean;
+}
+
+/** After the caps, how often the rows are read again just to say which sources have arrived. */
+export const SOURCES_EVERY_MS = 60_000;
+
+/** Pure: which of calendar and mail these rows hold anything from. */
+export function sourcesOf(rows: ReadRow[]): DreamSource[] {
+  return [
+    ...(rows.some((r) => r.content_type === 'calendar') ? ['calendar' as const] : []),
+    ...(rows.some((r) => r.content_type === 'gmail') ? ['mail' as const] : []),
+  ];
 }
 
 export interface DreamerDeps {
@@ -219,7 +232,7 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
     sweep(t);
     let s = people.get(userId);
     if (!s) {
-      s = { lines: [], seen: new Set(), rounds: 0, rowsCounted: 0, lastRoundAt: 0, running: false, touchedAt: t, sources: [], reading: false };
+      s = { lines: [], seen: new Set(), rounds: 0, rowsCounted: 0, lastRoundAt: 0, running: false, touchedAt: t, sources: [], sourcesAt: 0, reading: false };
       people.set(userId, s);
       // the cap is the ledger's, not this memory's: a person met again after a restart starts where they were
       try {
@@ -231,16 +244,25 @@ export function makeDreamer(deps: DreamerDeps = defaultDreamerDeps) {
     }
     s.touchedAt = t;
     let settled: Promise<void> = Promise.resolve();
-    // Every round used, or every line shown: nothing new can come, so the rows are not read again.
+    // Every round used, or every line shown: no new line can come, so no round starts and nothing is paid for.
+    // `reading` and `sources` are still the database's (PR #174 review M2): a cap reached while the read was going
+    // must not leave the page on "still reading" for good, and a person met again after a restart with every round
+    // used must not look as if nothing is connected. `reading` is one count, asked every time; the sources need
+    // the rows, so they are read again only when unknown or older than SOURCES_EVERY_MS. A failed read keeps the last answer.
     if (s.rounds >= DREAM_LIMITS.rounds || s.lines.length >= DREAM_LIMITS.lines) {
+      const stale = s.sourcesAt === 0 || t - s.sourcesAt >= SOURCES_EVERY_MS;
+      const [reading, rows] = await Promise.all([
+        deps.readingNow(userId).catch(() => s!.reading),
+        stale ? deps.loadRows(userId).catch(() => null) : Promise.resolve(null),
+      ]);
+      s.reading = reading;
+      if (rows) { s.sources = sourcesOf(rows); s.sourcesAt = t; }
       return { lines: [...s.lines], sources: s.sources, reading: s.reading, settled };
     }
     const [rows, reading] = await Promise.all([deps.loadRows(userId), deps.readingNow(userId)]);
     s.reading = reading;
-    s.sources = [
-      ...(rows.some((r) => r.content_type === 'calendar') ? ['calendar' as const] : []),
-      ...(rows.some((r) => r.content_type === 'gmail') ? ['mail' as const] : []),
-    ];
+    s.sources = sourcesOf(rows);
+    s.sourcesAt = t;
     if (roundDue(s, rows.length, t)) {
       const state = s;
       state.running = true;

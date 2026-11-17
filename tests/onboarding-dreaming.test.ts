@@ -528,3 +528,59 @@ test('B203: what the route answers is what the backend door passes and the app d
     server.close();
   }
 });
+
+test('PR #174 M2: after the caps, reading and sources stay the database\'s; only the line-making stops', async () => {
+  let t = NOW.getTime();
+  let reading = true;
+  let rows = busyWeek();
+  let loads = 0, privacyCalls = 0;
+  const l = ledger();
+  const models: RoundModels = { ...alwaysSafe, privacy: async () => { privacyCalls++; return { data: { private: false }, usage }; } };
+  const make = () => makeDreamer({
+    loadRows: async () => { loads++; return rows; }, readingNow: async () => reading, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    ...l.deps, models, now: () => t, log: () => {},
+  });
+  const dreamer = make();
+  // use every round while the read is still going
+  for (let i = 0; i < 12; i++) {
+    rows = [...rows, ...Array.from({ length: 12 }, () => mail(['CATEGORY_UPDATES']))];
+    t += 25_000;
+    await (await dreamer.poll('u-m2')).settled;
+  }
+  assert.equal(l.marks, DREAM_LIMITS.rounds, 'the fixture reached the round cap');
+  const capped = await dreamer.poll('u-m2');
+  assert.equal(capped.reading, true);
+  const shown = capped.lines;
+
+  // Scenario 1: the read finishes after the cap. The very next ask says so.
+  reading = false;
+  const paidBefore = privacyCalls, marksBefore = l.marks;
+  t += 10_000;
+  const after = await dreamer.poll('u-m2');
+  assert.equal(after.reading, false, 'not "still reading" for good');
+  assert.deepEqual(after.lines, shown, 'the lines keep their place');
+  // the rows are not read on every ask after the cap, only once a minute for the sources
+  const loadsBefore = loads;
+  for (let i = 0; i < 5; i++) { t += 10_000; await (await dreamer.poll('u-m2')).settled; }
+  assert.ok(loads - loadsBefore <= 1, `${loads - loadsBefore} row reads in 50 s after the cap`);
+  assert.equal(privacyCalls, paidBefore, 'no paid check after the cap');
+  assert.equal(l.marks, marksBefore, 'no new round after the cap');
+
+  // Scenario 2: a restart with every round already used. The first ask still says what is connected and whether it is reading.
+  reading = true;
+  const restarted = make();
+  const first = await restarted.poll('u-m2');
+  assert.deepEqual([...first.sources].sort(), ['calendar', 'mail'], 'never "nothing connected" when sources have arrived');
+  assert.equal(first.reading, true);
+  assert.deepEqual(first.lines, [], 'a restarted brain has no lines in memory, and makes none');
+  await first.settled;
+  assert.equal(privacyCalls, paidBefore);
+  assert.equal(l.marks, marksBefore);
+
+  // A failed read after the cap keeps the last answer instead of failing the ask.
+  const flaky = makeDreamer({
+    loadRows: async () => { throw new Error('db'); }, readingNow: async () => { throw new Error('db'); }, checkSpend: async () => ({ allowed: true }), recordSpend: async () => 0,
+    ...l.deps, models, now: () => t, log: () => {},
+  });
+  assert.deepEqual({ ...(await flaky.poll('u-m2')), settled: undefined }, { lines: [], sources: [], reading: false, settled: undefined });
+});

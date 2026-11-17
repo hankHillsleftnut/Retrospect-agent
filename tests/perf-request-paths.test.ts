@@ -15,7 +15,10 @@ import { MAX_TOKENS as TEASER_MAX } from '../src/notifications/teaser';
 import { readUnderstanding, type UnderstandingContract } from '../src/understanding/read';
 import { rowsWithFacts } from '../src/pipelines/claim-work';
 import { contentKeys } from '../src/brain/run-promoter';
-import { sameDocument } from '../src/pipelines/after-reading';
+import { consolidateFacts, portraitUnchanged, sameDocument, PORTRAIT_RESTAMP_MS } from '../src/pipelines/after-reading';
+import type { Trace } from '../src/pipelines/trace';
+import { runPodcast, type PodcastDeps } from '../src/pipelines/podcast';
+import type { OutlineV2 } from '../src/types';
 import { saveEmbeddings, EMBEDDING_SAVE_ROWS } from '../src/pipelines/batch-outputs';
 import { storeItems } from '../src/pipelines/integration-sync';
 
@@ -313,4 +316,65 @@ test('C16: items are stored a few at a time, in order for the same object, and a
   await assert.rejects(storeItems([1, 2, 3, 4, 5, 6], async (n) => { started += 1; await new Promise((r) => setTimeout(r, 5)); if (n === 2) throw new Error('boom'); return n; }, (n) => String(n), 2), /boom/);
   assert.ok(started < 6, 'the rest of the batch is not started after a failure');
   assert.deepEqual(await storeItems([], async (n: number) => n, String), []);
+});
+
+// ── PR #174 review: M1 (the portrait skip must really fire) and L1 (no audio for an episode that fails) ──
+
+test('M1: the time stamp is not a change; a week-old stamp is written again', () => {
+  const now = Date.parse('2026-11-16T12:00:00Z');
+  const stored = { identity_core: 'x', portrait_blocks: { current_goals: { lines: ['run'] } }, portrait_built_at: '2026-11-16T09:00:00.000Z' };
+  const patched = { ...stored, portrait_built_at: '2026-11-16T12:00:00.000Z' };
+  assert.equal(sameDocument(stored, patched), false, 'the stamp alone made every document different (the bug)');
+  assert.equal(portraitUnchanged(stored, patched, now), true);
+  assert.equal(portraitUnchanged(stored, { ...patched, portrait_blocks: { current_goals: { lines: ['run', 'read'] } } }, now), false);
+  assert.equal(portraitUnchanged({ ...stored, portrait_built_at: new Date(now - PORTRAIT_RESTAMP_MS).toISOString() }, patched, now), false, 'lint\'s "portrait last built" stays true');
+  const { portrait_built_at: _gone, ...unstamped } = stored;
+  assert.equal(portraitUnchanged(unstamped, patched, now), false, 'a document never stamped is stamped');
+  assert.equal(portraitUnchanged(null, patched, now), false);
+});
+
+test('M1: an ingest that changes nothing writes no new user_understanding version (the real call path)', async () => {
+  const user = await insertUser(db);
+  const self = await one(`INSERT INTO entities (user_id, entity_type, canonical_name) VALUES ($1, 'identity', 'Self') RETURNING id`, [user]);
+  const entry = await one(`INSERT INTO raw_content (user_id, content_type, content) VALUES ($1, 'journal_entry', 'I want to run a half marathon. I felt tired but hopeful.') RETURNING id`, [user]);
+  const fact = (predicate: string, object: string, excerpt: string) => one(`SELECT write_fact($1::jsonb) AS id`, [JSON.stringify({ user_id: user, subject_entity_id: self, predicate, object_value: { text: object, normalized: object.replace(/ /g, '_') }, origin_key: `journal:${entry}:${predicate}:${object}`, metadata: { raw_content_id: entry }, evidence: [{ raw_content_id: entry, excerpt }] })]);
+  await fact('stated_goal', 'run a half marathon', 'I want to run a half marathon');
+  const trace = { id: null } as unknown as Trace;
+  const versions = async () => (await db.query<{ version: number }>(`SELECT version FROM user_understanding WHERE user_id = $1 ORDER BY version`, [user])).rows.map((r) => Number(r.version));
+
+  await consolidateFacts(user, trace);
+  assert.deepEqual(await versions(), [1], 'the first build is written');
+  await new Promise((r) => setTimeout(r, 5)); // a later stamp, as every real run has
+  await consolidateFacts(user, trace);
+  await consolidateFacts(user, trace);
+  assert.deepEqual(await versions(), [1], 'nothing changed: no version 2 or 3 (a mailbox backfill wrote one per message)');
+
+  await fact('felt', 'tired but hopeful', 'I felt tired but hopeful');
+  await consolidateFacts(user, trace);
+  assert.deepEqual(await versions(), [1, 2], 'a real change is written');
+});
+
+test('L1: when the title or the summary fails, no audio is made or paid for', async () => {
+  const outline: OutlineV2 = {
+    theme: 'The late friday', estimatedMinutes: 3, historicalConnections: [], notRealizedYet: [], researchFindings: [],
+    segments: [{ title: 'Friday', type: 'pattern', insightIds: [], goalIds: [], talkingPoints: ['the run'], estimatedSeconds: 60 }],
+  };
+  let ttsCalls = 0, started = 0;
+  const ok = { usage: { promptTokens: 1, completionTokens: 1 } };
+  const deps = (over: Partial<PodcastDeps>): PodcastDeps => ({
+    script: async () => 'You skip the run after a late Friday.',
+    titleDesc: async () => { started += 1; return { data: { title: 'The late friday', description: 'A short week.', mood: 'reflective' }, ...ok }; },
+    summarise: async () => { started += 1; return { text: 'A week about one run.', ...ok }; },
+    embed: async () => Array.from({ length: 3072 }, () => 0),
+    tts: async () => { ttsCalls += 1; throw new Error('tts must not start'); },
+    ...over,
+  } as PodcastDeps);
+  for (const failing of ['titleDesc', 'summarise'] as const) {
+    const userId = await insertUser(db);
+    started = 0;
+    await assert.rejects(runPodcast({ userId, outlineV1: outline, outlineV2: outline }, deps({ [failing]: async () => { started += 1; throw new Error(`${failing} down`); } })), new RegExp(`${failing} down`));
+    assert.equal(started, 2, 'the title and the summary still run together');
+    assert.equal(ttsCalls, 0, `${failing} failed: the audio never started`);
+    assert.equal((await db.query(`SELECT 1 FROM podcast_episodes WHERE user_id = $1`, [userId])).rows.length, 0);
+  }
 });
