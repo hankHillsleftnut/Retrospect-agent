@@ -82,7 +82,7 @@ export const HANDLED_ON_FORGET: readonly string[] = [
  * function need not name them. tests/forget-entry.test.ts checks the cascade is really there.
  */
 export const GONE_BY_CASCADE: Record<string, string> = {
-  goal_suggestions: "168 (SHA-108): a goal a connector suggested, with words from the person's mail or documents. It goes when the item it was read from goes (source_raw_content_id) and when its fact goes (assertion_id); both cascade",
+  goal_suggestions: "168 (SHA-108): a goal a connector suggested, with words from the person's mail or documents. It goes when its fact goes (assertion_id, cascade). When the item it was read from goes, the link is nulled and a trigger deletes the row unless the person accepted it: an accepted yes keeps no words beyond the goal's own title, and losing it would ask them again (review L1)",
 };
 
 /**

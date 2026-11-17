@@ -124,10 +124,16 @@ export interface PortraitDocument {
   guessedGoalFactIds?: string[];
 }
 
+/** Goals shown in `current_goals`, and how many stated goals are read to find them (guesses are filtered first). */
+export const GOAL_SLOT = 20;
+export const GOAL_FETCH = 200;
+
 /** Assemble the whole portrait from the live bank. */
 export async function buildPortrait(userId: string): Promise<PortraitDocument> {
   const [statedGoals, selfTalkFacts, patterns, stateFacts] = await Promise.all([
-    currentTruth({ userId, predicate: 'stated_goal', limit: 20 }),
+    // More than the block shows: the connector guesses are taken out first, then the block is cut to 20
+    // (review L4), so twenty recent guesses can never push every goal the person told us out of it.
+    currentTruth({ userId, predicate: 'stated_goal', limit: GOAL_FETCH }),
     currentTruth({ userId, predicate: 'said_about_self', limit: 20 }),
     livePatterns({ userId, limit: 20 }),
     currentTruth({ userId, predicate: 'felt', limit: 20 }),
@@ -136,7 +142,8 @@ export async function buildPortrait(userId: string): Promise<PortraitDocument> {
   // SHA-108 (F391): "current goals" are what the person told Retrospect, or confirmed. This block becomes
   // `active_goals` in the understanding document, which the app's onboarding reads and saves as goals, so
   // a goal found only in mail, a document or calendar must not be in it: it is a suggestion, shown elsewhere.
-  const { told: goals, guesses } = await splitTold(userId, statedGoals);
+  const { told, guesses } = await splitTold(userId, statedGoals);
+  const goals = told.slice(0, GOAL_SLOT);
 
   const blocks = {
     current_goals: buildBlock('current_goals', { facts: goals }),

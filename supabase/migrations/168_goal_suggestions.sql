@@ -20,16 +20,25 @@
 -- 'withdrawn' when the fact behind an open suggestion is gone or superseded.
 --
 -- Forget: the row carries words from the person's mail or documents, so it
--- goes when the fact (assertion_id) or the item it was read from
--- (source_raw_content_id) goes, and with the person. All three cascade.
+-- goes when the fact (assertion_id) goes, and with the person (both cascade).
+-- When the item it was read from (source_raw_content_id) goes, an open,
+-- dismissed or withdrawn suggestion goes with it; an ACCEPTED one keeps the
+-- person's yes and loses only the link to the item (review L1: the fact may
+-- still rest on another item, and a lost yes would set the goal aside and ask
+-- again). The foreign key nulls the link and a trigger deletes every row that
+-- is not accepted.
 --
--- Additive and idempotent: one new table, two indexes; changes no existing
+-- Status changes are guarded in the database (review L3): only
+-- suggested -> accepted | dismissed | withdrawn, always with decided_at.
+--
+-- Additive and idempotent: one new table, four indexes, two triggers on it;
+-- changes no existing
 -- table, column or row. The brain runs without it (the bridge then makes no
 -- suggestions and still keeps connector facts out of `goals`), so the order of
 -- code and SQL does not matter.
 -- Files only; never applied by an agent.
 --
--- Rollback: DROP TABLE goal_suggestions;
+-- Rollback: DROP TABLE goal_suggestions; DROP FUNCTION goal_suggestions_drop_unaccepted(), goal_suggestions_guard_status();
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS goal_suggestions (
@@ -45,7 +54,7 @@ CREATE TABLE IF NOT EXISTS goal_suggestions (
   -- 'fact:<assertion id>'. Unique per person.
   origin_key            TEXT NOT NULL,
   assertion_id          UUID REFERENCES assertions(id) ON DELETE CASCADE,
-  source_raw_content_id UUID REFERENCES raw_content(id) ON DELETE CASCADE,
+  source_raw_content_id UUID REFERENCES raw_content(id) ON DELETE SET NULL,
   status                TEXT NOT NULL DEFAULT 'suggested'
                         CHECK (status IN ('suggested', 'accepted', 'dismissed', 'withdrawn')),
   -- When the person said yes or no (or the bridge withdrew it).
@@ -58,6 +67,41 @@ CREATE TABLE IF NOT EXISTS goal_suggestions (
 
 CREATE INDEX IF NOT EXISTS idx_goal_suggestions_user_status ON goal_suggestions (user_id, status);
 CREATE INDEX IF NOT EXISTS idx_goal_suggestions_assertion ON goal_suggestions (assertion_id);
+-- Every raw_content delete (forget_entry, a whole mailbox on disconnect) and every goal delete looks up its
+-- rows here through these two foreign keys (review L2).
+CREATE INDEX IF NOT EXISTS idx_goal_suggestions_source ON goal_suggestions (source_raw_content_id);
+CREATE INDEX IF NOT EXISTS idx_goal_suggestions_goal ON goal_suggestions (goal_id);
+
+-- The item a suggestion was read from was forgotten: only an accepted row stays (its yes, without the link).
+CREATE OR REPLACE FUNCTION goal_suggestions_drop_unaccepted() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF NEW.source_raw_content_id IS NULL AND OLD.source_raw_content_id IS NOT NULL AND NEW.status <> 'accepted' THEN
+    DELETE FROM goal_suggestions WHERE id = NEW.id;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS goal_suggestions_drop_unaccepted ON goal_suggestions;
+CREATE TRIGGER goal_suggestions_drop_unaccepted AFTER UPDATE OF source_raw_content_id ON goal_suggestions
+  FOR EACH ROW EXECUTE FUNCTION goal_suggestions_drop_unaccepted();
+
+-- A decision is made once, from an open suggestion, and says when.
+CREATE OR REPLACE FUNCTION goal_suggestions_guard_status() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public AS $$
+BEGIN
+  IF OLD.status <> 'suggested' OR NEW.status NOT IN ('accepted', 'dismissed', 'withdrawn') THEN
+    RAISE EXCEPTION 'goal_suggestions: % -> % is not allowed', OLD.status, NEW.status USING ERRCODE = '23514';
+  END IF;
+  IF NEW.decided_at IS NULL THEN
+    RAISE EXCEPTION 'goal_suggestions: a decision needs decided_at' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS goal_suggestions_guard_status ON goal_suggestions;
+CREATE TRIGGER goal_suggestions_guard_status BEFORE UPDATE ON goal_suggestions
+  FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION goal_suggestions_guard_status();
 
 COMMENT ON TABLE goal_suggestions IS
   'Goals a connector proposed (F391). A guess with its source; never a goal until status = accepted. Written by src/goals/bridge.ts.';
@@ -65,7 +109,7 @@ COMMENT ON TABLE goal_suggestions IS
 ALTER TABLE goal_suggestions ENABLE ROW LEVEL SECURITY;
 -- Only the services reach it (the brain writes, the app's API reads and records the yes or no). No policy for
 -- anon or authenticated: a client never reads or writes a suggestion directly. Rows are never deleted by a
--- service: they go only by the cascades above.
+-- service: they go only by the cascades and the trigger above.
 REVOKE ALL ON goal_suggestions FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON goal_suggestions TO service_role;
 GRANT UPDATE (status, decided_at, goal_id) ON goal_suggestions TO service_role;

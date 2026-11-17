@@ -1025,9 +1025,12 @@ test('(sha108-5) their yes on a suggestion is what makes a connector goal theirs
     [p.user, mail.fact, mail.factId, mail.raw]);
   const kindOfGoal = async () => (await buildEvidence(p.user, await goalsOf(p.user), supabase, NOW)).find((i) => i.id === mail.goal)!;
   assert.equal((await kindOfGoal()).kind, 'goal_title_background', 'suggested is not accepted');
-  await db.query(`UPDATE goal_suggestions SET status = 'dismissed' WHERE user_id = $1`, [p.user]);
+  await db.query(`UPDATE goal_suggestions SET status = 'dismissed', decided_at = now() WHERE user_id = $1`, [p.user]);
   assert.equal((await kindOfGoal()).kind, 'goal_title_background');
-  await db.query(`UPDATE goal_suggestions SET status = 'accepted' WHERE user_id = $1`, [p.user]);
+  // A no is final in the database (migration 168's guard), so the yes is a fresh suggestion they accepted.
+  await db.query(`DELETE FROM goal_suggestions WHERE user_id = $1`, [p.user]);
+  await db.query(`INSERT INTO goal_suggestions (user_id, title, source, source_label, origin_key, assertion_id, source_raw_content_id, status, decided_at) VALUES ($1, 'I want to move to Lisbon by spring', 'gmail', 'a guess from your email', $2, $3, $4, 'accepted', now())`,
+    [p.user, mail.fact, mail.factId, mail.raw]);
   const goal = await kindOfGoal();
   assert.equal(goal.kind, 'goal_title');
   assert.equal(goal.own, undefined, 'a yes makes it a goal, not a quotation');

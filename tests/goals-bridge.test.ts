@@ -623,3 +623,104 @@ test('(sha108-g) forgetting the email removes the suggestion made from it (the r
   await db.query(`DELETE FROM assertions WHERE id = $1`, [again]);
   assert.equal((await suggestions(user)).length, 0, 'the fact went, and the guess with it');
 });
+
+// ── Review of PR #177: M1 (a goal the person touched is theirs), L1 (forget keeps a yes), L3 (status guard) ──
+
+import { touchedByPerson } from '../src/goals/bridge';
+
+/** What the app's API writes when the person turns a goal back on (backend goal-lifecycle.ts lifecycleFor(true)). */
+async function turnBackOn(goalId: string) {
+  await db.query(`UPDATE goals SET status = 'active', is_active = true, merged_into = NULL, status_reason = 'turned back on by you', status_at = now() WHERE id = $1`, [goalId]);
+}
+
+test('(m1-a) only an untouched connector goal is set aside; one they edited, restated or turned on stays, and its yes is recorded', async () => {
+  const { user, self } = await person();
+  const untouched = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  const edited = await fact(user, self, 'stated_goal', 'Write a book', { from: 'google_docs' });
+  const described = await fact(user, self, 'stated_goal', 'Run the Berlin marathon', { from: 'google_calendar' });
+  const restated = await fact(user, self, 'stated_goal', 'Join the board', { from: 'gmail', metadata: SENT });
+  const ins = async (id: string, title: string, col?: string, val?: string) =>
+    (await one<{ id: string }>(col
+      ? `INSERT INTO goals (user_id, title, status, is_active, origin_key, ${col}) VALUES ($1, $2, 'active', true, $3, $4) RETURNING id`
+      : `INSERT INTO goals (user_id, title, status, is_active, origin_key) VALUES ($1, $2, 'active', true, $3) RETURNING id`,
+    col ? [user, title, `fact:${id}`, val] : [user, title, `fact:${id}`])).id;
+  await ins(untouched, 'Move to Lisbon by spring');
+  const e = await ins(edited, 'Write a book about my father');
+  await ins(described, 'Run the Berlin marathon', 'description', 'under four hours');
+  await ins(restated, 'Join the board', 'status_reason', 'stated again');
+
+  const r = await bridgeGoals(user, deps().deps);
+  assert.equal(r.setAside, 1);
+  const by = Object.fromEntries((await goals(user)).map((g) => [g.origin_key, g.status]));
+  assert.deepEqual(by, { [`fact:${untouched}`]: 'expired', [`fact:${edited}`]: 'active', [`fact:${described}`]: 'active', [`fact:${restated}`]: 'active' });
+  const sg = Object.fromEntries((await suggestions(user)).map((x) => [x.assertion_id, x]));
+  assert.equal(sg[untouched]!.status, 'suggested');
+  for (const id of [edited, described, restated]) assert.equal(sg[id]!.status, 'accepted', 'touching it was their yes');
+  assert.equal(sg[edited]!.goal_id, e);
+  assert.ok(sg[edited]!.decided_at);
+  assert.equal((await bridgeGoals(user, deps().deps)).setAside, 0, 'and nothing changes on the next run');
+});
+
+test('(m1-b) a set-aside goal the person turned back on stays on: the next run and the one after leave it active', async () => {
+  const { user, self } = await person();
+  const mail = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  const g = await one<{ id: string }>(`INSERT INTO goals (user_id, title, status, is_active, origin_key) VALUES ($1, 'Move to Lisbon by spring', 'active', true, $2) RETURNING id`, [user, `fact:${mail}`]);
+  const d = deps();
+  assert.equal((await bridgeGoals(user, d.deps)).setAside, 1, 'untouched: set aside on the first run');
+  await turnBackOn(g.id);
+
+  for (const run of ['the next daily run', 'the daily run after that']) {
+    const r = await bridgeGoals(user, d.deps);
+    assert.equal(r.setAside, 0, run);
+    const row = (await goals(user)).find((x) => x.id === g.id)!;
+    assert.deepEqual([row.status, row.is_active, row.status_reason], ['active', true, 'turned back on by you'], run);
+  }
+  const [sg] = await suggestions(user);
+  assert.deepEqual([sg!.status, sg!.goal_id], ['accepted', g.id], 'their yes is on record');
+  // Even if the row loses its reason later (any future writer), the recorded yes keeps it.
+  await db.query(`UPDATE goals SET status_reason = NULL WHERE id = $1`, [g.id]);
+  assert.equal((await bridgeGoals(user, d.deps)).setAside, 0);
+});
+
+test('(m1-c) touchedByPerson: only the bridge\'s own untouched shape is untouched', () => {
+  assert.equal(touchedByPerson({ title: 'Run', description: null, status_reason: null }, 'Run'), false);
+  assert.equal(touchedByPerson({ title: 'Run far', description: null, status_reason: null }, 'Run'), true);
+  assert.equal(touchedByPerson({ title: 'Run', description: ' x ', status_reason: null }, 'Run'), true);
+  assert.equal(touchedByPerson({ title: 'Run', description: null, status_reason: 'turned back on by you' }, 'Run'), true);
+  assert.equal(touchedByPerson({ title: 'Run', description: null, status_reason: null }, null), true, 'unknown fact title: never assume untouched');
+});
+
+test('(l1) forgetting the first email behind an accepted goal keeps the yes (only the link goes); an open guess from it still goes', async () => {
+  const { user, self } = await person();
+  const kept = await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  await evidence(user, kept, 'gmail', 'Lisbon by spring, really', SENT);
+  const open = await fact(user, self, 'stated_goal', 'Write a book', { from: 'google_docs' });
+  await evidence(user, open, 'google_docs', 'Write a book, draft two');
+  const d = deps();
+  await bridgeGoals(user, d.deps);
+  await db.query(`UPDATE goal_suggestions SET status = 'accepted', decided_at = now() WHERE user_id = $1 AND assertion_id = $2`, [user, kept]);
+  await bridgeGoals(user, d.deps);
+  const before = Object.fromEntries((await suggestions(user)).map((x) => [x.assertion_id, x]));
+  const forget = (id: string) => forgetEntry(user, id, { db: supabase, storage: () => ({ remove: async () => ({ data: [], error: null }) }) as never, log: () => undefined });
+  assert.equal((await forget(before[kept]!.source_raw_content_id)).forgotten, true);
+  assert.equal((await forget(before[open]!.source_raw_content_id)).forgotten, true);
+
+  const after = await suggestions(user);
+  assert.deepEqual(after.map((x) => [x.assertion_id, x.status, x.source_raw_content_id]), [[kept, 'accepted', null]]);
+  await bridgeGoals(user, d.deps);
+  const row = (await goals(user)).find((g) => g.origin_key === `fact:${kept}`)!;
+  assert.equal(row.status, 'active', 'the goal is not set aside or asked about again');
+  assert.equal((await suggestions(user)).filter((x) => x.assertion_id === kept).length, 1);
+});
+
+test('(l3) the database allows only suggested -> accepted | dismissed | withdrawn, with decided_at', async () => {
+  const { user, self } = await person();
+  await fact(user, self, 'stated_goal', 'Move to Lisbon by spring', { from: 'gmail', metadata: SENT });
+  await bridgeGoals(user, deps().deps);
+  const [sg] = await suggestions(user);
+  await assert.rejects(db.query(`UPDATE goal_suggestions SET status = 'accepted' WHERE id = $1`, [sg!.id]), /decided_at/);
+  await db.query(`UPDATE goal_suggestions SET status = 'dismissed', decided_at = now() WHERE id = $1`, [sg!.id]);
+  await assert.rejects(db.query(`UPDATE goal_suggestions SET status = 'suggested', decided_at = NULL WHERE id = $1`, [sg!.id]), /not allowed/);
+  await assert.rejects(db.query(`UPDATE goal_suggestions SET status = 'accepted', decided_at = now() WHERE id = $1`, [sg!.id]), /not allowed/);
+  await db.query(`UPDATE goal_suggestions SET goal_id = NULL WHERE id = $1`, [sg!.id]);
+});

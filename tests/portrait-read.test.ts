@@ -305,3 +305,16 @@ test('(sha108) a goal found only in sent mail or a Google Doc is not a current g
   await db.query(`INSERT INTO goal_suggestions (user_id, title, source, source_label, origin_key, assertion_id, source_raw_content_id, status) VALUES ($1, 'move to Lisbon by spring', 'gmail', 'a guess from your email', $2, $3, $4, 'accepted')`, [user, `fact:${mail}`, mail, sent]);
   assert.deepEqual([...(await buildPortrait(user)).blocks.current_goals.sourceAssertionIds].sort(), [said, mail].sort());
 });
+
+test('(sha108-L4) twenty newer guesses from mail never push a goal they told us out of "current goals": guesses are filtered before the cut to 20', async () => {
+  const { user, self } = await person();
+  const { id: said } = await toldGoal(user, self, 'learn to sail', { observedAt: '2026-01-01T00:00:00Z' });
+  const sent = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, 'gmail', 'plans', '{"labels":["SENT"]}') RETURNING id`, [user])).id;
+  for (let i = 0; i < 25; i++) {
+    const g = await fact(user, self, 'stated_goal', `mail goal ${i}`, { observedAt: `2026-03-${String(i + 1).padStart(2, '0')}T00:00:00Z` });
+    await evidence(user, g, sent, `mail goal ${i}`, '2026-03-01T00:00:00Z');
+  }
+  const built = await buildPortrait(user);
+  assert.deepEqual(built.blocks.current_goals.sourceAssertionIds, [said]);
+  assert.equal(built.guessedGoalFactIds!.length, 25);
+});

@@ -721,7 +721,16 @@ test('(f) every table that references raw_content is handled by forget_entry or 
       `SELECT c.confrelid::regclass::text AS target, c.confdeltype AS del FROM pg_constraint c
         WHERE c.contype = 'f' AND c.conrelid = ('public.' || $1)::regclass AND c.confrelid::regclass::text = ANY($2)`, [t, ['raw_content', ...CLAIM_TABLES]]);
     assert.ok(fks.some((f) => f.target === 'raw_content'), `${t} has no foreign key to raw_content`);
-    for (const f of fks) assert.equal(f.del, 'c', `${t} -> ${f.target} must be ON DELETE CASCADE`);
+    for (const f of fks) {
+      // goal_suggestions keeps an accepted yes when its item goes (review L1 of PR #177): the link is nulled and
+      // a trigger deletes every row that is not accepted. Allowed only with that trigger really there.
+      if (t === 'goal_suggestions' && f.target === 'raw_content' && f.del === 'n') {
+        const { rows: trg } = await db.query(`SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.goal_suggestions'::regclass AND tgname = 'goal_suggestions_drop_unaccepted'`);
+        assert.equal(trg.length, 1, 'goal_suggestions nulls its raw_content link only with the trigger that deletes unaccepted rows');
+        continue;
+      }
+      assert.equal(f.del, 'c', `${t} -> ${f.target} must be ON DELETE CASCADE`);
+    }
   }
   const unhandled = referencing.filter((t) => !handled.has(t) && !kept.has(t) && !cascades.has(t));
   assert.deepEqual(unhandled, [], `tables referencing raw_content that forget_entry neither handles nor keeps by rule: ${unhandled.join(', ')}`);

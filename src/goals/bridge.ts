@@ -33,7 +33,11 @@
  *  - Set aside: a goal row an earlier version made from such a fact is set to
  *    'expired' with SET_ASIDE_REASON (nothing is deleted; a yes on its
  *    suggestion brings it back). Only when the fact is KNOWN to rest on a
- *    connector item; a fact whose source cannot be found is left alone.
+ *    connector item; a fact whose source cannot be found is left alone. And
+ *    only a row the person never touched (review M1): one they turned back on,
+ *    turned off, restated, edited (title or description) or that a yes made
+ *    is theirs. That counts as their yes: it is recorded as an accepted
+ *    suggestion, so no later run sets it aside again.
  *  - Quit: a bridged goal whose fact a quit_or_stopped fact superseded is set
  *    to 'quit'. A stated_goal superseded by a newer stated_goal (a refinement)
  *    closes nothing; the lifecycle job merges the two rows. A quit on the
@@ -203,7 +207,9 @@ export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promis
       }
       if (budget <= 0) continue;
       budget -= 1;
-      const r = await insertGoal(db, userId, { title, description: null, origin_key: key }, embed);
+      // A goal made on a yes carries the yes in its reason too, so it reads as theirs even without the suggestion row.
+      const reason = from?.told ? null : CONFIRMED_REASON;
+      const r = await insertGoal(db, userId, { title, description: null, origin_key: key, status_reason: reason, status_at: reason ? now.toISOString() : null }, embed);
       if (r === 'inserted') { summary.facts += 1; existing.add(key); }
       else if (r === 'skipped') summary.skipped += 1;
       if (r !== 'skipped' && suggestion?.status === 'accepted' && !suggestion.goal_id) await linkSuggestion(db, userId, key, suggestion);
@@ -227,7 +233,7 @@ export async function bridgeGoals(userId: string, deps: BridgeDeps = {}): Promis
   }
 
   // ---- Set aside: goal rows an earlier version made from a connector fact ----
-  summary.setAside = await setAsideConnectorGoals(db, userId, open, standing, acceptedFact, now);
+  summary.setAside = await setAsideConnectorGoals(db, userId, open, standing, acceptedFact, suggestions, now);
 
   // ---- Quit: a bridged goal whose fact a quit_or_stopped fact superseded ----
   summary.quit = await closeQuitGoals(db, userId, now);
@@ -293,11 +299,26 @@ async function bridgeOnboardingGoals(
   await stampOnboardingRead(db, userId, row.id, row.metadata, now);
 }
 
-/** Active goal rows the bridge made from a fact, with the fact each came from. */
-async function openFactGoals(db: typeof supabase, userId: string): Promise<Array<{ id: string; fact: string }>> {
-  const { data, error } = await db.from(Tables.GOALS).select('id,origin_key').eq('user_id', userId).eq('status', 'active').like('origin_key', 'fact:%');
+interface OpenFactGoal { id: string; fact: string; title: string; description: string | null; status_reason: string | null }
+
+/** Active goal rows the bridge made from a fact, with the fact each came from and what tells a touched row apart. */
+async function openFactGoals(db: typeof supabase, userId: string): Promise<OpenFactGoal[]> {
+  const { data, error } = await db.from(Tables.GOALS).select('id,origin_key,title,description,status_reason').eq('user_id', userId).eq('status', 'active').like('origin_key', 'fact:%');
   if (error) throw new Error(`bridgeGoals fact goals: ${error.message}`);
-  return ((data ?? []) as Array<{ id: string; origin_key: string }>).map((g) => ({ id: g.id, fact: g.origin_key.slice('fact:'.length) }));
+  return ((data ?? []) as Array<{ id: string; origin_key: string; title: string; description: string | null; status_reason: string | null }>)
+    .map((g) => ({ id: g.id, fact: g.origin_key.slice('fact:'.length), title: g.title, description: g.description, status_reason: g.status_reason }));
+}
+
+/**
+ * Whether the person has touched a goal row the bridge made (review M1). The bridge writes a fact goal with
+ * the fact's title, no description and no status reason. Anything else came from them: a status reason is
+ * written only when the row was turned off or back on ("turned back on by you"), restated ("stated again"),
+ * or made or brought back on a yes; a description or a title other than the fact's is their edit.
+ */
+export function touchedByPerson(g: Pick<OpenFactGoal, 'title' | 'description' | 'status_reason'>, factTitle: string | null): boolean {
+  if (g.status_reason) return true;
+  if (g.description?.trim()) return true;
+  return factTitle === null || g.title.trim() !== factTitle;
 }
 
 /**
@@ -345,12 +366,22 @@ async function reviveSetAsideGoal(db: typeof supabase, userId: string, key: stri
  * SET_ASIDE_REASON: kept, never deleted, and brought back by a yes on its suggestion. Only when the fact is
  * known to rest on a connector item and on nothing they told us; a row with no known source is left alone,
  * and so is one the person accepted, and one another goal was merged into (its copy may be their own words).
+ * A row the person touched (touchedByPerson) is theirs: it stays, and their yes is recorded on its
+ * suggestion so the decision survives whatever happens to the row later (review M1).
  */
 async function setAsideConnectorGoals(
-  db: typeof supabase, userId: string, open: Array<{ id: string; fact: string }>,
-  standing: Map<string, FactStanding>, acceptedFact: (id: string) => boolean, now: Date,
+  db: typeof supabase, userId: string, open: OpenFactGoal[],
+  standing: Map<string, FactStanding>, acceptedFact: (id: string) => boolean,
+  suggestions: Map<string, SuggestionRow> | null, now: Date,
 ): Promise<number> {
-  const candidates = open.filter((g) => { const s = standing.get(g.fact); return Boolean(s && !s.told && s.guess) && !acceptedFact(g.fact); });
+  const connector = open.filter((g) => { const s = standing.get(g.fact); return Boolean(s && !s.told && s.guess) && !acceptedFact(g.fact); });
+  if (!connector.length) return 0;
+  const factTitles = await titlesOfFacts(db, userId, connector.map((g) => g.fact));
+  const candidates: OpenFactGoal[] = [];
+  for (const g of connector) {
+    if (!touchedByPerson(g, factTitles.get(g.fact) ?? null)) { candidates.push(g); continue; }
+    if (suggestions) await recordAccepted(db, userId, g, standing.get(g.fact)!, suggestions.get(factKey(g.fact)), now);
+  }
   if (!candidates.length) return 0;
   const hasCopies = new Set<string>();
   for (const ids of chunks(candidates.map((g) => g.id))) {
@@ -370,6 +401,39 @@ async function setAsideConnectorGoals(
   return n;
 }
 
+/** The title the bridge would have given each fact's goal row (titleFromFact). */
+async function titlesOfFacts(db: typeof supabase, userId: string, factIds: string[]): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>();
+  for (const ids of chunks([...new Set(factIds)])) {
+    const { data, error } = await db.from(Tables.ASSERTIONS).select('id,object_value').eq('user_id', userId).in('id', ids);
+    if (error) throw new Error(`bridgeGoals fact titles: ${error.code ?? 'error'}`);
+    for (const a of (data ?? []) as Array<{ id: string; object_value: unknown }>) out.set(a.id, titleFromFact(a.object_value));
+  }
+  return out;
+}
+
+/**
+ * The person kept a connector goal as their own (they turned it back on, edited it, restated it): that is
+ * their yes, recorded as an accepted suggestion linked to the row. An open suggestion becomes accepted; with
+ * none, an accepted one is written. A suggestion they dismissed or that was withdrawn is left as it is (the
+ * row still stays, because they touched it). A race with another run (23505) or a forgotten item (23503) is
+ * not an error: the touched row stays either way.
+ */
+async function recordAccepted(db: typeof supabase, userId: string, g: OpenFactGoal, from: FactStanding, existing: SuggestionRow | undefined, now: Date): Promise<void> {
+  const at = now.toISOString();
+  // An open suggestion (also one this run just made) becomes accepted.
+  const { data, error: upErr } = await db.from(Tables.GOAL_SUGGESTIONS).update({ status: 'accepted', decided_at: at, goal_id: g.id })
+    .eq('user_id', userId).eq('origin_key', factKey(g.fact)).eq('status', 'suggested').select('id');
+  if (upErr) { if (tableMissing(upErr)) return; throw new Error(`bridgeGoals record yes: ${upErr.code ?? 'error'}`); }
+  if ((data ?? []).length || existing || !from.guess) return;
+  const { error } = await db.from(Tables.GOAL_SUGGESTIONS).insert({
+    user_id: userId, title: g.title, suggested: true, source: from.guess.source, source_label: from.guess.label,
+    origin_key: factKey(g.fact), assertion_id: g.fact, source_raw_content_id: from.guess.rawContentId,
+    status: 'accepted', decided_at: at, goal_id: g.id,
+  });
+  if (error && error.code !== '23505' && error.code !== '23503' && !tableMissing(error)) throw new Error(`bridgeGoals record yes: ${error.code ?? 'error'}`);
+}
+
 async function existingKeys(db: typeof supabase, userId: string): Promise<Set<string>> {
   const { data, error } = await db.from(Tables.GOALS).select('origin_key').eq('user_id', userId).not('origin_key', 'is', null);
   if (error) throw new Error(`bridgeGoals existing keys: ${error.message}`);
@@ -379,7 +443,7 @@ async function existingKeys(db: typeof supabase, userId: string): Promise<Set<st
 async function insertGoal(
   db: typeof supabase,
   userId: string,
-  goal: { title: string; description: string | null; origin_key: string },
+  goal: { title: string; description: string | null; origin_key: string; status_reason?: string | null; status_at?: string | null },
   embed: (text: string) => Promise<number[]>,
 ): Promise<'inserted' | 'skipped' | 'exists'> {
   let embedding: number[];
@@ -395,6 +459,7 @@ async function insertGoal(
   const { error } = await db.from(Tables.GOALS).insert({
     user_id: userId, title: goal.title, description: goal.description, origin_key: goal.origin_key,
     embedding, status: 'active', is_active: true,
+    ...(goal.status_reason ? { status_reason: goal.status_reason, status_at: goal.status_at } : {}),
   });
   if (error) {
     // 23505: the unique (user_id, origin_key) index; another run got there first.
