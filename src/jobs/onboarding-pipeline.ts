@@ -5,13 +5,14 @@ import { runPodcast, type PodcastResult } from '../pipelines/podcast';
 import { checkDailySpend } from '../pipelines/spend-guard';
 import { recordSpend } from '../pipelines/spend-ledger';
 import type { CostLine } from '../pipelines/trace';
-import { advanceTowardEpisode, loadOnboardingFacts, nothingMadeYetFor, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
+import { advanceTowardEpisode, loadOnboardingFacts, nothingMadeYetFor, QUIET_MS, FIRST_EPISODE_TRY, FIRST_EPISODE_NOTE, type AdvanceDeps } from '../onboarding/pipeline';
 import { chunks, selectAll } from '../db/paged';
 import { peopleWithMaterialSince } from './people-with-material';
 import { withLease, type WithLeaseOptions } from './job-lease';
 import { bridgeGoals } from '../goals/bridge';
 import { applyGoalLifecycle } from '../goals/lifecycle';
 import { readGoals } from '../goals/read';
+import { isAmbientOn } from '../ambient/switch';
 
 export interface FirstPassStepDeps {
   checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
@@ -355,6 +356,161 @@ export async function goalsStepPending(people: string[], db: typeof supabase = s
   return new Set(people.filter((id) => !done.has(id)));
 }
 
+/** The ledger kind that says the one first-pass re-run is settled for this person. $0; `model` = 'ran' | 'not_needed'. */
+export const FIRST_PASS_RERUN = 'first_pass_rerun';
+/** The Google sources whose first sync the re-run waits for. */
+export const GOOGLE_PROVIDERS = ['gmail', 'google_calendar', 'google_docs'];
+/** What those sources leave in raw_content. */
+const GOOGLE_CONTENT_TYPES = ['gmail', 'calendar', 'google_docs'];
+/** Jobs that read a connected source (a daily self-test, 'reconcile', is not one and is not waited for). */
+const SYNC_JOB_TYPES = ['oauth_sync', 'initial_backfill', 'incremental_sync'];
+
+export type FirstPassRerunOutcome = 'ran' | 'not_needed';
+export type FirstPassRerunStep = (userId: string) => Promise<FirstPassRerunOutcome | null>;
+
+export interface FirstPassRerunDeps {
+  checkSpend?: (userId: string) => Promise<{ allowed: boolean; message?: string }>;
+  run?: (userId: string) => Promise<{ cost: CostLine[]; poolSize: number }>;
+  ambientOn?: (userId: string) => Promise<boolean>;
+  db?: typeof supabase;
+  now?: () => Date;
+}
+
+/**
+ * The first pass, once more, after the first Google sync has settled (B95, quick win Q3).
+ *
+ * Since F341 the first pass no longer waits for connected data: it runs minutes after the last
+ * onboarding answer, usually before any mail or calendar has been read, and it ran once per person.
+ * So the one broad "who is this person" read stood on the profile alone, for good. This runs it a
+ * second time, ONCE per person, when all of this is true:
+ *  - the first pass has run (a `first_pass` row), and no `first_pass_rerun` row exists;
+ *  - they have a connected Google source, and every connected one has synced successfully once;
+ *  - nothing is still being fetched or read (no sync job queued or running, no entry waiting), and
+ *    nothing has arrived for QUIET_MS;
+ *  - ambient is on, and the daily spend cap allows it.
+ * If no Google material arrived after the first pass started, the pass already saw it all: the mark
+ * is written as 'not_needed' and no model is called. Otherwise the mark ('ran') is written BEFORE
+ * the run and never taken back, so a run that fails or is cut off is not tried again: one re-run,
+ * at most ~13 model calls, whatever happens. A re-run updates each guess in place (one first-pass
+ * derivation per question, run-first-pass.ts); it never adds a second.
+ *
+ * Returns null while it is waiting (or when anything it needs could not be read: fail closed).
+ */
+export function makeFirstPassRerunStep(deps: FirstPassRerunDeps = {}): FirstPassRerunStep {
+  const checkSpend = deps.checkSpend ?? checkDailySpend;
+  const run = deps.run ?? runFirstPass;
+  const db = deps.db ?? supabase;
+  const ambientOn = deps.ambientOn ?? ((userId: string) => isAmbientOn(userId, db));
+  const clock = deps.now ?? (() => new Date());
+  const wait = (userId: string, what: string, code?: string) => {
+    console.error(`[first-pass-rerun] user=${userId} not started: ${what} could not be read code=${code ?? 'unknown'}`);
+    return null;
+  };
+  return async (userId) => {
+    const now = clock();
+    const marks = await db.from(Tables.SPEND_LEDGER).select('kind,at').eq('user_id', userId).in('kind', ['first_pass', FIRST_PASS_TRY, FIRST_PASS_RERUN]).order('at', { ascending: false }).limit(50);
+    if (marks.error) return wait(userId, 'its marks', marks.error.code);
+    const rows = (marks.data ?? []) as Array<{ kind: string; at: string }>;
+    if (rows.some((r) => r.kind === FIRST_PASS_RERUN)) return null;
+    const byTime = (a: { at: string }, b: { at: string }) => Date.parse(a.at) - Date.parse(b.at);
+    const firstDone = rows.filter((r) => r.kind === 'first_pass').sort(byTime)[0]?.at;
+    if (!firstDone) return null;
+    // The pass read what was there when it STARTED: its try row, else (older rows) the mark it left at the end.
+    const firstStarted = rows.filter((r) => r.kind === FIRST_PASS_TRY && Date.parse(r.at) <= Date.parse(firstDone)).sort(byTime).pop()?.at ?? firstDone;
+
+    const connections = await db.from(Tables.INTEGRATION_CONNECTIONS).select('id').eq('user_id', userId).eq('status', 'connected').in('provider_id', GOOGLE_PROVIDERS);
+    if (connections.error) return wait(userId, 'their sources', connections.error.code);
+    const ids = ((connections.data ?? []) as Array<{ id: string }>).map((c) => c.id);
+    if (ids.length === 0) return null;
+    const states = await db.from(Tables.INTEGRATION_SYNC_STATES).select('connection_id,last_success_at').in('connection_id', ids);
+    if (states.error) return wait(userId, 'their sync states', states.error.code);
+    const synced = new Set(((states.data ?? []) as Array<{ connection_id: string; last_success_at: string | null }>).filter((r) => r.last_success_at).map((r) => r.connection_id));
+    if (!ids.every((id) => synced.has(id))) return null;
+
+    const [jobs, waiting, latest] = await Promise.all([
+      db.from(Tables.INTEGRATION_JOBS).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('status', ['queued', 'leased', 'running']).in('job_type', SYNC_JOB_TYPES),
+      db.from(Tables.RAW_CONTENT).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('processing_status', ['pending', 'processing']),
+      db.from(Tables.RAW_CONTENT).select('created_at').eq('user_id', userId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
+    ]);
+    if (jobs.error) return wait(userId, 'their sync jobs', jobs.error.code);
+    if (waiting.error) return wait(userId, 'their unread entries', waiting.error.code);
+    if (latest.error) return wait(userId, 'their latest arrival', latest.error.code);
+    if ((jobs.count ?? 0) > 0 || (waiting.count ?? 0) > 0) return null;
+    const lastArrivalAt = (latest.data as { created_at?: string } | null)?.created_at ?? null;
+    if (lastArrivalAt && now.getTime() - new Date(lastArrivalAt).getTime() < QUIET_MS) return null;
+
+    const settle = async (model: FirstPassRerunOutcome) => {
+      const { error } = await db.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at: now.toISOString(), kind: FIRST_PASS_RERUN, usd: 0, model });
+      if (error) console.error(`[first-pass-rerun] user=${userId} could not be marked (${model}) code=${error.code ?? 'unknown'}`);
+      return !error;
+    };
+    const since = await db.from(Tables.RAW_CONTENT).select('id', { count: 'exact', head: true }).eq('user_id', userId).in('content_type', GOOGLE_CONTENT_TYPES).gt('created_at', firstStarted);
+    if (since.error) return wait(userId, 'what arrived since', since.error.code);
+    if ((since.count ?? 0) === 0) {
+      // Everything Google sent was already there when the first pass read: nothing to add, and never asked again.
+      return (await settle('not_needed')) ? 'not_needed' : null;
+    }
+
+    if (!(await ambientOn(userId))) return null;
+    const spend = await checkSpend(userId);
+    if (!spend.allowed) {
+      console.warn(`[first-pass-rerun] user=${userId} waiting: ${spend.message ?? 'over the spending limit'}`);
+      return null;
+    }
+    // Marked before the run (fail closed): whatever happens next, this person is not re-run again.
+    if (!(await settle('ran'))) return null;
+    try {
+      const report = await run(userId);
+      const paid = report.cost.some((l) => l.usd > 0);
+      let written = 0;
+      for (let i = 0; paid && written === 0 && i < COST_WRITE_TRIES; i++) written = await recordSpend(userId, 'first_pass', report.cost, { db, now: clock() });
+      if (paid && written === 0) console.error(`[first-pass-rerun] user=${userId} cost not recorded after ${COST_WRITE_TRIES} tries`);
+      console.log(`[first-pass-rerun] user=${userId} ran pool=${report.poolSize} new_since_first=${since.count ?? 0}`);
+    } catch (err) {
+      // Provider errors can carry the person's words: the name only.
+      console.error(`[first-pass-rerun] user=${userId} failed code=${(err as { code?: string }).code ?? (err as Error).name}; not tried again`);
+    }
+    return 'ran';
+  };
+}
+
+/** The real re-run step, one per person at a time in this process. */
+export const defaultFirstPassRerunStep: FirstPassRerunStep = (() => {
+  const step = makeFirstPassRerunStep();
+  const running = new Set<string>();
+  return async (userId) => {
+    if (running.has(userId)) return null;
+    running.add(userId);
+    try {
+      return await step(userId);
+    } finally {
+      running.delete(userId);
+    }
+  };
+})();
+
+/**
+ * Of these people, the ones a first-pass re-run could still be owed to: no `first_pass_rerun` row
+ * and at least one connected Google source. Two reads per 500 people, so the minute tick does not
+ * look at each person's sync state for three days. When either cannot be asked, nobody is named.
+ */
+export async function firstPassRerunPending(people: string[], db: typeof supabase = supabase): Promise<Set<string>> {
+  const pending = new Set<string>();
+  for (const part of chunks(people, 500)) {
+    const ask = async (q: () => PromiseLike<{ data: unknown; error: { code?: string } | null }>) =>
+      Promise.resolve().then(q).then((r) => r, () => ({ data: null, error: { code: 'call_failed' } }));
+    const settled = await ask(() => db.from(Tables.SPEND_LEDGER).select('user_id').eq('kind', FIRST_PASS_RERUN).in('user_id', part));
+    const google = settled.error ? settled : await ask(() => db.from(Tables.INTEGRATION_CONNECTIONS).select('user_id').eq('status', 'connected').in('provider_id', GOOGLE_PROVIDERS).in('user_id', part));
+    if (settled.error || google.error) {
+      console.warn(`[first-pass-rerun] could not ask who is owed a re-run code=${(settled.error ?? google.error)?.code ?? 'unknown'}; none started this tick`);
+      return new Set();
+    }
+    const over = new Set(((settled.data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id));
+    for (const r of (google.data ?? []) as Array<{ user_id: string }>) if (!over.has(r.user_id)) pending.add(r.user_id);
+  }
+  return pending;
+}
+
 /** The real steps behind advanceOnboarding. */
 export const defaultAdvanceDeps: AdvanceDeps = {
   loadFacts: (userId) => loadOnboardingFacts(userId),
@@ -442,6 +598,10 @@ export interface OnboardingTickOptions {
   goalsPending?: (people: string[]) => Promise<Set<string>>;
   /** The onboarding goals step (Q1); the real one by default. */
   goals?: GoalsStep;
+  /** Who could still be owed the one first-pass re-run (Q3); the database by default. */
+  rerunPending?: (people: string[]) => Promise<Set<string>>;
+  /** The first-pass re-run (Q3); the real one by default. */
+  rerun?: FirstPassRerunStep;
 }
 
 /** Stages at which the first pass has left its answers: the goals step may run. */
@@ -449,7 +609,7 @@ const PAST_UNDERSTANDING = new Set(['making_episode', 'quiet', 'ready']);
 
 /**
  * Every minute: move each person mid-onboarding along (the first pass and the
- * episode in one go, F341). One person at a time per tick, and never two ticks on the same person at once:
+ * episode in one go, F341; then the goals step, Q1, and the one first-pass re-run, Q3). One person at a time per tick, and never two ticks on the same person at once:
  * not in this process (advanceOnce) and not across instances (a lease per person, audit C5, B204: during a
  * deploy the old and the new instance both tick, and both used to run the first pass and the first episode).
  *
@@ -466,9 +626,13 @@ export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDe
   // tries ran out, or the step's own try was refused. Settled people are asked about in one read, not each.
   const goalsPending = everyone.length > 0 ? await (options.goalsPending ?? ((ids: string[]) => goalsStepPending(ids)))(everyone) : new Set<string>();
   const goals = options.goals ?? defaultGoalsStep;
+  // Q3 (B95): the first pass once more, after the first Google sync settles. By then most people are
+  // settled (their episode is ready), so they are asked about here in two reads, not skipped.
+  const rerunPending = everyone.length > 0 ? await (options.rerunPending ?? ((ids: string[]) => firstPassRerunPending(ids)))(everyone) : new Set<string>();
+  const rerun = options.rerun ?? defaultFirstPassRerunStep;
   for (const id of everyone) {
     const isSettled = settled.has(id);
-    if (isSettled && !goalsPending.has(id)) continue;
+    if (isSettled && !goalsPending.has(id) && !rerunPending.has(id)) continue;
     try {
       const stepped = await advanceOnce(
         id,
@@ -479,6 +643,7 @@ export async function runOnboardingPipeline(deps: AdvanceDeps = defaultAdvanceDe
             const past = isSettled ? !(await nothingMadeYetFor(id)) : (step !== null && PAST_UNDERSTANDING.has(step.stage));
             // A failure here is the goals step's own: it never undoes or re-runs the step above.
             if (past && goalsPending.has(id)) await goals(id).catch((err) => console.warn(`[onboarding-goals] user=${id} failed code=${(err as { code?: string }).code ?? (err as Error).name}`));
+            if (past && rerunPending.has(id)) await rerun(id).catch((err) => console.warn(`[first-pass-rerun] user=${id} failed code=${(err as { code?: string }).code ?? (err as Error).name}`));
             return step;
           }, { ttlSeconds: PERSON_LEASE_SECONDS, ...options.lease });
           return leased.ran ? leased.value : null;
