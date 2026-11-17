@@ -867,3 +867,20 @@ test('(h1b) an answer with no live support, or whose support cannot be read, is 
   const broken = { from: () => { const q: Record<string, unknown> = {}; for (const m of ['select', 'eq', 'in', 'is', 'order']) q[m] = () => q; q.range = async () => ({ data: null, error: { code: '57014', message: 'timeout' } }); return q; } };
   await assert.rejects(answerKinds(p.user, [{ answer_id: bare.slice(4), domain_id: 'want' }], broken as never), (e: Error) => e.message === 'db_answer_evidence_57014', 'a failed read stops the read; it is never taken as "their own words"');
 });
+
+// ── M3 (review of PR #176): a goal's "why" reaches the read as the person's words, so "You said" can only carry their words ──
+
+import { goalDescription } from '../src/goals/bridge';
+
+test('(m3) the read can quote the person\'s own why from a goal, and cannot quote a paraphrase of it', () => {
+  const description = goalDescription({ description: '', why: 'because my dad ran one at my age', doneLooksLike: 'when I cross the line in Berlin next September' })!;
+  assert.equal(description, 'Why (your words): "because my dad ran one at my age" Done looks like (your words): "when I cross the line in Berlin next September"');
+  assert.equal(goalDescription({ description: 'About running.' }), 'About running.', 'nothing verified, nothing added');
+  const pack = new Map([['goal:1', { kind: 'goal_title', text: `Run a marathon — ${description}` }], ['fact:1', { kind: 'stated_goal', text: 'run a marathon' }]]);
+  const checked = checkRead({ v: 2, guesses: [], lines: {
+    wants: { text: 'You want this for your family. You said "because my dad ran one at my age".', cites: ['goal:1'] },
+    shootingToward: { text: 'You said "Your dad ran one at your age".', cites: ['goal:1'] },
+  } }, pack).checked;
+  assert.ok(checked.lines.wants, 'their own words pass');
+  assert.equal(checked.dropped.shootingToward, 'quote_failed', 'the sentence a model would have written about them is not in the goal any more');
+});

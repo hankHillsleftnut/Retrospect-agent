@@ -69,7 +69,7 @@ test('Q6: the cap is 8', async () => {
   assert.deepEqual(r.goals.map((g) => g.title), ['Goal 0', 'Goal 1', 'Goal 2', 'Goal 3', 'Goal 4', 'Goal 5', 'Goal 6', 'Goal 7']);
 });
 
-test('Q6: why and done-looks-like are kept when the person said so, each with its own verified quote', async () => {
+test('Q6 / M3: why and done-looks-like are the person\'s own verified words, never the model\'s sentence about them', async () => {
   const r = await extractStatedGoals(RICH, replying([{
     title: 'Run the Berlin marathon', description: 'A marathon in Berlin.', reasoning: 'Your dad ran it.', quote: 'I want to run the Berlin marathon',
     why: 'Your dad ran it at your age.', whyQuote: 'because my dad ran it at my age',
@@ -77,13 +77,29 @@ test('Q6: why and done-looks-like are kept when the person said so, each with it
   }]));
   assert.deepEqual(r.goals[0], {
     title: 'Run the Berlin marathon', description: 'A marathon in Berlin.', reasoning: 'Your dad ran it.', quote: 'I want to run the Berlin marathon',
-    why: 'Your dad ran it at your age.', whyQuote: 'because my dad ran it at my age',
-    doneLooksLike: 'You cross the line in under four hours.', doneQuote: 'when I cross the line in under four hours',
+    why: 'because my dad ran it at my age', whyQuote: 'because my dad ran it at my age',
+    doneLooksLike: 'when I cross the line in under four hours', doneQuote: 'when I cross the line in under four hours',
   });
+  assert.equal(r.detailsDropped, 0);
+  const kept = JSON.stringify(r.goals.map(({ why, whyQuote, doneLooksLike, doneQuote }) => [why, whyQuote, doneLooksLike, doneQuote]));
+  for (const paraphrase of ['Your dad ran it at your age', 'You cross the line']) assert.ok(!kept.includes(paraphrase), `the model's "${paraphrase}" is not stored`);
+  for (const g of r.goals) for (const words of [g.why!, g.doneLooksLike!]) assert.ok(RICH.includes(words), 'what is stored stands word for word in their answers');
+});
+
+test('M3: the words kept are the ones in the answers, not the model\'s copy of them', async () => {
+  // The model's quote differs in spacing and apostrophe style; what is stored is the text as the person typed it.
+  const typed = `I want to learn Spanish because my partner\u2019s family only speaks it.  I\u2019ll be done when I can order dinner without English.`;
+  const r = await extractStatedGoals(typed, replying([{
+    title: 'Learn Spanish', description: '', reasoning: '', quote: 'I want to learn Spanish',
+    why: 'To talk to your partner\'s family.', whyQuote: "because my partner's   family only speaks it",
+    doneLooksLike: '', doneQuote: "I'll be done when I can order dinner without English",
+  }]));
+  assert.equal(r.goals[0]!.why, 'because my partner\u2019s family only speaks it');
+  assert.equal(r.goals[0]!.doneLooksLike, 'I\u2019ll be done when I can order dinner without English', 'their words are enough: no model sentence is needed, and none is kept');
   assert.equal(r.detailsDropped, 0);
 });
 
-test('Q6: a why or a target the person never said is left off; the goal itself is kept', async () => {
+test('Q6 / M3: if no quote verifies, nothing is stored: a why or a target the person never said is left off; the goal itself is kept', async () => {
   const r = await extractStatedGoals(RICH, replying([
     { title: 'Write a novel', description: 'A book.', reasoning: '', quote: 'I also want to write a novel', why: 'You want to be remembered.', whyQuote: 'so that people remember me', doneLooksLike: 'A finished draft by June.', doneQuote: 'a finished draft by June' },
     { title: 'Learn Spanish', description: 'A language.', reasoning: '', quote: 'learn Spanish', why: 'For travel.' },
@@ -105,12 +121,15 @@ test('Q6: backward-compatible: the four old fields are always strings, the new o
     for (const k of ['title', 'description', 'reasoning', 'quote']) assert.equal(typeof g[k], 'string', `${k} is a string`);
   }
   assert.deepEqual(Object.keys(r.goals[0]!), ['title', 'description', 'reasoning', 'quote'], 'a goal with nothing extra has exactly the old shape');
-  assert.equal(r.goals[1]!.why, 'Your dad, he ran it.', 'no em dashes in the new fields either');
+  assert.deepEqual(Object.keys(r.goals[1]!), ['title', 'description', 'reasoning', 'quote', 'why', 'whyQuote']);
+  assert.equal(r.goals[1]!.why, 'because my dad ran it at my age', 'their words, not "Your dad, he ran it."');
 });
 
-test('Q6: a very long why is cut to one short passage', async () => {
-  const r = await extractStatedGoals(RICH, replying([{ title: 'Run', description: '', reasoning: '', quote: 'run the Berlin marathon', why: 'because '.repeat(200), whyQuote: 'because my dad ran it at my age' }]));
+test('Q6: a very long passage is cut short, and is still their words', async () => {
+  const long = `I want to run. ${'because it clears my head and '.repeat(40)}that is all.`;
+  const r = await extractStatedGoals(long, replying([{ title: 'Run', description: '', reasoning: '', quote: 'I want to run', why: 'It clears your head.', whyQuote: `${'because it clears my head and '.repeat(40)}that is all` }]));
   assert.ok(r.goals[0]!.why!.length <= 300);
+  assert.ok(long.includes(r.goals[0]!.why!));
 });
 
 test('Q6: the prompt asks for why and done only when said, and never to set a target', () => {

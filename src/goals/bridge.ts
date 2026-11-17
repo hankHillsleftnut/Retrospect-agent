@@ -89,14 +89,19 @@ export function titleFromFact(objectValue: unknown): string | null {
 /**
  * A goal row's description (Q6). `goals` has no column for "why" or "what done looks like", and adding
  * one is not worth a migration before the goal tree replaces this shape, so what the person said is
- * kept as plain sentences after the description. Everything that reads a goal's description (the goal
- * read's evidence, the understanding, the app's goal list) gets it with no change.
+ * kept after the description. Everything that reads a goal's description (the goal read's evidence, the
+ * understanding, the app's goal list) gets it with no change.
+ *
+ * M3 (review of PR #176): `why` and `doneLooksLike` are the person's own verified words (stated-goals.ts),
+ * and they are stored as exactly that, in quotation marks and labelled as theirs. The goal read quotes
+ * from this text as "You said", so a model's paraphrase must never stand here.
  */
 export function goalDescription(g: Pick<StatedGoal, 'description' | 'why' | 'doneLooksLike'>): string | null {
+  const said = (label: string, words: string | undefined) => (words?.trim() ? `${label} (your words): "${words.trim()}"` : '');
   const parts = [
     g.description.trim(),
-    g.why ? `Why: ${g.why.trim()}` : '',
-    g.doneLooksLike ? `Done looks like: ${g.doneLooksLike.trim()}` : '',
+    said('Why', g.why),
+    said('Done looks like', g.doneLooksLike),
   ].filter(Boolean);
   return parts.length ? parts.join(' ') : null;
 }

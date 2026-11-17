@@ -411,7 +411,7 @@ test('a title longer than 120 characters is trimmed; an empty one is skipped', a
 
 // ── Q6 (F390): up to 8 stated goals, each with "why" and "what done looks like" when the person said so ──
 
-test('(q6) eight onboarding goals become eight rows; a ninth is left out; why and done-looks-like ride in the description', async () => {
+test('(q6) eight onboarding goals become eight rows; a ninth is left out; why and done-looks-like ride in the description, in the person\'s own words (M3)', async () => {
   const { user } = await person();
   const wants = ['run a marathon', 'write a novel', 'learn Spanish', 'call my parents weekly', 'save for a flat', 'sleep eight hours', 'cook at home', 'read more books', 'paint again'];
   const answers = wants.map((w) => `I want to ${w}.`).join(' ') + ' The marathon is because my dad ran one at my age. I will know I got there when I cross the line in Berlin next September.';
@@ -429,7 +429,9 @@ test('(q6) eight onboarding goals become eight rows; a ninth is left out; why an
   const rows = (await db.query<{ title: string; description: string | null }>(`SELECT title, description FROM goals WHERE user_id = $1 ORDER BY title`, [user])).rows;
   assert.equal(rows.length, 8);
   assert.ok(!rows.some((g) => g.title.includes('paint again')), 'the ninth is over the cap');
-  assert.equal(rows[0]!.description, 'About run a marathon. Why: Your dad ran one at your age. Done looks like: You cross the line in Berlin next September.');
+  // M3: the person's verified words, in quotation marks, never the model's sentence ("Your dad ran one at your age.").
+  assert.equal(rows[0]!.description, 'About run a marathon. Why (your words): "because my dad ran one at my age" Done looks like (your words): "when I cross the line in Berlin next September"');
+  assert.ok(!rows.some((g) => /Your dad ran one|You cross the line/.test(g.description ?? '')), 'no paraphrase of a why or a target is stored anywhere');
   assert.equal(rows[1]!.description, 'About write a novel.', 'no verified words, no "why"');
   assert.equal(rows[2]!.description, 'About learn Spanish.', 'a goal with neither reads exactly as it did before');
   assert.equal((await bridgeGoals(user, d.deps)).onboarding, 0);
