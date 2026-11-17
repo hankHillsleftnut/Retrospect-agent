@@ -108,3 +108,19 @@ export async function acceptedFactIds(userId: string, db: Db = supabase, fail: F
   const all = await loadSuggestions(userId, db, fail);
   return new Set([...(all?.values() ?? [])].filter((s) => s.status === 'accepted' && s.assertion_id).map((s) => s.assertion_id!));
 }
+
+/**
+ * Of these facts, the ones that are the person's own to be told back as "what you said you want": told to
+ * Retrospect, or a suggestion they said yes to. The rest (`guesses`) came from a connector and may only be
+ * suggested. Every reader that presents stated goals as the person's (the portrait's current goals, which
+ * the app's onboarding reads as `active_goals`; the episode's "said against did") goes through this, so a
+ * line in an email is never handed on as their goal. A failed read throws: nothing is passed on unvetted.
+ */
+export async function splitTold<T extends { id: string }>(userId: string, facts: T[], db: Db = supabase): Promise<{ told: T[]; guesses: T[] }> {
+  if (!facts.length) return { told: [], guesses: [] };
+  const standing = await factStandings(userId, facts.map((f) => f.id), db);
+  const accepted = facts.some((f) => !standing.get(f.id)?.told) ? await acceptedFactIds(userId, db) : new Set<string>();
+  const told = facts.filter((f) => standing.get(f.id)?.told === true || accepted.has(f.id));
+  const kept = new Set(told.map((f) => f.id));
+  return { told, guesses: facts.filter((f) => !kept.has(f.id)) };
+}

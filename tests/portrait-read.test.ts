@@ -48,6 +48,14 @@ async function fact(user: string, self: string, predicate: string, text: string,
   return id;
 }
 
+/** A stated goal the person told Retrospect: the fact plus the journal entry it was read from (SHA-108: only these are "current goals"). */
+async function toldGoal(user: string, self: string, text: string, o: Parameters<typeof fact>[4] = {}) {
+  const id = await fact(user, self, 'stated_goal', text, o);
+  const source = await entry(user, `I want to ${text}`);
+  await evidence(user, id, source, text, '2026-03-01T00:00:00Z');
+  return { id, source };
+}
+
 async function evidence(user: string, assertion: string, rawContentId: string, excerpt: string, createdAt: string) {
   await db.query(`INSERT INTO assertion_evidence (user_id, assertion_id, raw_content_id, evidence_role, excerpt, created_at) VALUES ($1, $2, $3, 'supports', $4, $5)`, [user, assertion, rawContentId, excerpt, createdAt]);
 }
@@ -74,6 +82,7 @@ test('(a) facts and a pattern land in the right slots, text is the buildPortrait
   await evidence(user, g1, e1, 'run a half marathon in spring', '2026-03-01T00:00:00Z');
   await evidence(user, g1, e2, 'Signed up for the half marathon', '2026-03-02T00:00:00Z');
   await evidence(user, felt, e1, 'tired but hopeful', '2026-03-01T00:00:00Z');
+  await evidence(user, g2, e1, 'I keep saying it', '2026-03-01T00:00:00Z');
   const p = await pattern(user, 'Plans then postpones', { facts: [g1] });
 
   const r = await readPortrait(user, supabase);
@@ -115,7 +124,7 @@ test('(a) facts and a pattern land in the right slots, text is the buildPortrait
 test('(b) a superseded fact and a retired pattern do not appear; a live pattern cites only its live, supporting facts', async () => {
   const { user, self } = await person();
   await fact(user, self, 'stated_goal', 'learn to sail', { status: 'superseded', validTo: '2026-03-01T00:00:00Z' });
-  await fact(user, self, 'stated_goal', 'learn to row');
+  await toldGoal(user, self, 'learn to row');
   await pattern(user, 'Old loop', { status: 'retired' });
   await pattern(user, 'Rejected loop', { status: 'user_rejected' });
   const r = await readPortrait(user, supabase);
@@ -189,14 +198,14 @@ test('(d) another person\'s facts and entries never appear', async () => {
   const ea = await entry(a.user, 'mine');
   const fa = await fact(a.user, a.self, 'stated_goal', 'climb a mountain');
   await evidence(a.user, fa, ea, 'mine', '2026-03-01T00:00:00Z');
-  const fb = await fact(b.user, b.self, 'stated_goal', 'bake bread');
+  const { id: fb, source: eb } = await toldGoal(b.user, b.self, 'bake bread');
   await pattern(b.user, 'B loop', { facts: [fb] });
   const ra = await readPortrait(a.user, supabase);
   const rb = await readPortrait(b.user, supabase);
   assert.deepEqual(items(ra, 'current_goals').map((i) => i.text), ['climb a mountain']);
   assert.equal(items(ra, 'live_tensions').length, 0);
   assert.deepEqual(items(rb, 'current_goals').map((i) => i.text), ['bake bread']);
-  assert.deepEqual(items(rb, 'current_goals')[0]!.sources, []);
+  assert.deepEqual(items(rb, 'current_goals')[0]!.sources.map((s) => s.id), [eb], 'b\'s goal cites b\'s entry only');
   assert.ok(!JSON.stringify(rb).includes(ea), 'a\'s entry id is nowhere in b\'s portrait');
   assert.ok(!JSON.stringify(rb).includes('mine'));
 });
@@ -251,4 +260,48 @@ test('(g) route: bad uuid -> 400; valid -> 200 with the same body as readPortrai
     server.close();
     brokenServer.close();
   }
+});
+
+
+// ── SHA-108 (F391): "current goals" are what the person told Retrospect, or confirmed ──
+
+import { patchDocument } from '../src/brain/portrait';
+import { goalsVsBehavior } from '../src/brain/pulls';
+
+test('(sha108) a goal found only in sent mail or a Google Doc is not a current goal, is not handed to the app as an active goal, and is not "what they said they want"; a yes makes it one', async () => {
+  const { user, self } = await person();
+  const { id: said } = await toldGoal(user, self, 'learn to sail');
+  const mail = await fact(user, self, 'stated_goal', 'move to Lisbon by spring');
+  const sent = (await one<{ id: string }>(`INSERT INTO raw_content (user_id, content_type, content, metadata) VALUES ($1, 'gmail', 'I want to move to Lisbon by spring', '{"labels":["SENT"]}') RETURNING id`, [user])).id;
+  await evidence(user, mail, sent, 'move to Lisbon by spring', '2026-03-01T00:00:00Z');
+  const doc = await fact(user, self, 'stated_goal', 'write a book about my father');
+  await evidence(user, doc, await entry(user, 'Book plan: write a book about my father', 'google_docs'), 'write a book about my father', '2026-03-01T00:00:00Z');
+  const bare = await fact(user, self, 'stated_goal', 'a goal with no source at all');
+  const quitMail = await fact(user, self, 'stated_goal', 'join the board', { status: 'superseded', validTo: '2026-03-01T00:00:00Z' });
+  await evidence(user, quitMail, sent, 'join the board', '2026-03-01T00:00:00Z');
+
+  const built = await buildPortrait(user);
+  assert.deepEqual(built.blocks.current_goals.sourceAssertionIds, [said], 'only what they told Retrospect');
+  assert.deepEqual([...built.guessedGoalFactIds!].sort(), [mail, doc, bare].sort(), 'the rest are named as guesses, by id only');
+  assert.deepEqual(items(await readPortrait(user, supabase), 'current_goals').map((i) => i.id), [said]);
+
+  // The understanding document the app's onboarding reads: a connector goal an earlier run put there is taken back out.
+  const prior = { active_goals: [
+    { goal_id: 'g-mail', title: 'move to Lisbon by spring', what_its_really_about: '', source_assertion_id: mail },
+    { goal_id: 'g-said', title: 'learn to sail', what_its_really_about: 'freedom', source_assertion_id: said },
+  ] };
+  const patched = patchDocument(prior, built) as { active_goals: Array<{ goal_id: string | null; source_assertion_id: string }> };
+  assert.deepEqual(patched.active_goals.map((g) => [g.goal_id, g.source_assertion_id]), [['g-said', said]]);
+  // Also when nothing they told us is left: the guess still goes, their other entries stay as they were.
+  const onlyGuesses = { ...built, blocks: { ...built.blocks, current_goals: { ...built.blocks.current_goals, populated: false, lines: [], sourceAssertionIds: [] } } };
+  const kept = patchDocument({ active_goals: [prior.active_goals[0], { goal_id: 'g-app', title: 'made in the app', what_its_really_about: '' }] }, onlyGuesses) as { active_goals: Array<{ goal_id: string }> };
+  assert.deepEqual(kept.active_goals.map((g) => g.goal_id), ['g-app']);
+
+  const vs = await goalsVsBehavior(user);
+  assert.deepEqual(vs.stated.map((f) => f.id), [said]);
+  assert.deepEqual(vs.abandonedGoals.map((f) => f.id), [], 'a goal from mail is never set against what they did as something they said');
+
+  // Their yes on the suggestion makes it theirs.
+  await db.query(`INSERT INTO goal_suggestions (user_id, title, source, source_label, origin_key, assertion_id, source_raw_content_id, status) VALUES ($1, 'move to Lisbon by spring', 'gmail', 'a guess from your email', $2, $3, $4, 'accepted')`, [user, `fact:${mail}`, mail, sent]);
+  assert.deepEqual([...(await buildPortrait(user)).blocks.current_goals.sourceAssertionIds].sort(), [said, mail].sort());
 });

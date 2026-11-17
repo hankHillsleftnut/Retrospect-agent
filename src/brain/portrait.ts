@@ -11,6 +11,7 @@
  */
 
 import { currentTruth, livePatterns, type FactRow, type PatternRow } from './pulls';
+import { splitTold } from '../goals/evidence-source';
 
 export type PortraitSlot =
   | 'current_goals'
@@ -116,16 +117,26 @@ export interface PortraitDocument {
   builtAt: string;
   /** Slots deliberately left empty because nothing live supported them. */
   emptySlots: PortraitSlot[];
+  /**
+   * stated_goal facts left out of `current_goals` because they rest only on what a connector brought in
+   * (mail, a document, calendar) and the person has not confirmed them (SHA-108, F391). Ids only.
+   */
+  guessedGoalFactIds?: string[];
 }
 
 /** Assemble the whole portrait from the live bank. */
 export async function buildPortrait(userId: string): Promise<PortraitDocument> {
-  const [goals, selfTalkFacts, patterns, stateFacts] = await Promise.all([
+  const [statedGoals, selfTalkFacts, patterns, stateFacts] = await Promise.all([
     currentTruth({ userId, predicate: 'stated_goal', limit: 20 }),
     currentTruth({ userId, predicate: 'said_about_self', limit: 20 }),
     livePatterns({ userId, limit: 20 }),
     currentTruth({ userId, predicate: 'felt', limit: 20 }),
   ]);
+
+  // SHA-108 (F391): "current goals" are what the person told Retrospect, or confirmed. This block becomes
+  // `active_goals` in the understanding document, which the app's onboarding reads and saves as goals, so
+  // a goal found only in mail, a document or calendar must not be in it: it is a suggestion, shown elsewhere.
+  const { told: goals, guesses } = await splitTold(userId, statedGoals);
 
   const blocks = {
     current_goals: buildBlock('current_goals', { facts: goals }),
@@ -141,6 +152,7 @@ export async function buildPortrait(userId: string): Promise<PortraitDocument> {
     blocks,
     builtAt: new Date().toISOString(),
     emptySlots: PORTRAIT_SLOTS.filter((s) => !blocks[s].populated),
+    guessedGoalFactIds: guesses.map((f) => f.id),
   };
 }
 
@@ -159,6 +171,12 @@ export function patchDocument(
   const doc = { ...(existing ?? {}) };
 
   const goalsBlock = portrait.blocks.current_goals;
+  // A goal an earlier run took from a connector fact is taken back out, also when nothing else is left
+  // (the "leave the prior value alone" rule below is for an empty bank, not for a guess that was never theirs).
+  const guessed = new Set(portrait.guessedGoalFactIds ?? []);
+  if (guessed.size && Array.isArray(doc.active_goals)) {
+    doc.active_goals = (doc.active_goals as any[]).filter((g) => !(typeof g?.source_assertion_id === 'string' && guessed.has(g.source_assertion_id)));
+  }
   if (goalsBlock.populated) {
     const prior = Array.isArray(doc.active_goals) ? (doc.active_goals as any[]) : [];
     doc.active_goals = goalsBlock.lines.map((title, i) => {
