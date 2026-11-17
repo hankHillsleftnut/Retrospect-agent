@@ -454,6 +454,7 @@ test('(q6) eight onboarding goals become eight rows; a ninth is left out; why an
 // ── SHA-108 (F391, "Suggest, you confirm"): what a connector brought in is never a goal; it is a guess to confirm ──
 
 import { SET_ASIDE_REASON, CONFIRMED_REASON, RESTATED_REASON } from '../src/goals/bridge';
+import { forgetEntry } from '../src/forget/entry';
 
 const SENT = { labels: ['SENT'] };
 async function suggestions(user: string) {
@@ -612,8 +613,11 @@ test('(sha108-g) forgetting the email removes the suggestion made from it (the r
   await bridgeGoals(user, deps().deps);
   const [sg] = await suggestions(user);
   assert.equal(sg!.assertion_id, mail);
-  await db.query(`DELETE FROM raw_content WHERE id = $1`, [sg!.source_raw_content_id]);
+  // The real forget (forget_entry), not a bare delete.
+  const report = await forgetEntry(user, sg!.source_raw_content_id, { db: supabase, storage: () => ({ remove: async () => ({ data: [], error: null }) }) as never, log: () => undefined });
+  assert.equal(report.forgotten, true);
   assert.equal((await suggestions(user)).length, 0, 'the item went, and the guess with it');
+  assert.equal((await db.query(`SELECT 1 FROM goal_suggestions WHERE user_id = $1`, [user])).rows.length, 0, 'none of its words are left in the table for this person');
   const again = await fact(user, self, 'stated_goal', 'Write a book', { from: 'google_docs' });
   await bridgeGoals(user, deps().deps);
   await db.query(`DELETE FROM assertions WHERE id = $1`, [again]);

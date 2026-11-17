@@ -14,7 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
-import { forgetEntry, planForget, HANDLED_ON_FORGET, KEPT_ON_FORGET, SWEPT_BY_HAND, CLAIM_TABLES, LINKED_NOT_DERIVED, type ForgetDeps, type ForgetPlan, type ForgetReport } from '../src/forget/entry';
+import { forgetEntry, planForget, HANDLED_ON_FORGET, KEPT_ON_FORGET, GONE_BY_CASCADE, SWEPT_BY_HAND, CLAIM_TABLES, LINKED_NOT_DERIVED, type ForgetDeps, type ForgetPlan, type ForgetReport } from '../src/forget/entry';
 import { currentEdges, inactiveClaims } from '../src/corrections/apply';
 import { makeUsersRouter } from '../src/routes/users';
 import { requireInternalSecret } from '../src/middleware/internal-auth';
@@ -713,7 +713,17 @@ test('(f) every table that references raw_content is handled by forget_entry or 
   assert.ok(referencing.length >= 8, `expected the known referencing tables, found ${referencing.length}`);
   const handled = new Set(HANDLED_ON_FORGET);
   const kept = new Set(Object.keys(KEPT_ON_FORGET));
-  const unhandled = referencing.filter((t) => !handled.has(t) && !kept.has(t));
+  // A table may also go by itself: every foreign key it holds to raw_content or a claim table cascades (checked, not trusted).
+  const cascades = new Set(Object.keys(GONE_BY_CASCADE));
+  for (const [t, reason] of Object.entries(GONE_BY_CASCADE)) {
+    assert.ok(reason.length > 10 && !handled.has(t) && !kept.has(t), `${t} needs a reason and one list only`);
+    const { rows: fks } = await db.query<{ target: string; del: string }>(
+      `SELECT c.confrelid::regclass::text AS target, c.confdeltype AS del FROM pg_constraint c
+        WHERE c.contype = 'f' AND c.conrelid = ('public.' || $1)::regclass AND c.confrelid::regclass::text = ANY($2)`, [t, ['raw_content', ...CLAIM_TABLES]]);
+    assert.ok(fks.some((f) => f.target === 'raw_content'), `${t} has no foreign key to raw_content`);
+    for (const f of fks) assert.equal(f.del, 'c', `${t} -> ${f.target} must be ON DELETE CASCADE`);
+  }
+  const unhandled = referencing.filter((t) => !handled.has(t) && !kept.has(t) && !cascades.has(t));
   assert.deepEqual(unhandled, [], `tables referencing raw_content that forget_entry neither handles nor keeps by rule: ${unhandled.join(', ')}`);
   for (const t of HANDLED_ON_FORGET) assert.ok(!kept.has(t), `${t} is both handled and kept`);
   // The handled list is not a promise on paper: the function body names every table in it.
