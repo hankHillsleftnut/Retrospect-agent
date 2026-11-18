@@ -91,34 +91,6 @@ const SWAP: Record<string, string> = {
 const AFTER_I: Record<string, string> = { am: 'are', was: 'were', 'wasn\'t': 'weren\'t' };
 /** Words that would make the swap ambiguous: they talk to Retro ("you"), or about more than themselves ("we"). */
 const UNSWAPPABLE = new Set(['you', 'your', 'yours', 'yourself', 'you\'re', 'you\'ve', 'you\'ll', 'you\'d', 'u', 'we', 'us', 'our', 'ours', 'we\'re', 'we\'ve', 'we\'ll', 'ourselves', 'im']);
-export const REFLECTION_MAX_WORDS = 30;
-
-/**
- * SHA-114: the retry before the fixed last line, for a want only (review of #179, M1). Their own sentence,
- * turned to "you", word for word: no paraphrase, no added feeling, motive or claim (an exact echo, see
- * isOwnWordsEcho). Review of #179, H1 round 2: a plain reflection with NO question. A fixed question after an
- * arbitrary echo ("You want to hang yourself. What would the first step be?") is the structural hazard, since
- * no word list is ever complete; only the model's own reply may ask a question, and only once the risk check
- * is clear. Null when it can't be built safely: not a want, risk language, not one short first-person
- * sentence, a question, or "you"/"we" in it. Pure.
- */
-export function ownWordsReflection(message: string, replyClass: string): string[] | null {
-  // Review of #179, M1: only a want is reflected. A journal entry or chat is never echoed back ("You hate
-  // yourself.", "You need to sleep."): F358 says a journal reply is not a summary of it.
-  if (replyClass !== 'want') return null;
-  // Risk language is never echoed back (review of #179, H1).
-  if (riskIn(message)) return null;
-  const t = message.replace(/[‘’]/g, '\'').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '').trim();
-  if (!t || /[?\n]/.test(t) || /[.!;:]\s+\S/.test(t) || /["“”]/.test(t)) return null;
-  const tokens = t.split(' ');
-  if (tokens.length < 2 || tokens.length > REFLECTION_MAX_WORDS) return null;
-  const bare = (w: string) => w.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
-  if (!['i', 'i\'m', 'i\'ve', 'i\'ll', 'i\'d'].includes(bare(tokens[0]!))) return null;
-  if (tokens.some((w) => UNSWAPPABLE.has(bare(w)))) return null;
-  const out = swapPerson(tokens);
-  const sentence = `${out.join(' ').replace(/^./, (c) => c.toUpperCase()).replace(/[,;:\-–—]+$/, '')}.`;
-  return [sentence];
-}
 
 /** Their words turned to "you", word for word (SWAP, and AFTER_I after an "I"). Pure. */
 function swapPerson(tokens: string[]): string[] {

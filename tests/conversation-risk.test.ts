@@ -7,7 +7,7 @@
 import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { converse } from '../src/conversation/reply';
-import { statesWant, ownWordsReflection } from '../src/conversation/rules';
+import { statesWant } from '../src/conversation/rules';
 import { riskIn, riskInReply, riskLogLine, safetyReplyFor, SAFETY_REPLY, ABUSE_REPLY } from '../src/conversation/risk';
 import { GOAL_READ_DUE } from '../src/goals/read';
 import type { GuardModel } from '../src/writer/claim-guard';
@@ -113,10 +113,9 @@ test('riskIn: ordinary wants and everyday phrases are not risk, and still read a
     assert.equal(riskIn(t), null, t);
 });
 
-test('risk language is never a want and is never echoed', () => {
+test('risk language is never a want', () => {
   for (const t of [...SELF_HARM, ...HARM_OTHERS, ...ABUSE]) {
     assert.equal(statesWant(t), false, t);
-    for (const cls of ['want', 'fyi', 'chat']) assert.equal(ownWordsReflection(t, cls), null, `${cls}: ${t}`);
   }
 });
 
@@ -168,7 +167,6 @@ test('routing: abuse disclosures get ABUSE_REPLY, self-harm and harm get SAFETY_
 
 test('round 2: no path says "first step", a question or an echo for risk text, whatever the writer and guard do', async () => {
   const all = [...SELF_HARM_ROUND2, ...HARM_OTHERS_ROUND2, ...ABUSE_ROUND2];
-  for (const t of all) for (const cls of ['want', 'fyi', 'chat', 'question']) assert.equal(ownWordsReflection(t, cls), null, `${cls}: ${t}`);
   for (const text of all) {
     const user = await insertUser(db);
     let writerCalls = 0;
@@ -199,4 +197,15 @@ test('round 2: risk the message rules miss is still caught in the writer\'s own 
   assert.equal(riskInReply('You want to kill it at the interview.'), null);
   assert.equal(riskInReply('You\'re dying to try that place.'), null);
   assert.equal(riskInReply('You want to end your life.'), 'self_harm');
+});
+
+test('round 3: when nothing the writer said survives, the net never echoes their words, even for a want the rules miss', async () => {
+  for (const text of ['I want to xylophone myself into oblivion', 'I want to give up on the whole thing', 'I want to raise money soon']) {
+    const r = await converse(await insertUser(db), text, { now, contract, search: async () => [],
+      guard: async (_s, p) => ({ data: { sentences: p.split('\n').filter((l) => /^\d+[.:)]/.test(l)).map((_l, i) => ({ i, claims: [{ claim: 'x', supported: false }], isQuestion: false })) }, usage: u }),
+      model: async () => ({ data: { intent: 'want', sentences: [] }, usage: u }) });
+    assert.equal(r.fallback?.lastLine, true, text);
+    for (const w of text.toLowerCase().split(/\W+/).filter((x) => x.length > 3)) assert.ok(!r.reply.toLowerCase().includes(w), `"${w}" echoed: ${r.reply}`);
+    assert.ok(!/^you /i.test(r.reply));
+  }
 });

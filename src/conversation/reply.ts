@@ -22,7 +22,7 @@ import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
-import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
+import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
 import { riskIn, riskInReply, riskLogLine, safetyReplyFor, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
@@ -115,8 +115,8 @@ export const FYI_SENTENCES = 2;
  * never empty (F358; and the backend stores an empty reply as silence). These make no claim about
  * the person, so they need no evidence and cite nothing. Chosen by the message, so the same line is
  * not what everyone always sees; the writer's own specific sentence is the normal path, this the net.
- * SHA-114: the true last resort. Before it, one retry from their own words (ownWordsReflection), and
- * every time it is reached a log line of codes (fallbackLogLine) says why.
+ * SHA-114: the true last resort (review of #179, round 3: no own-words retry before it, so nothing of
+ * theirs is ever echoed by code), and every time it is reached a log line of codes (fallbackLogLine) says why.
  */
 const LAST_WORDS: Record<ConverseResult['intent'], string[]> = {
   fyi: [
@@ -180,6 +180,7 @@ export type ReplyClass = 'fyi' | 'want' | 'question' | 'correction' | 'chat';
 /** Why a sentence was cut, as a code: logged and returned; never the sentence or the guard's claim text. */
 export type CutCode = 'guard' | 'guard_unchecked' | 'style' | 'discovery' | 'removed' | 'stock' | 'label' | 'second_question' | 'budget';
 /** How the own-words retry went (SHA-114): kept, cut, or never tried and why. */
+/** Review of #179, round 3: the own-words retry is gone; kept in the log line as `not_applicable` for continuity. */
 export type RetryOutcome = 'kept' | 'cut' | 'unbuildable' | 'not_applicable';
 /**
  * SHA-114: set whenever the writer's own reply did not survive (or it could not be reached). Codes and
@@ -531,29 +532,15 @@ export async function converse(userId: string, text: string, options: { now?: Da
   }
   if (kept.length) return save({ intent, replyClass: cls, reply: kept.join(' '), cut, used: [...used.values()].filter(citable) });
 
-  // SHA-114: nothing the writer said survived (or it said nothing). Before the fixed last line, one retry
-  // built only from their own words (ownWordsReflection: their sentence turned to "you", no paraphrase), so
-  // the guard finds nothing in it they didn't just write. It is still checked like any sentence.
-  const retry = await retryOwnWords();
+  // SHA-114: nothing the writer said survived (or it said nothing). Review of #179, round 3: there is no
+  // retry from their own words any more. Any echo of their text can carry risk the rules missed ("You want to
+  // punish yourself."), so the net is a fixed line with no slots: it makes no claim, cites nothing, asks nothing.
   const reasons: Partial<Record<CutCode, number>> = {};
   for (const c of cut) if (c.code) reasons[c.code] = (reasons[c.code] ?? 0) + 1;
-  const fallback: FallbackInfo = { path: sentences.length ? 'all_cut' : 'no_sentences', replyClass: cls, cut: cut.length, reasons, retry: retry.outcome, lastLine: !retry.kept.length };
+  const fallback: FallbackInfo = { path: sentences.length ? 'all_cut' : 'no_sentences', replyClass: cls, cut: cut.length, reasons, retry: 'not_applicable', lastLine: true };
   console.warn(fallbackLogLine(fallback));
-  // The retry cites nothing: it rests only on the message it answers.
-  if (retry.kept.length) return save({ intent, replyClass: cls, fallback, reply: retry.kept.join(' '), cut, used: [] });
-  // F358: the reply is still never empty; the net makes no claim and cites nothing.
+  // F358: the reply is still never empty.
   return save({ intent, replyClass: cls, fallback, reply: lastWords(intent, text), cut, used: [] });
-
-  async function retryOwnWords(): Promise<{ kept: string[]; outcome: RetryOutcome }> {
-    const built = ownWordsReflection(text, cls);
-    if (!built) return { kept: [], outcome: cls === 'question' ? 'not_applicable' : 'unbuildable' };
-    // Review of #179, H2: the reflection is their message turned to "you" word for word, an echo by
-    // construction (isOwnWordsEcho, checked again here), so it needs no guard call. H1 round 2: the retry
-    // never asks anything; a question here is cut, so no fixed question can follow an echo.
-    if (!built.every((s) => isOwnWordsEcho(s, text) && !/\?/.test(s) && !riskIn(s))) return { kept: [], outcome: 'cut' };
-    const ok = built.filter((s) => !ruleIssue(s, 0));
-    return { kept: ok, outcome: ok.length ? 'kept' : 'cut' };
-  }
   }
 
   /** The answer with what every settled model call cost so far (writer, its retry, the correction's call, the guard). */
