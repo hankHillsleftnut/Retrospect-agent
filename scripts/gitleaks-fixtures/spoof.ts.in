@@ -1,0 +1,3 @@
+// Spoofed placeholders: real-shaped keys that merely contain -test_ or -fake-. The allowlist must not hide them.
+export const A = "@FAKE_ANT_TEST@";
+export const P = "@FAKE_PROJ_FAKE@";

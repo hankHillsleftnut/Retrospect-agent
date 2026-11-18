@@ -1,0 +1,19 @@
+# SEC0.actions-pin (SEC-23, SEC-24): weekly, grouped updates. Actions are pinned to commit SHAs with a
+# version comment; Dependabot bumps both. Security updates still open on their own when alerts are on.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]

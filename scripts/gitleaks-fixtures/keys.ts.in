@@ -1,0 +1,6 @@
+// A made-up TypeScript constant, the way a key would sit in service code.
+export const keys = {
+  anthropic: "@FAKE_ANT@",
+  elevenLabs: "@FAKE_ELEVEN@",
+  openai: "@FAKE_KEY@",
+};

@@ -5,16 +5,25 @@ on:
   push:
     branches: [main]
 
+# Least privilege (SEC0.actions-pin, SEC-24): read-only token; a job that needs more asks for it itself.
+permissions:
+  contents: read
+
 jobs:
   agent:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      # SEC0.actions-pin (SEC-23): production dependencies at high or worse. Non-blocking for now: main
+      # already has open high/critical advisories (17 Nov); make it blocking once they are fixed.
+      - name: npm audit (production deps, high and critical)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
       - run: npm run security:check
       - run: npm run typecheck
       # Unit tests inject a fake database client and never reach the network,
