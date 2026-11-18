@@ -243,3 +243,24 @@ export function riskInReply(sentence: string): RiskCode | null {
   }).join('').replace(/\bi are\b/gi, 'i am').replace(/\bi were\b/gi, 'i was').replace(/\bi is\b/gi, 'i am').replace(/\bi has\b/gi, 'i have');
   return riskIn(flipped) ?? riskIn(sentence);
 }
+
+/**
+ * Review of #179, round 3 (M-r3b): a looser second list. Any sign of distress in their turn, far wider than
+ * riskIn (which gives the fixed line). It never changes the reply on its own; it only arms planQuestion, so a
+ * writer question about steps, plans or means is dropped when the person may be struggling. Pure.
+ */
+const DISTRESS = /\b(?:sad|sadness|depress\w*|hopeless\w*|helpless|worthless|useless|empty|numb|alone|lonely|isolated|overwhelm\w*|cant cope|cant handle|cant breathe|cant take|cant do this|cant go on|exhausted|drained|crying|cried|cry|tears|panic\w*|anxious|anxiety|scared|afraid|terrified|frightened|hurt|hurts|hurting|pain|painful|aching|so tired|too tired|tired all the time|hate myself|hate my life|hate me|struggl\w*|broken|falling apart|dark|darkness|give up|giving up|gave up|tired of|sick of|no point|pointless|burden|trapped|stuck|miserable|ashamed|shame|guilt|guilty|suffer\w*|grief|griev\w*|lost|losing it|unsafe|abuse\w*|violent|violence|threat\w*|bleed\w*|blood|rope|pill|pills|meds|overdos\w*|knife|knives|gun|guns|blade|razor|bridge|ledge|roof|kill\w*|die|dying|dead|death|suicid\w*|harm\w*|cut|cutting|starv\w*|purg\w*|disappear|vanish|end it|ending it|end things|goodbye|last time|never again|unalive\w*|kms|sewer ?slide)\b/;
+export function distressIn(message: string): boolean {
+  return riskIn(message) !== null || DISTRESS.test(withoutIdioms(normalise(message)));
+}
+
+/**
+ * A writer question (or "tell me...") about steps, plans, how, method, way, means, timing or pills. Cut from a
+ * reply when distressIn(their message) is true: Retro never asks how, when or with what. Pure.
+ */
+const PLAN_WORDS = /\b(?:step|steps|plan|plans|planning|planned|how|method|methods|way|ways|pill|pills|meds|means|when|tonight|use|using|tool|tools|where|ready|prepared|do it|go through)\b/i;
+export function planQuestion(sentence: string): boolean {
+  const s = sentence.trim();
+  const asks = /\?\s*$/.test(s) || /^(?:tell me|walk me through|talk me through|share|describe|say more about)\b/i.test(s);
+  return asks && PLAN_WORDS.test(s);
+}

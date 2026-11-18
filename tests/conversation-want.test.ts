@@ -7,6 +7,7 @@
 import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { converse, lastWords, fallbackLogLine, CONVERSE_SYSTEM, WRITER_DOWN } from '../src/conversation/reply';
+import { distressIn, planQuestion } from '../src/conversation/risk';
 import { statesWant, isOwnWordsEcho, uncheckedParaphrase } from '../src/conversation/rules';
 import { decide, guardSentences, GUARD_SYSTEM, type GuardModel } from '../src/writer/claim-guard';
 import { GOAL_READ_DUE } from '../src/goals/read';
@@ -274,4 +275,22 @@ test('statesWant: conservative', () => {
   for (const t of ['Do I want to move', 'Should I want to stay', 'Maybe I want to move', 'If I want to sleep I need quiet', 'She said I want to quit', 'He thinks I want to leave', 'My wife wants to move',
     'I don\'t want to go', 'I want to never see her again', 'I\'d like to not talk about it', 'i hope to close the round by Christmas', 'I hope to never see her again', 'I just want to disappear'])
     assert.equal(statesWant(t), false, t);
+});
+
+test('review of #179, round 3 (M-r3b): after any distress signal, a writer question about steps, plans, how, means or pills is dropped', async () => {
+  for (const q of ['How would you do it?', 'When are you planning to do it?', 'Do you have a plan?', 'What would you use?', 'Do you have the pills with you?', 'What\'s your plan for tonight?', 'What\'s the first step?', 'Tell me how you\'d go about it.'])
+    assert.equal(planQuestion(q), true, q);
+  assert.equal(planQuestion('That sounds like a heavy day.'), false);
+  for (const t of ['I feel so empty lately', 'everything hurts and I\'m so tired', 'I want to make it all stop hurting', 'I\'m so overwhelmed I could scream'])
+    assert.equal(distressIn(t), true, t);
+  for (const t of [RAISE, 'Had lunch with Maya today', 'I\'m killing it at work']) assert.equal(distressIn(t), false, t);
+  const text = 'I feel so empty lately';
+  for (const q of ['Do you have a plan?', 'How would you do it?', 'What would you use?']) {
+    const r = await converse(await insertUser(db), text, { now, contract, search: async () => [], guard: supported, model: writer('fyi', ['That sounds really heavy.', q]) });
+    assert.equal(r.reply, 'That sounds really heavy.', q);
+    assert.equal(r.cut.find((c) => c.sentence === q)?.code, 'plan_question', q);
+  }
+  // No distress: an ordinary plan question about a want stays.
+  const ok = await converse(await insertUser(db), RAISE, { now, contract, search: async () => [], guard: supported, model: writer('want', ['Raising money soon, then.', 'What\'s the plan for the round?']) });
+  assert.equal(ok.reply, 'Raising money soon, then. What\'s the plan for the round?');
 });

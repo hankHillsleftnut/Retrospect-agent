@@ -23,7 +23,7 @@ import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
-import { riskIn, riskInReply, riskLogLine, safetyReplyFor, type RiskCode } from './risk';
+import { riskIn, riskInReply, riskLogLine, safetyReplyFor, distressIn, planQuestion, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
 import { markGoalReadDue } from '../goals/read';
@@ -178,7 +178,7 @@ export interface ContextLine { n: number; kind: CitationKind; id: string; text: 
  */
 export type ReplyClass = 'fyi' | 'want' | 'question' | 'correction' | 'chat';
 /** Why a sentence was cut, as a code: logged and returned; never the sentence or the guard's claim text. */
-export type CutCode = 'guard' | 'guard_unchecked' | 'style' | 'discovery' | 'removed' | 'stock' | 'label' | 'second_question' | 'budget';
+export type CutCode = 'guard' | 'guard_unchecked' | 'style' | 'discovery' | 'removed' | 'stock' | 'label' | 'second_question' | 'budget' | 'plan_question';
 /** How the own-words retry went (SHA-114): kept, cut, or never tried and why. */
 /** Review of #179, round 3: the own-words retry is gone; kept in the log line as `not_applicable` for continuity. */
 export type RetryOutcome = 'kept' | 'cut' | 'unbuildable' | 'not_applicable';
@@ -489,9 +489,12 @@ export async function converse(userId: string, text: string, options: { now?: Da
   // Retro's own turns are not their words. In a thread the new message isn't in the turns yet, so it is added.
   const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
   const cut: ConverseResult['cut'] = [];
+  // Review of #179, round 3 (M-r3b): any distress in their turn arms the plan-question cut below.
+  const distressed = distressIn(text);
 
   /** The deterministic checks every sentence passes after the guard, as a code and a reason. */
   const ruleIssue = (s: string, questionsSoFar: number): { code: CutCode; reason: string } | null => {
+    if (distressed && planQuestion(s)) return { code: 'plan_question', reason: 'a question about steps, plans, means or timing after a distress signal (review of #179, round 3)' };
     const style = styleIssue(s);
     if (style) return { code: 'style', reason: style };
     if (restatesAsDiscovery(s, theirWords)) return { code: 'discovery', reason: 'restates their own words as a discovery (goal 18)' };
