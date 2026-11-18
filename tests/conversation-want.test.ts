@@ -85,7 +85,10 @@ test('a want gets a specific reply of up to two sentences, not the canned line; 
 test('a want marks the goal read due (one $0 mark an hour) and never makes a goal', async () => {
   const user = await insertUser(db);
   for (const text of [RAISE, 'I\'d like to hire a CTO this year']) {
-    await converse(user, text, { now, contract, search: async () => [], guard: supported, model: writer('want', ['Hiring a CTO this year, then.']) });
+    let marking: Promise<boolean> | undefined;
+    await converse(user, text, { now, contract, search: async () => [], guard: supported, model: writer('want', ['Hiring a CTO this year, then.']), onGoalMark: (p) => { marking = p; } });
+    assert.ok(marking, 'a want starts the mark');
+    await marking;
   }
   const marks = (await db.query<{ n: number }>(`SELECT count(*)::int n FROM spend_ledger WHERE user_id = $1 AND kind = $2 AND usd = 0`, [user, GOAL_READ_DUE])).rows[0]!.n;
   assert.equal(marks, 1, 'a second want within the hour adds no second mark');
@@ -95,6 +98,26 @@ test('a want marks the goal read due (one $0 mark an hour) and never makes a goa
   const other = await insertUser(db);
   await converse(other, 'Had lunch with Maya today', { now, contract, search: async () => [], guard: supported, model: writer('fyi', ['Lunch with Maya, good.']) });
   assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int n FROM spend_ledger WHERE user_id = $1 AND kind = $2`, [other, GOAL_READ_DUE])).rows[0]!.n, 0);
+});
+
+test('review of #179, M3: the goal-due mark is fire and forget, after the reply; a hung database never delays it', async () => {
+  const user = await insertUser(db);
+  const fake = supabaseOnPglite(db);
+  // Every spend_ledger request hangs forever, as a stuck connection would.
+  const hung = (): unknown => new Proxy({}, { get: (_t, k) => (k === 'then' ? () => undefined : () => hung()) });
+  const stuck = { from: (t: string) => (t === 'spend_ledger' ? hung() : fake.from(t)), rpc: fake.rpc } as unknown as typeof supabase;
+  let marking: Promise<boolean> | undefined;
+  const started = Date.now();
+  const r = await converse(user, RAISE, { now, contract, db: stuck, search: async () => [], guard: supported, model: writer('want', ['Raising money soon, then.']), onGoalMark: (p) => { marking = p; } });
+  assert.equal(r.reply, 'Raising money soon, then.');
+  assert.ok(marking, 'the mark was started');
+  assert.ok(Date.now() - started < 5000, 'the reply did not wait for the mark');
+  const settled = await Promise.race([marking!.then(() => 'settled'), new Promise((res) => setTimeout(() => res('pending'), 50))]);
+  assert.equal(settled, 'pending', 'the mark was still running when the reply came back');
+  // No mark for a reply that is not a want.
+  let other: Promise<boolean> | undefined;
+  await converse(await insertUser(db), 'Had lunch with Maya today', { now, contract, search: async () => [], guard: supported, model: writer('fyi', ['Lunch with Maya, good.']), onGoalMark: (p) => { other = p; } });
+  assert.equal(other, undefined);
 });
 
 test('the guard removes every sentence: the own-words retry is the reply, and the fallback is logged with codes only', async () => {

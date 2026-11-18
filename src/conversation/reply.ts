@@ -284,7 +284,7 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.filter(citable).slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[]; /** Tests only: the goal-read-due mark started after the reply (never awaited by converse). */ onGoalMark?: (marking: Promise<boolean>) => void } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, replyWriterOptions(config.anthropic.writerModel)));
@@ -355,8 +355,15 @@ export async function converse(userId: string, text: string, options: { now?: Da
     const { data: turnRows } = await db.from('conversation_turns').select('id,role,text,raw_content_id,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
     turns = (turnRows ?? []) as Turn[];
   }
+  let markDue = false;
   try {
-    return await reply();
+    const answered = await reply();
+    if (markDue && answered.reply) {
+      // Fire and forget (M3): markGoalReadDue swallows its own errors; the catch is belt and braces.
+      const marking = markGoalReadDue(userId, db, now).catch(() => false);
+      options.onGoalMark?.(marking);
+    }
+    return answered;
   } catch (err) {
     // Past the deadline nothing is said: the backend calls the turn silent after its own longer wait (review L7).
     if (err instanceof DeadlineError) {
@@ -456,8 +463,9 @@ export async function converse(userId: string, text: string, options: { now?: Da
   }
 
   // SHA-114 (F390/F391/F406): a stated want feeds goal discovery. Only a mark that the next daily goal read
-  // is due; never a goal, never a model call here. A failure never touches the reply.
-  if (cls === 'want') await markGoalReadDue(userId, db, now);
+  // is due; never a goal, never a model call here. Review of #179, M3: started after the reply is saved and
+  // never awaited, so it adds nothing to the reply's time; a failure never touches the reply.
+  if (cls === 'want') markDue = true;
 
   const sentences = (Array.isArray(out.data.sentences) ? out.data.sentences : []).map(String).filter((s) => s.trim()).slice(0, 6);
   const byN = new Map(ctx.map((l) => [l.n, l]));
