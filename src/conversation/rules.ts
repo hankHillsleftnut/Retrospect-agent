@@ -60,15 +60,26 @@ export function mayReveal(x: Revealable, theyAsked: boolean): boolean {
  * SHA-114 (17 Nov 2026): a message that states a want, goal or intention in plain first-person words.
  * Conservative on purpose: it only ever turns a journal entry or chat into a `want` reply (two sentences,
  * their goals as context); it never makes a goal. "Going to" and "need to" are left to the writer, since
- * "I'm going to bed" is not a goal. A question is never a want here.
+ * "I'm going to bed" is not a goal. Review of #179, M2: "hope" and "just want" (venting) are out; so are a
+ * question, a hypothetical ("if I want to..."), someone else's want or reported speech ("she said I want
+ * to..."), and a negation ("I want to never..."). The words before the want, in its sentence, may only be
+ * fillers ("so", "honestly", "today"...).
  */
-const WANT = /\b(?:i|i'm|im)\s+(?:really\s+|still\s+|also\s+|just\s+)?(?:want|wanna|would like|'d like|plan|planning|intend|intending|aim|aiming|hope|hoping|am planning|am aiming)\s+to\b|\bi'd\s+(?:really\s+)?like\s+to\b|\bmy\s+(?:goal|plan|aim|dream)\s+is\b/i;
+const WANT = /\b(?:i|i'm|im)\s+(?:really\s+|still\s+|also\s+)?(?:want|wanna|would like|'d like|plan|planning|intend|intending|aim|aiming|am planning|am aiming)\s+to\b(?!\s+(?:not|never|stop\s+wanting)\b)|\bi'd\s+(?:really\s+)?like\s+to\b(?!\s+(?:not|never)\b)|\bmy\s+(?:goal|plan|aim|dream)\s+is\b/i;
+const FILLERS = new Set(['so', 'and', 'but', 'ok', 'okay', 'well', 'honestly', 'also', 'today', 'now', 'right', 'yeah', 'yes', 'anyway', 'anyways', 'basically', 'ultimately', 'finally', 'tonight', 'this', 'year', 'week', 'month', 'morning', 'think', 'i', 'guess', 'actually', 'oh', 'hey', 'lately', 'seriously', 'truly', 'for', 'real']);
+const ASKS = /^(?:do|does|did|should|would|could|can|will|shall|what|why|how|when|where|who|which|is|am|are|was|were|if|suppose|imagine|maybe|perhaps|unless|whether)\b/i;
 export function statesWant(message: string): boolean {
   const t = message.replace(/[‘’]/g, '\'').trim();
   if (!t || /\?/.test(t)) return false;
   // Risk language is never a want (review of #179, H1): no want class, no goal mark, no echo.
   if (riskIn(t)) return false;
-  return WANT.test(t);
+  const m = WANT.exec(t);
+  if (!m) return false;
+  // The want's own sentence, up to the match: nothing but fillers before it (M2).
+  const before = t.slice(0, m.index).split(/[.!;\n]/).pop()!.trim();
+  if (ASKS.test(before) || (!before && ASKS.test(t.slice(m.index)))) return false;
+  const lead = before.toLowerCase().replace(/[^a-z' ]+/g, ' ').split(/\s+/).filter(Boolean);
+  return lead.every((w) => FILLERS.has(w));
 }
 
 /** First person to second, word for word. Nothing else in their sentence changes. */

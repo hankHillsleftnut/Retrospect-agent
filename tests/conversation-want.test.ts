@@ -241,9 +241,13 @@ test('the claim guard still blocks invented claims, in a want reply and in the r
 });
 
 test('statesWant and ownWordsReflection: conservative, word for word', () => {
-  for (const t of [RAISE, 'I really want to hire a CTO', 'I\'m planning to launch in March', 'My goal is to run a marathon', 'I\'d like to call it Destiny', 'i hope to close the round by Christmas', 'I’m aiming to ship Friday'])
+  for (const t of [RAISE, 'I really want to hire a CTO', 'I\'m planning to launch in March', 'My goal is to run a marathon', 'I\'d like to call it Destiny', 'I’m aiming to ship Friday', 'i want to run a marathon', 'So I want to raise money soon', 'Had a long day. I want to start running again', 'This year I want to read 20 books'])
     assert.equal(statesWant(t), true, t);
   for (const t of ['Had lunch with Maya', 'Do I want to raise money soon?', 'I\'m going to bed', 'I need to buy milk', 'They want to meet Tuesday', 'I wanted coffee'])
+    assert.equal(statesWant(t), false, t);
+  // Review of #179, M2: no questions, hypotheticals, others' wants or reported speech, negations, or venting.
+  for (const t of ['Do I want to move', 'Should I want to stay', 'Maybe I want to move', 'If I want to sleep I need quiet', 'She said I want to quit', 'He thinks I want to leave', 'My wife wants to move',
+    'I don\'t want to go', 'I want to never see her again', 'I\'d like to not talk about it', 'i hope to close the round by Christmas', 'I hope to never see her again', 'I just want to disappear'])
     assert.equal(statesWant(t), false, t);
   assert.deepEqual(ownWordsReflection(RAISE, 'want'), ['You want to raise money soon.', WANT_REFLECTION_QUESTION]);
   assert.deepEqual(ownWordsReflection('I am planning to finish the deck and I was up late', 'want'), ['You are planning to finish the deck and you were up late.', WANT_REFLECTION_QUESTION]);
