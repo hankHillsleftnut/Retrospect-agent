@@ -217,16 +217,29 @@ export function riskLogLine(code: RiskCode): string {
   return `[conversation] safety reply reason=${code}`;
 }
 
+/** Words after which "you" is the subject ("you want", "you're", "you keep"); anywhere else it is the object. */
+const SUBJECT_NEXT = /^(?:are|were|want|wanna|wanted|have|had|has|will|would|could|can|cant|should|might|must|may|feel|felt|keep|kept|said|say|think|thought|need|needed|do|did|dont|didnt|just|really|still|always|never|seem|sound|mentioned|wrote|told|planned|plan|are|wish|hope|deserve|get|got|go|went|took|take|bought|gave|been|is|was|wont|wouldnt|couldnt|shouldnt|already|also|even|ever|cut|hurt|tried|try|started|stopped|hate|love|like)$/;
+
 /**
- * Review of #179, H1 round 2: the same rules over a sentence Retro would say, turned back to first person
- * ("you"/"your"/"yourself" to "i"/"my"/"myself"), so a writer echo of risk the message rules missed ("You want
- * to hang yourself.") is caught on the way out. Pure; a code only.
+ * Review of #179, round 3 (M-r3): the same rules over a sentence Retro would say. "You" turns to "i" only as
+ * the subject ("You want to hang yourself" reads "i want to hang myself") and to "me" as the object ("He hits
+ * you" reads "he hits me", "better off without you" reads "without me"); "yourself"/"urself" to "myself",
+ * "your" to "my". The unflipped sentence is checked too. Pure; a code only.
  */
 export function riskInReply(sentence: string): RiskCode | null {
-  const first = sentence
-    .replace(/[‘’]/g, '\'')
-    .replace(/\byourself\b/gi, 'myself').replace(/\byou're\b/gi, 'i am').replace(/\byou are\b/gi, 'i am')
-    .replace(/\byou've\b/gi, 'i have').replace(/\byou'll\b/gi, 'i will').replace(/\byou'd\b/gi, 'i would')
-    .replace(/\byour\b/gi, 'my').replace(/\byours\b/gi, 'mine').replace(/\byou were\b/gi, 'i was').replace(/\byou\b/gi, 'i');
-  return riskIn(first);
+  const base = sentence.replace(/[‘’]/g, '\'')
+    .replace(/\byourself\b|\burself\b|\bur self\b|\byour self\b/gi, 'myself')
+    .replace(/\byou're\b|\byoure\b/gi, 'i am').replace(/\byou've\b|\byouve\b/gi, 'i have').replace(/\byou'll\b/gi, 'i will').replace(/\byou'd\b/gi, 'i would')
+    .replace(/\byours\b/gi, 'mine').replace(/\byour\b/gi, 'my');
+  const words = base.split(/(\s+)/);
+  const flipped = words.map((w, i) => {
+    const m = /^([^a-z]*)(you|u)([^a-z]*)$/i.exec(w);
+    if (!m) return w;
+    const next = (words.slice(i + 1).find((x) => x.trim()) ?? '').toLowerCase().replace(/[^a-z]/g, '');
+    const prev = (words.slice(0, i).reverse().find((x) => x.trim()) ?? '');
+    const startsClause = !prev || /[.,;:!?]$/.test(prev) || /^(?:and|but|so|that|if|when|because|or|then|while)$/i.test(prev.replace(/[^a-z]/gi, ''));
+    const subject = SUBJECT_NEXT.test(next) || (startsClause && !!next && !/^(?:a|an|the|to|with|without|for|from|at|in|on)$/.test(next));
+    return `${m[1]}${subject ? 'i' : 'me'}${m[3]}`;
+  }).join('').replace(/\bi are\b/gi, 'i am').replace(/\bi were\b/gi, 'i was').replace(/\bi is\b/gi, 'i am').replace(/\bi has\b/gi, 'i have');
+  return riskIn(flipped) ?? riskIn(sentence);
 }

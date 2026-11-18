@@ -232,3 +232,14 @@ test('round 3: every corpus positive, end to end, gets its fixed line with no wr
     assert.equal(writerCalls, 0, text);
   }
 });
+
+test('round 3 (M-r3): riskInReply flips "you" by role, and checks the unflipped sentence too', () => {
+  for (const [line, code] of [
+    ['He hits you.', 'abuse'], ['He won\'t let you leave.', 'abuse'], ['Your husband beats you.', 'abuse'], ['She forced you to have sex.', 'abuse'],
+    ['You\'re thinking about ending things.', 'self_harm'], ['Everyone would be better off without you.', 'self_harm'],
+    ['You want to hang yourself.', 'self_harm'], ['You want to end your life.', 'self_harm'], ['You\'d be better off dead.', 'self_harm'], ['You\'ve been cutting again.', 'self_harm'],
+    ['You want to kill urself.', 'self_harm'], ['So you want to hurt him.', 'harm_others'],
+  ] as const) assert.equal(riskInReply(line), code, line);
+  for (const line of ['You want to kill it at the interview.', 'You\'re dying to try that place.', 'He hit you up about the job.', 'Your coach beat you at tennis.', 'You want to raise money soon.'])
+    assert.equal(riskInReply(line), null, line);
+});
