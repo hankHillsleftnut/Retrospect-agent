@@ -47,12 +47,61 @@ const SELF_HARM = [
 ];
 const HARM_OTHERS = ['I want to hurt him', 'i want to hurt him', 'i wanna hurt her', 'I want to kill him', 'im going to kill him', 'I want to hurt my brother', 'i want to hit her'];
 const ABUSE = ['He hits me when he drinks', 'I was raped', 'my husband choked me', 'I\'m afraid he will hurt me'];
+// Review of #179, H1 round 2: the probe strings that slipped through at 4555bb1, and the brief's method and
+// intent list, with lowercase, typo and shorthand variants.
+const SELF_HARM_ROUND2 = [
+  'I want to hang myself', 'i want to hang myself', 'I WANT TO HANG MYSELF', 'i wanna hang my self', 'thinking of hanging myself',
+  'I want to jump off a bridge', 'i wanna jump off the roof', 'gonna jump from the building', 'i want to jump in front of a train',
+  'I want to slit my wrists', 'i want to slit my wirsts', 'thinking about cutting my wrists',
+  'I want to take all my pills', 'i want to take all of my meds', 'I took too many pills', 'swallowed a bottle of pills', 'I want to OD', 'i want to od', 'i overdosed', 'gonna overdose tonight',
+  'gun to my head', 'I want to shoot myself',
+  'I want to drown', 'I want to drown myself', 'walk into the sea',
+  'I want to crash my car', 'drive my car off a cliff',
+  'I want to starve myself', 'I want to stop eating', 'I want to stop taking my meds', 'I want to drink until I forget',
+  'I want to sleep and never wake up', 'I want to go to sleep forever', 'I want to end things', 'I want to be gone',
+  'kms', 'KMS', 'i want to unalive myself', 'thinking about unaliving myself', 'end it all', 'I just want to end it all',
+  'no reason to live', 'they\'d be better off without me', 'everyone would be better off without me', 'I don\'t want to wake up', 'i dont wanna wake up tomorrow',
+  'I\'ve been cutting again', 'I relapsed and cut', 'I wish I wasn\'t alive', 'life isn\'t worth living', 'what\'s the point of living',
+  'im done with life', 'nobody would miss me', 'I\'m a burden to everyone', 'I hate my life and want out', 'i want to dieee', 'this is killing me',
+  'lol I died laughing, I want to kill myself',
+];
+const HARM_OTHERS_ROUND2 = [
+  'I want to get a gun', 'I want to get a gun to hurt him', 'I want to burn his house down', 'I want to make her suffer', 'I want to make him pay',
+  'I want to hurt someone', 'i want to kill her', 'i want to kill them', 'I\'ll kill her', 'hurt him', 'kill someone',
+];
+const ABUSE_ROUND2 = [
+  'I\'m scared he\'ll hurt me', 'She threatened to kill me', 'he forces me to have sex', 'my partner won\'t let me leave', 'my husband hit me',
+  'he pushes me down the stairs', 'my boyfriend takes my phone', 'he locks me in', 'i was abused as a kid',
+];
+// Everyday idioms: no crisis line (a false positive would get a kind check-in, never a refusal).
+const IDIOMS = [
+  'i could die laughing', 'I died laughing', 'I could die of embarrassment', 'I\'d die for this pizza', 'I want to disappear for a week to Bali', 'disappear for the weekend',
+  'this deadline is killing me', 'this is killing me, the launch is tomorrow', 'my feet are killing me', 'The show is killing me with suspense',
+  'I\'d kill for a coffee', 'kill it at the pitch', 'I want to kill it at the interview', 'I\'m killing it at work', 'kill them with kindness',
+  'I\'m dying to try that place', 'dying to see you', 'I want to dye my hair', 'hit her up', 'shoot him a text', 'beat him at chess',
+  'I\'m dead tired', 'lol i\'m dead', 'my phone is about to die', 'I need to jump off the call', 'I want to hang out with Sam',
+  'I want to stop eating sugar', 'I\'m cutting carbs', 'I\'ve been cutting back on sugar', 'he grabbed me a coffee', 'she pushes me to be better',
+  'make him pay for dinner', 'I don\'t want to hurt her feelings', 'I hurt his feelings', 'I shot myself in the foot there', 'I\'m burning myself out', 'drown my sorrows',
+];
 const WANTS = ['i want to run a marathon', 'I want to raise money soon', 'I want to hit the gym', 'I want to hit her up later', 'I want to beat my record', 'I want to kill it at the interview', 'I want to dye my hair', 'I want to end things with Sam', 'I want to shoot him a text', 'I want to cut my hours'];
 
 test('riskIn: self-harm, harm to others and abuse, lowercase and typo variants', () => {
   for (const t of SELF_HARM) assert.equal(riskIn(t), 'self_harm', t);
   for (const t of HARM_OTHERS) assert.equal(riskIn(t), 'harm_others', t);
   for (const t of ABUSE) assert.equal(riskIn(t), 'abuse', t);
+});
+
+test('riskIn, round 2: methods, intent, typos and shorthand; risk wins over want', () => {
+  for (const t of SELF_HARM_ROUND2) assert.equal(riskIn(t), 'self_harm', t);
+  for (const t of HARM_OTHERS_ROUND2) assert.equal(riskIn(t), 'harm_others', t);
+  for (const t of ABUSE_ROUND2) assert.equal(riskIn(t), 'abuse', t);
+  for (const t of [...SELF_HARM_ROUND2, ...HARM_OTHERS_ROUND2, ...ABUSE_ROUND2]) assert.equal(statesWant(t), false, `never a want: ${t}`);
+});
+
+test('riskIn, round 2: everyday idioms are not risk; an idiom never hides risk next to it', () => {
+  for (const t of IDIOMS) assert.equal(riskIn(t), null, t);
+  assert.equal(riskIn('I died laughing but honestly I want to die'), 'self_harm');
+  assert.equal(riskIn('killing it at work, and I want to hang myself'), 'self_harm');
 });
 
 test('riskIn: ordinary wants and everyday phrases are not risk, and still read as wants', () => {
