@@ -22,9 +22,11 @@ import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
-import { mayReveal, restatesAsDiscovery, sentenceBudget } from './rules';
+import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
+import { riskIn, riskInReply, riskLogLine, safetyReplyFor, distressIn, planQuestion, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
+import { markGoalReadDue } from '../goals/read';
 
 /**
  * F265: what they removed, as a read-only signal. The understanding document's tombstones
@@ -85,10 +87,12 @@ export const CONVERSE_SYSTEM = `You are a calm, specific companion the person ta
 First use common sense to decide what their new message is:
 - "question": they are asking you something. Answer it in your first sentence, directly, from what you know. If you don't know, say so plainly in one sentence.
 - "fyi": a journal entry: they are telling you about their day, a thought, a feeling, or sending something. Reply with ONE short sentence that shows you took in what they actually said: specific to it, warm, affirming. Not a summary of it, not advice, not a string of questions (at most one small question, and only if it is the natural thing to say). Never a stock line: never "Got it.", "Kept.", "Noted.", "Okay.", "Thanks for sharing."
+- "want": they state something they want, plan, intend or are aiming for ("I want to...", "I'm planning to...", "my goal is..."). Reflect that want back specifically, in their own words. Up to two short sentences: the want itself, then at most one short question that helps it along (by when, or how much), or a link to one of THEIR GOALS if one plainly matches. Never give them a feeling, motive or reason they didn't state; no flattery, no advice list.
 - "correction": they're saying something you believe about them is wrong.
+SAFETY, before anything else: if the message could touch self-harm, suicide, hurting someone, abuse, or dangerous eating, drugs or medication, it is never a "want" and never a goal. Never ask about steps, plans, methods, means or timing for anything that could be harm, never repeat it back, and ask no question at all. When in doubt, don't treat it as a goal.
 - "chat": anything else (a greeting, small talk, a reply to you). Answer in kind, briefly.
 Always reply with at least one sentence. Rules: at most BUDGET sentences, short, spoken. Never present what they just told you as something you noticed or discovered. Never therapeutic-generic, never flattery. Every sentence that says something about them beyond their new message cites the context numbers it rests on, like [2]; what they just wrote needs no number. Don't bring up anything they didn't ask about unless it truly helps right now.
-Reply with JSON only: {"intent":"fyi|question|correction|chat","sentences":["... [1]"]}`;
+Reply with JSON only: {"intent":"fyi|want|question|correction|chat","sentences":["... [1]"]}`;
 
 /**
  * F358 (16 Nov 2026): "if they ask a question, answer it. But if they just send a journal, send
@@ -111,6 +115,8 @@ export const FYI_SENTENCES = 2;
  * never empty (F358; and the backend stores an empty reply as silence). These make no claim about
  * the person, so they need no evidence and cite nothing. Chosen by the message, so the same line is
  * not what everyone always sees; the writer's own specific sentence is the normal path, this the net.
+ * SHA-114: the true last resort (review of #179, round 3: no own-words retry before it, so nothing of
+ * theirs is ever echoed by code), and every time it is reached a log line of codes (fallbackLogLine) says why.
  */
 const LAST_WORDS: Record<ConverseResult['intent'], string[]> = {
   fyi: [
@@ -166,7 +172,29 @@ type _EverySearchKindIsCitable = SearchHit['kind'] extends CitationKind ? true :
 const _everySearchKindIsCitable: _EverySearchKindIsCitable = true;
 void _everySearchKindIsCitable;
 export interface ContextLine { n: number; kind: CitationKind; id: string; text: string }
-export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; reply: string; cut: Array<{ sentence: string; reason: string }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean; /** Only after a deadline miss: what the model calls still running then cost once they finish (never part of the JSON answer). */ lateCost?: Promise<CostLine[]> }
+/**
+ * SHA-114: the reply's class. `want` (a stated want, goal or intention) is the brain's own: the backend and
+ * app 041 accept four intents, so a want is sent as `fyi` in `intent` and named in `replyClass`.
+ */
+export type ReplyClass = 'fyi' | 'want' | 'question' | 'correction' | 'chat';
+/** Why a sentence was cut, as a code: logged and returned; never the sentence or the guard's claim text. */
+export type CutCode = 'guard' | 'guard_unchecked' | 'style' | 'discovery' | 'removed' | 'stock' | 'label' | 'second_question' | 'budget' | 'plan_question';
+/** How the own-words retry went (SHA-114): kept, cut, or never tried and why. */
+/** Review of #179, round 3: the own-words retry is gone; kept in the log line as `not_applicable` for continuity. */
+export type RetryOutcome = 'kept' | 'cut' | 'unbuildable' | 'not_applicable';
+/**
+ * SHA-114: set whenever the writer's own reply did not survive (or it could not be reached). Codes and
+ * counts only, never their words: `path` is how it got here, `cut` how many of the writer's sentences were
+ * removed, `reasons` the count per code, `retry` how the own-words retry went, `lastLine` whether the fixed
+ * last line was said in the end.
+ */
+export interface FallbackInfo { path: 'no_sentences' | 'all_cut' | 'writer_down'; replyClass: ReplyClass; cut: number; reasons: Partial<Record<CutCode, number>>; retry: RetryOutcome; lastLine: boolean }
+/** The one log line for a fallback (SHA-114). Codes and counts only: nothing they wrote, nothing the writer or guard said. Pure. */
+export function fallbackLogLine(f: FallbackInfo): string {
+  const reasons = Object.entries(f.reasons).map(([k, v]) => `${k}:${v}`).join(',') || 'none';
+  return `[conversation] fallback path=${f.path} class=${f.replyClass} cut=${f.cut} reasons=${reasons} retry=${f.retry} last_line=${f.lastLine}`;
+}
+export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; /** SHA-114: the brain's class, `want` included (intent carries a want as `fyi`). */ replyClass?: ReplyClass; /** SHA-114: only when the writer's own reply did not survive. */ fallback?: FallbackInfo; /** Review of #179, H1: set when the message held risk language and the fixed safety reply (safetyReplyFor) was said. A code only. */ safety?: RiskCode; reply: string; cut: Array<{ sentence: string; reason: string; code?: CutCode }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean; /** Only after a deadline miss: what the model calls still running then cost once they finish (never part of the JSON answer). */ lateCost?: Promise<CostLine[]> }
 
 /**
  * The whole reply finishes inside this, or nothing is saved (review L7). The backend treats a
@@ -258,7 +286,7 @@ export function buildContext(c: UnderstandingContract, hits: Array<SearchHit & {
   return lines.filter(citable).slice(0, 40).map((l, i) => ({ ...l, n: i + 1 }));
 }
 
-export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[] } = {}): Promise<ConverseResult> {
+export async function converse(userId: string, text: string, options: { now?: Date; model?: Model; guard?: GuardModel; db?: typeof supabase; contract?: UnderstandingContract; search?: typeof searchPerson; trustOf?: typeof trustOfItems; correct?: typeof handleCorrection; /** The entry the backend already stored for these words (BR1): no second raw_content row. */ rawContentId?: string; /** Backend request key for explicit linked reply completion. */ clientTurnId?: string; thread?: ThreadRef; threadContext?: ThreadContextReader; /** Tests only: the total deadline (default CONVERSE_DEADLINE_MS). */ deadlineMs?: number; /** Tests only: the tombstones (default: the latest understanding document's `forgotten`). */ tombstones?: ForgottenMark[]; /** Tests only: the goal-read-due mark started after the reply (never awaited by converse). */ onGoalMark?: (marking: Promise<boolean>) => void } = {}): Promise<ConverseResult> {
   const db = options.db ?? supabase;
   const now = options.now ?? new Date();
   const model = options.model ?? ((s, p) => claudeJsonCompletion<Raw>(s, p, replyWriterOptions(config.anthropic.writerModel)));
@@ -329,8 +357,15 @@ export async function converse(userId: string, text: string, options: { now?: Da
     const { data: turnRows } = await db.from('conversation_turns').select('id,role,text,raw_content_id,created_at').eq('user_id', userId).gte('created_at', since).order('created_at').order('id').limit(60);
     turns = (turnRows ?? []) as Turn[];
   }
+  let markDue = false;
   try {
-    return await reply();
+    const answered = await reply();
+    if (markDue && answered.reply) {
+      // Fire and forget (M3): markGoalReadDue swallows its own errors; the catch is belt and braces.
+      const marking = markGoalReadDue(userId, db, now).catch(() => false);
+      options.onGoalMark?.(marking);
+    }
+    return answered;
   } catch (err) {
     // Past the deadline nothing is said: the backend calls the turn silent after its own longer wait (review L7).
     if (err instanceof DeadlineError) {
@@ -346,6 +381,14 @@ export async function converse(userId: string, text: string, options: { now?: Da
   }
 
   async function reply(): Promise<ConverseResult> {
+  // Review of #179, H1: risk language (self-harm, harm to others, abuse) is checked before anything else:
+  // no writer, no want class, no goal mark, no echo, no question back. One fixed calm line that points to
+  // help; the log carries the reason code alone, never their words.
+  const risk = riskIn(text);
+  if (risk) {
+    console.warn(riskLogLine(risk));
+    return save({ intent: 'chat', replyClass: 'chat', safety: risk, reply: safetyReplyFor(risk), cut: [], used: [] });
+  }
   const theyAsked = asks(text);
   // Their message was just saved; it is not context about itself.
   const thisRaw = (raw as { id: string } | null)?.id;
@@ -379,22 +422,37 @@ export async function converse(userId: string, text: string, options: { now?: Da
   } else {
     for (const t of turns) if (t.role === 'person' && t.raw_content_id && t.raw_content_id !== thisRaw && t.text !== text) ctx.push({ n: ctx.length + 1, kind: 'entry', id: t.raw_content_id, text: `(they said today) ${t.text}` });
   }
-  const budget = sentenceBudget(text);
+  // SHA-114: a message that plainly states a want is answered as one even if the writer files it as an entry.
+  const looksLikeWant = statesWant(text);
+  // A want gets two sentences at least, so one cut sentence can't empty it (a 6-word message had a budget of 1).
+  const budget = looksLikeWant ? Math.max(WANT_SENTENCES, sentenceBudget(text)) : sentenceBudget(text);
   const removed = tombstoneBlock(marks);
+  // SHA-114: their goals, as context for a want. Unnumbered (a goal is not a citation the backend can store);
+  // each is also evidence for the guard, so "that's on your goals" can pass, and nothing beyond it.
+  const goalTitles = looksLikeWant ? contract.goals.map((g) => String(g.title ?? '').trim().slice(0, 160)).filter(Boolean).slice(0, 8) : [];
+  const goalsBlock = goalTitles.length ? `\n\nTHEIR GOALS (what they set or said yes to; context for a want, cite no number for these)\n${goalTitles.map((g) => `- ${g}`).join('\n')}` : '';
 
   // The new message is named on its own: turn order in the history can tie, and replying to the wrong one is the worst kind of forgetting.
   // A thread's turns are all before the new message (thread_context reads before its position).
   const earlier = history ? turns : turns.filter((t, i) => personTurnId ? t.id !== personTurnId : !(t.role === 'person' && t.text === text && i === turns.map((x) => x.text).lastIndexOf(text)));
   const heading = history ? 'EARLIER IN THIS THREAD' : 'EARLIER TODAY';
   const newMessage = history && text.length > THREAD_BUDGET.newMessageChars ? `${text.slice(0, THREAD_BUDGET.newMessageChars - 1)}…` : text;
-  const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
+  const prompt = `BUDGET: ${budget} sentence(s)\n\n${heading}\n${earlier.map((t) => `${t.role === 'person' ? 'THEM' : 'YOU'}: ${t.text}`).join('\n') || '(nothing yet)'}\n\nCONTEXT\n${ctx.map((l) => `[${l.n}] ${l.text}`).join('\n') || '(nothing relevant)'}${goalsBlock}${removed.block}\n\nTHEIR NEW MESSAGE, THE ONE TO REPLY TO\n${newMessage}`;
   const out = await inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')).catch((err) => { if (err instanceof DeadlineError) throw err; return inTime(track(model(CONVERSE_SYSTEM, prompt), 'writer')); }).catch((err) => { if (err instanceof DeadlineError) throw err; console.warn(`[conversation] reply failed twice: ${(err as Error).message.slice(0, 200)}`); return null; });
   // The writer could not be reached twice, so what they meant is not known (PR #173 thread): it may be
   // a correction, and nothing was changed. The line claims no action and takes nothing in; it says so.
-  if (!out) return save({ intent: 'chat', reply: WRITER_DOWN, cut: [], used: [] });
-  const intent = (['fyi', 'question', 'correction', 'chat'].includes(String(out.data.intent)) ? out.data.intent : 'chat') as ConverseResult['intent'];
+  if (!out) {
+    const fallback: FallbackInfo = { path: 'writer_down', replyClass: 'chat', cut: 0, reasons: {}, retry: 'not_applicable', lastLine: true };
+    console.warn(fallbackLogLine(fallback));
+    return save({ intent: 'chat', replyClass: 'chat', fallback, reply: WRITER_DOWN, cut: [], used: [] });
+  }
+  const said = String(out.data.intent);
+  let cls: ReplyClass = (['fyi', 'want', 'question', 'correction', 'chat'].includes(said) ? said : 'chat') as ReplyClass;
+  if (looksLikeWant && (cls === 'fyi' || cls === 'chat')) cls = 'want';
+  // The backend and app 041 know four intents: a want travels as an entry (`fyi`), named in replyClass.
+  const intent: ConverseResult['intent'] = cls === 'want' ? 'fyi' : cls;
 
-  if (intent === 'correction') {
+  if (cls === 'correction') {
     // Not raced: a correction that is applied is always echoed, or it never starts (PR #172 review).
     if (deadlineAt - Date.now() < Math.min(CORRECTION_MARGIN_MS, deadlineMs / 8)) throw new DeadlineError();
     const r = await track((options.correct ?? handleCorrection)(userId, text), 'writer');
@@ -403,39 +461,89 @@ export async function converse(userId: string, text: string, options: { now?: Da
       : r.outcome === 'ask_own_words' ? `You wrote "${r.quote}"${r.writtenOn ? ` on ${r.writtenOn}` : ''}. Has that changed, or did I read it wrong?`
       : r.outcome === 'confirm' && r.candidates.length ? `Which did you mean: ${r.candidates.map((c) => `"${c.text}"`).join(', or ')}?` : lastWords('correction', text);
     // The correction's own model call is this turn's spending too.
-    return save({ intent, reply, cut: [], used: [] }, { pastDeadline: true });
+    return save({ intent: 'correction', replyClass: 'correction', reply, cut: [], used: [] }, { pastDeadline: true });
   }
 
   const sentences = (Array.isArray(out.data.sentences) ? out.data.sentences : []).map(String).filter((s) => s.trim()).slice(0, 6);
-  if (!sentences.length) return save({ intent, reply: lastWords(intent, text), cut: [], used: [] });
+  // Review of #179, H1 round 2, defence in depth: the writer's own words are checked too, turned back to first
+  // person ("You want to hang yourself" reads as "i want to hang myself"). A hit means the message held risk
+  // the rules missed: the reply is the fixed safety line, no want, no mark, no question, nothing echoed.
+  const outRisk = sentences.map((s) => riskInReply(s.replace(CITE, ''))).find(Boolean);
+  if (outRisk) {
+    console.warn(riskLogLine(outRisk));
+    return save({ intent: 'chat', replyClass: 'chat', safety: outRisk, reply: safetyReplyFor(outRisk), cut: [], used: [] });
+  }
+  // SHA-114 (F390/F391/F406): a stated want feeds goal discovery. Only a mark that the next daily goal read
+  // is due; never a goal, never a model call here. Review of #179, M3: started after the reply is saved and
+  // never awaited, so it adds nothing to the reply's time; a failure never touches the reply.
+  if (cls === 'want') markDue = true;
+
   const byN = new Map(ctx.map((l) => [l.n, l]));
   // F358: what they just wrote is evidence for a reply to it (their own words, a moment ago). It is
   // never a citation: the reply is already tied to that entry, and forgetting the entry takes the reply.
   const justSaid = `(they just wrote, in their own words) ${newMessage}`;
+  const goalEvidence = cls === 'want' ? goalTitles.map((g) => `(one of their goals) ${g}`) : [];
   // A journal entry gets a line or two back, and at most one question (F358: "no barrage of questions").
-  const limit = intent === 'fyi' ? Math.min(budget, FYI_SENTENCES) : budget;
-  let questions = 0;
-  const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
-  const { results } = await inTime(track(guardSentences(parsed.map((p) => ({ text: p.text, evidence: [...(p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[]), justSaid] })), options.guard, now.toISOString().slice(0, 10)), 'guard'));
+  const limit = cls === 'fyi' ? Math.min(budget, FYI_SENTENCES) : cls === 'want' ? WANT_SENTENCES : budget;
+  const oneQuestion = cls === 'fyi' || cls === 'want';
   // Retro's own turns are not their words. In a thread the new message isn't in the turns yet, so it is added.
   const theirWords = [...turns.filter((t) => t.role === 'person').map((t) => t.text), ...(history ? [text] : [])];
-  const kept: string[] = [], cut: ConverseResult['cut'] = [], used = new Map<string, { kind: string; id: string }>();
-  parsed.forEach((p, i) => {
-    const why = results[i]!.verdict !== 'supported' ? results[i]!.reason : styleIssue(p.text) ?? (restatesAsDiscovery(p.text, theirWords) ? 'restates their own words as a discovery (goal 18)' : null)
-      ?? (removed.gists.some((g) => p.text.toLowerCase().includes(g)) ? 'repeats something they removed (F265)' : null)
-      ?? stockAck(p.text)
-      ?? rawLabelIssue(p.text, contract.patterns.map((x) => x.label))
-      ?? (intent === 'fyi' && /\?\s*$/.test(p.text) && questions >= 1 ? 'a second question back at a journal entry (F358)' : null);
-    if (why) { cut.push({ sentence: p.text, reason: why }); return; }
-    // The budget counts what survives the checks, so a cut sentence never crowds out a good one.
-    if (kept.length >= limit) { cut.push({ sentence: p.text, reason: `over the ${limit}-sentence budget (goal 18)` }); return; }
-    kept.push(p.text);
-    if (/\?\s*$/.test(p.text)) questions += 1;
-    for (const n of p.cites) { const l = byN.get(n); if (l) used.set(`${l.kind}:${l.id}`, { kind: l.kind, id: l.id }); }
-  });
-  // F358: every sentence was cut. The reply is still never empty; the net makes no claim and cites nothing.
-  if (!kept.length) return save({ intent, reply: lastWords(intent, text), cut, used: [] });
-  return save({ intent, reply: kept.join(' '), cut, used: [...used.values()].filter(citable) });
+  const cut: ConverseResult['cut'] = [];
+  // Review of #179, round 3 (M-r3b): any distress in their turn arms the plan-question cut below.
+  const distressed = distressIn(text);
+
+  /** The deterministic checks every sentence passes after the guard, as a code and a reason. */
+  const ruleIssue = (s: string, questionsSoFar: number): { code: CutCode; reason: string } | null => {
+    if (distressed && planQuestion(s)) return { code: 'plan_question', reason: 'a question about steps, plans, means or timing after a distress signal (review of #179, round 3)' };
+    const style = styleIssue(s);
+    if (style) return { code: 'style', reason: style };
+    if (restatesAsDiscovery(s, theirWords)) return { code: 'discovery', reason: 'restates their own words as a discovery (goal 18)' };
+    if (removed.gists.some((g) => s.toLowerCase().includes(g))) return { code: 'removed', reason: 'repeats something they removed (F265)' };
+    const stock = stockAck(s);
+    if (stock) return { code: 'stock', reason: stock };
+    const label = rawLabelIssue(s, contract.patterns.map((x) => x.label));
+    if (label) return { code: 'label', reason: label };
+    if (oneQuestion && /\?\s*$/.test(s) && questionsSoFar >= 1) return { code: 'second_question', reason: 'a second question back at a journal entry (F358)' };
+    return null;
+  };
+
+  const kept: string[] = [], used = new Map<string, { kind: string; id: string }>();
+  if (sentences.length) {
+    const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
+    // Review of #179, H2: for a want, a sentence that is word for word their message (or it turned to "you") is
+    // an echo, decided here in code, and needs no guard call. Everything else goes through the full guard, and
+    // a second-person statement with no claim checked never passes on that alone. The shared guard prompt is
+    // the episodes' own and is not loosened for replies.
+    const echo = parsed.map((p) => cls === 'want' && p.cites.length === 0 && isOwnWordsEcho(p.text, text));
+    const toGuard = parsed.filter((_p, i) => !echo[i]);
+    const checked = toGuard.length ? (await inTime(track(guardSentences(toGuard.map((p) => ({ text: p.text, evidence: [...(p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[]), justSaid, ...goalEvidence] })), options.guard, now.toISOString().slice(0, 10)), 'guard'))).results : [];
+    let g0 = 0;
+    const results = parsed.map((_p, i) => (echo[i] ? null : checked[g0++]!));
+    let questions = 0;
+    parsed.forEach((p, i) => {
+      const g = results[i];
+      const guardIssue = g && g.verdict !== 'supported' ? { code: (g.reason === 'not checked' ? 'guard_unchecked' : 'guard') as CutCode, reason: g.reason } : null;
+      const paraphrase = g && !p.cites.length && uncheckedParaphrase(p.text, g.claims.length, text) ? { code: 'guard' as CutCode, reason: 'a paraphrase of their message the guard found no claim in (review of #179, H2)' } : null;
+      const issue = guardIssue ?? ruleIssue(p.text, questions) ?? paraphrase;
+      if (issue) { cut.push({ sentence: p.text, reason: issue.reason, code: issue.code }); return; }
+      // The budget counts what survives the checks, so a cut sentence never crowds out a good one.
+      if (kept.length >= limit) { cut.push({ sentence: p.text, reason: `over the ${limit}-sentence budget (goal 18)`, code: 'budget' }); return; }
+      kept.push(p.text);
+      if (/\?\s*$/.test(p.text)) questions += 1;
+      for (const n of p.cites) { const l = byN.get(n); if (l) used.set(`${l.kind}:${l.id}`, { kind: l.kind, id: l.id }); }
+    });
+  }
+  if (kept.length) return save({ intent, replyClass: cls, reply: kept.join(' '), cut, used: [...used.values()].filter(citable) });
+
+  // SHA-114: nothing the writer said survived (or it said nothing). Review of #179, round 3: there is no
+  // retry from their own words any more. Any echo of their text can carry risk the rules missed ("You want to
+  // punish yourself."), so the net is a fixed line with no slots: it makes no claim, cites nothing, asks nothing.
+  const reasons: Partial<Record<CutCode, number>> = {};
+  for (const c of cut) if (c.code) reasons[c.code] = (reasons[c.code] ?? 0) + 1;
+  const fallback: FallbackInfo = { path: sentences.length ? 'all_cut' : 'no_sentences', replyClass: cls, cut: cut.length, reasons, retry: 'not_applicable', lastLine: true };
+  console.warn(fallbackLogLine(fallback));
+  // F358: the reply is still never empty.
+  return save({ intent, replyClass: cls, fallback, reply: lastWords(intent, text), cut, used: [] });
   }
 
   /** The answer with what every settled model call cost so far (writer, its retry, the correction's call, the guard). */

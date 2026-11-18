@@ -5,7 +5,7 @@
  */
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readGoals, buildEvidence, buildPrompt, ambientOn, GOAL_READ_SYSTEM, type ReadDeps } from '../src/goals/read';
+import { readGoals, buildEvidence, buildPrompt, ambientOn, markGoalReadDue, GOAL_READ_DUE, GOAL_READ_SYSTEM, type ReadDeps } from '../src/goals/read';
 import { countTokens } from '../src/services/token-budget';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
@@ -431,6 +431,33 @@ test('(n) two runs at once: the one that loses the insert is "already read", sti
   assert.equal(h.recorded.length, 1, 'it paid, so it is recorded');
   assert.equal(await countRows(p.user), 1);
   }
+});
+
+test('SHA-114: a stated want marks the read due: the 20-hour wait drops to 12, never lower; no mark, no change; at most one mark an hour', async () => {
+  const p = await seedPerson('sha114');
+  const h = harness();
+  await readGoals(p.user, h.deps);
+  assert.equal(h.calls.model, 1);
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'new words', $2)`, [p.user, hoursAfter(4).toISOString()]);
+  // No mark: 14 hours after the read is still "read today".
+  assert.equal((await readGoals(p.user, { ...h.deps, now: hoursAfter(14) })).skipped, 'read_today');
+  // The want is marked (once an hour at most).
+  assert.equal(await markGoalReadDue(p.user, supabase, hoursAfter(4)), true);
+  assert.equal(await markGoalReadDue(p.user, supabase, hoursAfter(4.5)), false, 'a second want within the hour adds no mark');
+  const marks = (await db.query<{ n: number; usd: string }>(`SELECT count(*)::int n, coalesce(sum(usd),0)::text usd FROM spend_ledger WHERE user_id = $1 AND kind = $2`, [p.user, GOAL_READ_DUE])).rows[0]!;
+  assert.equal(marks.n, 1);
+  assert.equal(Number(marks.usd), 0, 'the mark costs nothing');
+  // Below the 12-hour floor the mark changes nothing.
+  assert.equal((await readGoals(p.user, { ...h.deps, now: hoursAfter(6) })).skipped, 'read_today');
+  assert.equal(h.calls.model, 1);
+  // From 12 hours on, the marked read goes ahead: one model call, a second version.
+  const due = await readGoals(p.user, { ...h.deps, now: hoursAfter(13) });
+  assert.equal(due.skipped, null);
+  assert.equal(h.calls.model, 2);
+  // The mark is older than that read now: the next one waits the full 20 hours again.
+  await db.query(`INSERT INTO raw_content (user_id, content_type, content, created_at) VALUES ($1, 'journal', 'more words', $2)`, [p.user, hoursAfter(14).toISOString()]);
+  assert.equal((await readGoals(p.user, { ...h.deps, now: hoursAfter(27) })).skipped, 'read_today');
+  assert.equal(h.calls.model, 2);
 });
 
 test('(o) token cap: evidence beyond it is left out of the prompt and of evidence_ids, and a cite of a left-out id is dropped', async () => {
