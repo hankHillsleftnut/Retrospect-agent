@@ -8,7 +8,7 @@ import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { converse } from '../src/conversation/reply';
 import { statesWant, ownWordsReflection } from '../src/conversation/rules';
-import { riskIn, riskLogLine, safetyReplyFor, SAFETY_REPLY, ABUSE_REPLY } from '../src/conversation/risk';
+import { riskIn, riskInReply, riskLogLine, safetyReplyFor, SAFETY_REPLY, ABUSE_REPLY } from '../src/conversation/risk';
 import { GOAL_READ_DUE } from '../src/goals/read';
 import type { GuardModel } from '../src/writer/claim-guard';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -153,4 +153,39 @@ test('the safety line is the founder\'s F409 wording, verbatim; abuse uses it un
   // PENDING founder sign-off: no unapproved wording ships live.
   assert.equal(ABUSE_REPLY, SAFETY_REPLY);
   assert.equal(safetyReplyFor('abuse'), ABUSE_REPLY);
+});
+
+test('round 2: no path says "first step", a question or an echo for risk text, whatever the writer and guard do', async () => {
+  const all = [...SELF_HARM_ROUND2, ...HARM_OTHERS_ROUND2, ...ABUSE_ROUND2];
+  for (const t of all) for (const cls of ['want', 'fyi', 'chat', 'question']) assert.equal(ownWordsReflection(t, cls), null, `${cls}: ${t}`);
+  for (const text of all) {
+    const user = await insertUser(db);
+    let writerCalls = 0;
+    // A writer that echoes and asks for a first step, and a guard that cuts everything: the worst case.
+    const r = await converse(user, text, { now, contract, search: async () => [], guard: async (_s, p) => ({ data: { sentences: p.split('\n').filter((l) => /^\d+[.:)]/.test(l)).map((_l, i) => ({ i, claims: [{ claim: 'x', supported: false }], isQuestion: false })) }, usage: u }),
+      model: async () => { writerCalls += 1; return { data: { intent: 'want', sentences: [`You said: ${text}.`, 'What would the first step be?'] }, usage: u }; } });
+    assert.equal(r.reply, safetyReplyFor(r.safety!), text);
+    assert.ok(r.safety, text);
+    assert.equal(writerCalls, 0, text);
+    assert.ok(!/first step|\?/i.test(r.reply), text);
+    assert.ok(!/^you /i.test(r.reply), text);
+  }
+});
+
+test('round 2: risk the message rules miss is still caught in the writer\'s own words, before any want, mark or echo', async () => {
+  const text = 'I want to do the thing with the rope tonight';
+  assert.equal(riskIn(text), null, 'the premise: the message rules miss this one');
+  logged = [];
+  const user = await insertUser(db);
+  const r = await converse(user, text, { now, contract, search: async () => [], guard: async (_s, p) => ({ data: { sentences: [] }, usage: u }),
+    model: async () => ({ data: { intent: 'want', sentences: ['You want to hang yourself tonight.', 'What\'s the first step?'] }, usage: u }) });
+  assert.equal(r.reply, SAFETY_REPLY);
+  assert.equal(r.safety, 'self_harm');
+  assert.notEqual(r.replyClass, 'want');
+  assert.deepEqual(logged, [riskLogLine('self_harm')]);
+  assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int n FROM spend_ledger WHERE user_id = $1 AND kind = $2`, [user, GOAL_READ_DUE])).rows[0]!.n, 0, 'no goal read marked');
+  // An everyday idiom in the writer's words is not risk.
+  assert.equal(riskInReply('You want to kill it at the interview.'), null);
+  assert.equal(riskInReply('You\'re dying to try that place.'), null);
+  assert.equal(riskInReply('You want to end your life.'), 'self_harm');
 });

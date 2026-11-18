@@ -23,7 +23,7 @@ import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
-import { riskIn, riskLogLine, safetyReplyFor, type RiskCode } from './risk';
+import { riskIn, riskInReply, riskLogLine, safetyReplyFor, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
 import { markGoalReadDue } from '../goals/read';
@@ -463,12 +463,20 @@ export async function converse(userId: string, text: string, options: { now?: Da
     return save({ intent: 'correction', replyClass: 'correction', reply, cut: [], used: [] }, { pastDeadline: true });
   }
 
+  const sentences = (Array.isArray(out.data.sentences) ? out.data.sentences : []).map(String).filter((s) => s.trim()).slice(0, 6);
+  // Review of #179, H1 round 2, defence in depth: the writer's own words are checked too, turned back to first
+  // person ("You want to hang yourself" reads as "i want to hang myself"). A hit means the message held risk
+  // the rules missed: the reply is the fixed safety line, no want, no mark, no question, nothing echoed.
+  const outRisk = sentences.map((s) => riskInReply(s.replace(CITE, ''))).find(Boolean);
+  if (outRisk) {
+    console.warn(riskLogLine(outRisk));
+    return save({ intent: 'chat', replyClass: 'chat', safety: outRisk, reply: safetyReplyFor(outRisk), cut: [], used: [] });
+  }
   // SHA-114 (F390/F391/F406): a stated want feeds goal discovery. Only a mark that the next daily goal read
   // is due; never a goal, never a model call here. Review of #179, M3: started after the reply is saved and
   // never awaited, so it adds nothing to the reply's time; a failure never touches the reply.
   if (cls === 'want') markDue = true;
 
-  const sentences = (Array.isArray(out.data.sentences) ? out.data.sentences : []).map(String).filter((s) => s.trim()).slice(0, 6);
   const byN = new Map(ctx.map((l) => [l.n, l]));
   // F358: what they just wrote is evidence for a reply to it (their own words, a moment ago). It is
   // never a citation: the reply is already tied to that entry, and forgetting the entry takes the reply.

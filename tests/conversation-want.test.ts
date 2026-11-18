@@ -129,6 +129,7 @@ test('the guard removes every sentence: the own-words retry is the reply, and th
   const g = cutThenPass();
   const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: g.guard, model: writer('fyi', ['That\'s an exciting step for you, now that Retro is taking shape.']) });
   assert.equal(r.reply, 'You want to raise money soon.');
+  assert.ok(!/\?|first step/i.test(r.reply), 'the retry asks nothing (review of #179, H1 round 2)');
   assert.equal(g.calls(), 1, 'the retry is an exact echo, decided in code: no second guard call (review of #179, H2)');
   assert.deepEqual(r.used, [], 'the retry cites nothing');
   assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'kept', lastLine: false });

@@ -186,3 +186,17 @@ export function riskIn(message: string): RiskCode | null {
 export function riskLogLine(code: RiskCode): string {
   return `[conversation] safety reply reason=${code}`;
 }
+
+/**
+ * Review of #179, H1 round 2: the same rules over a sentence Retro would say, turned back to first person
+ * ("you"/"your"/"yourself" to "i"/"my"/"myself"), so a writer echo of risk the message rules missed ("You want
+ * to hang yourself.") is caught on the way out. Pure; a code only.
+ */
+export function riskInReply(sentence: string): RiskCode | null {
+  const first = sentence
+    .replace(/[‘’]/g, '\'')
+    .replace(/\byourself\b/gi, 'myself').replace(/\byou're\b/gi, 'i am').replace(/\byou are\b/gi, 'i am')
+    .replace(/\byou've\b/gi, 'i have').replace(/\byou'll\b/gi, 'i will').replace(/\byou'd\b/gi, 'i would')
+    .replace(/\byour\b/gi, 'my').replace(/\byours\b/gi, 'mine').replace(/\byou were\b/gi, 'i was').replace(/\byou\b/gi, 'i');
+  return riskIn(first);
+}
