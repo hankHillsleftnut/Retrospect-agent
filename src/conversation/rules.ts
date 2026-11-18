@@ -3,6 +3,8 @@
  * See approach-calibration.md, goal 18.
  */
 
+import { riskIn } from './risk';
+
 // Crude stemming so "stayed" and "staying" count as the same word.
 const stem = (w: string) => w.replace(/(ing|ed|es|s)$/, '');
 const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !STOP.has(w)).map(stem);
@@ -64,6 +66,8 @@ const WANT = /\b(?:i|i'm|im)\s+(?:really\s+|still\s+|also\s+|just\s+)?(?:want|wa
 export function statesWant(message: string): boolean {
   const t = message.replace(/[‘’]/g, '\'').trim();
   if (!t || /\?/.test(t)) return false;
+  // Risk language is never a want (review of #179, H1): no want class, no goal mark, no echo.
+  if (riskIn(t)) return false;
   return WANT.test(t);
 }
 
@@ -88,6 +92,8 @@ export const WANT_REFLECTION_QUESTION = 'What would the first step be?';
  */
 export function ownWordsReflection(message: string, replyClass: string): string[] | null {
   if (replyClass === 'question' || replyClass === 'correction') return null;
+  // Risk language is never echoed back, and never gets a "first step" question (review of #179, H1).
+  if (riskIn(message)) return null;
   const t = message.replace(/[‘’]/g, '\'').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '').trim();
   if (!t || /[?\n]/.test(t) || /[.!;:]\s+\S/.test(t) || /["“”]/.test(t)) return null;
   const tokens = t.split(' ');
