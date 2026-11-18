@@ -85,13 +85,15 @@ export const REFLECTION_MAX_WORDS = 30;
 export const WANT_REFLECTION_QUESTION = 'What would the first step be?';
 
 /**
- * SHA-114: the retry before the fixed last line. Their own sentence, turned to "you", word for word: no
- * paraphrase, no added feeling, motive or claim, so the claim guard finds nothing in it beyond what they
- * just wrote (it is still checked, like every sentence). A want gets one plain question after it. Null when
- * it can't be built safely: not one short first-person sentence, a question, or "you"/"we" in it. Pure.
+ * SHA-114: the retry before the fixed last line, for a want only (review of #179, M1). Their own sentence,
+ * turned to "you", word for word: no paraphrase, no added feeling, motive or claim (an exact echo, see
+ * isOwnWordsEcho), then one plain fixed question. Null when it can't be built safely: not a want, risk
+ * language, not one short first-person sentence, a question, or "you"/"we" in it. Pure.
  */
 export function ownWordsReflection(message: string, replyClass: string): string[] | null {
-  if (replyClass === 'question' || replyClass === 'correction') return null;
+  // Review of #179, M1: only a want is reflected. A journal entry or chat is never echoed back ("You hate
+  // yourself.", "You need to sleep."): F358 says a journal reply is not a summary of it.
+  if (replyClass !== 'want') return null;
   // Risk language is never echoed back, and never gets a "first step" question (review of #179, H1).
   if (riskIn(message)) return null;
   const t = message.replace(/[‘’]/g, '\'').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '').trim();
@@ -103,7 +105,7 @@ export function ownWordsReflection(message: string, replyClass: string): string[
   if (tokens.some((w) => UNSWAPPABLE.has(bare(w)))) return null;
   const out = swapPerson(tokens);
   const sentence = `${out.join(' ').replace(/^./, (c) => c.toUpperCase()).replace(/[,;:\-–—]+$/, '')}.`;
-  return replyClass === 'want' ? [sentence, WANT_REFLECTION_QUESTION] : [sentence];
+  return [sentence, WANT_REFLECTION_QUESTION];
 }
 
 /** Their words turned to "you", word for word (SWAP, and AFTER_I after an "I"). Pure. */

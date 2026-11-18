@@ -141,13 +141,15 @@ test('no sentences, and a message the retry can\'t be built from: the net, logge
   }
 });
 
-test('a plain first-person entry with nothing surviving gets its own words back, not the canned line', async () => {
-  const user = await insertUser(db);
-  const g = cutThenPass();
-  const r = await converse(user, 'I finally told my sister about the move.', { now, contract, search: async () => [], guard: g.guard, model: writer('fyi', ['That must have felt like a relief.']) });
-  assert.equal(r.replyClass, 'fyi');
-  assert.equal(r.reply, 'You finally told your sister about the move.');
-  assert.equal(r.fallback?.retry, 'kept');
+test('review of #179, M1: a journal entry or chat is never echoed back; with nothing surviving it gets the net', async () => {
+  for (const [text, intent] of [['I finally told my sister about the move.', 'fyi'], ['I hate myself', 'fyi'], ['I need to sleep', 'chat'], ['I cheated on my wife last night', 'fyi']] as const) {
+    const user = await insertUser(db);
+    const r = await converse(user, text, { now, contract, search: async () => [], guard: unsupported, model: writer(intent, ['That must have felt like a relief.']) });
+    assert.equal(r.replyClass, intent, text);
+    assert.equal(r.reply, lastWords(intent, text), text);
+    assert.ok(!/^you /i.test(r.reply), text);
+    assert.equal(r.fallback?.retry, 'unbuildable');
+  }
 });
 
 test('the writer down: WRITER_DOWN, logged as a fallback, no retry', async () => {
@@ -244,8 +246,10 @@ test('statesWant and ownWordsReflection: conservative, word for word', () => {
   for (const t of ['Had lunch with Maya', 'Do I want to raise money soon?', 'I\'m going to bed', 'I need to buy milk', 'They want to meet Tuesday', 'I wanted coffee'])
     assert.equal(statesWant(t), false, t);
   assert.deepEqual(ownWordsReflection(RAISE, 'want'), ['You want to raise money soon.', WANT_REFLECTION_QUESTION]);
-  assert.deepEqual(ownWordsReflection('I\'m tired today.', 'fyi'), ['You\'re tired today.']);
-  assert.deepEqual(ownWordsReflection('I am done with the deck and I was up late', 'chat'), ['You are done with the deck and you were up late.']);
+  assert.deepEqual(ownWordsReflection('I am planning to finish the deck and I was up late', 'want'), ['You are planning to finish the deck and you were up late.', WANT_REFLECTION_QUESTION]);
+  // M1: only a want is reflected.
+  assert.equal(ownWordsReflection('I\'m tired today.', 'fyi'), null);
+  assert.equal(ownWordsReflection('I hate myself', 'chat'), null);
   for (const [t, cls] of [
     ['Had lunch with Maya', 'fyi'], // not first person
     ['I want you to remind me', 'want'], // talks to Retro
