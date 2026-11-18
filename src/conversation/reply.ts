@@ -22,7 +22,7 @@ import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
-import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, WANT_SENTENCES } from './rules';
+import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES, WANT_REFLECTION_QUESTION } from './rules';
 import { riskIn, riskLogLine, SAFETY_REPLY, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
@@ -179,7 +179,7 @@ export type ReplyClass = 'fyi' | 'want' | 'question' | 'correction' | 'chat';
 /** Why a sentence was cut, as a code: logged and returned; never the sentence or the guard's claim text. */
 export type CutCode = 'guard' | 'guard_unchecked' | 'style' | 'discovery' | 'removed' | 'stock' | 'label' | 'second_question' | 'budget';
 /** How the own-words retry went (SHA-114): kept, cut, or never tried and why. */
-export type RetryOutcome = 'kept' | 'cut' | 'unbuildable' | 'not_applicable' | 'no_time' | 'guard_error';
+export type RetryOutcome = 'kept' | 'cut' | 'unbuildable' | 'not_applicable';
 /**
  * SHA-114: set whenever the writer's own reply did not survive (or it could not be reached). Codes and
  * counts only, never their words: `path` is how it got here, `cut` how many of the writer's sentences were
@@ -192,8 +192,6 @@ export function fallbackLogLine(f: FallbackInfo): string {
   const reasons = Object.entries(f.reasons).map(([k, v]) => `${k}:${v}`).join(',') || 'none';
   return `[conversation] fallback path=${f.path} class=${f.replyClass} cut=${f.cut} reasons=${reasons} retry=${f.retry} last_line=${f.lastLine}`;
 }
-/** A retry needs this much time left (or an eighth of a shorter deadline): one guard call. */
-export const RETRY_MARGIN_MS = 20_000;
 export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; /** SHA-114: the brain's class, `want` included (intent carries a want as `fyi`). */ replyClass?: ReplyClass; /** SHA-114: only when the writer's own reply did not survive. */ fallback?: FallbackInfo; /** Review of #179, H1: set when the message held risk language and the fixed SAFETY_REPLY was said. A code only. */ safety?: RiskCode; reply: string; cut: Array<{ sentence: string; reason: string; code?: CutCode }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean; /** Only after a deadline miss: what the model calls still running then cost once they finish (never part of the JSON answer). */ lateCost?: Promise<CostLine[]> }
 
 /**
@@ -491,11 +489,21 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const kept: string[] = [], used = new Map<string, { kind: string; id: string }>();
   if (sentences.length) {
     const parsed = sentences.map((s) => ({ s, cites: [...s.matchAll(CITE)].map((m) => Number(m[1])), text: s.replace(CITE, '').replace(/\s+([.,;!?])/g, '$1').trim() }));
-    const { results } = await inTime(track(guardSentences(parsed.map((p) => ({ text: p.text, evidence: [...(p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[]), justSaid, ...goalEvidence] })), options.guard, now.toISOString().slice(0, 10)), 'guard'));
+    // Review of #179, H2: for a want, a sentence that is word for word their message (or it turned to "you") is
+    // an echo, decided here in code, and needs no guard call. Everything else goes through the full guard, and
+    // a second-person statement with no claim checked never passes on that alone. The shared guard prompt is
+    // the episodes' own and is not loosened for replies.
+    const echo = parsed.map((p) => cls === 'want' && p.cites.length === 0 && isOwnWordsEcho(p.text, text));
+    const toGuard = parsed.filter((_p, i) => !echo[i]);
+    const checked = toGuard.length ? (await inTime(track(guardSentences(toGuard.map((p) => ({ text: p.text, evidence: [...(p.cites.map((n) => byN.get(n)?.text).filter(Boolean) as string[]), justSaid, ...goalEvidence] })), options.guard, now.toISOString().slice(0, 10)), 'guard'))).results : [];
+    let g0 = 0;
+    const results = parsed.map((_p, i) => (echo[i] ? null : checked[g0++]!));
     let questions = 0;
     parsed.forEach((p, i) => {
-      const g = results[i]!;
-      const issue = g.verdict !== 'supported' ? { code: (g.reason === 'not checked' ? 'guard_unchecked' : 'guard') as CutCode, reason: g.reason } : ruleIssue(p.text, questions);
+      const g = results[i];
+      const guardIssue = g && g.verdict !== 'supported' ? { code: (g.reason === 'not checked' ? 'guard_unchecked' : 'guard') as CutCode, reason: g.reason } : null;
+      const paraphrase = g && !p.cites.length && uncheckedParaphrase(p.text, g.claims.length, text) ? { code: 'guard' as CutCode, reason: 'a paraphrase of their message the guard found no claim in (review of #179, H2)' } : null;
+      const issue = guardIssue ?? ruleIssue(p.text, questions) ?? paraphrase;
       if (issue) { cut.push({ sentence: p.text, reason: issue.reason, code: issue.code }); return; }
       // The budget counts what survives the checks, so a cut sentence never crowds out a good one.
       if (kept.length >= limit) { cut.push({ sentence: p.text, reason: `over the ${limit}-sentence budget (goal 18)`, code: 'budget' }); return; }
@@ -522,18 +530,14 @@ export async function converse(userId: string, text: string, options: { now?: Da
   async function retryOwnWords(): Promise<{ kept: string[]; outcome: RetryOutcome }> {
     const built = ownWordsReflection(text, cls);
     if (!built) return { kept: [], outcome: cls === 'question' ? 'not_applicable' : 'unbuildable' };
-    if (deadlineAt - Date.now() < Math.min(RETRY_MARGIN_MS, deadlineMs / 8)) return { kept: [], outcome: 'no_time' };
-    let checked: Awaited<ReturnType<typeof guardSentences>>;
-    try {
-      checked = await inTime(track(guardSentences(built.map((s) => ({ text: s, evidence: [justSaid] })), options.guard, now.toISOString().slice(0, 10)), 'guard'));
-    } catch (err) {
-      if (err instanceof DeadlineError) throw err;
-      return { kept: [], outcome: 'guard_error' };
-    }
+    // Review of #179, H2: the reflection is their message turned to "you" word for word, an echo by
+    // construction (isOwnWordsEcho, checked again here), and the one question is a fixed line of code. Neither
+    // needs a guard call; anything that is not an exact echo or that fixed line is never said here.
+    if (!built.every((s) => s === WANT_REFLECTION_QUESTION || isOwnWordsEcho(s, text))) return { kept: [], outcome: 'cut' };
     const ok: string[] = [];
     let questions = 0;
-    built.forEach((s, i) => {
-      if (checked.results[i]?.verdict !== 'supported' || ruleIssue(s, questions)) return;
+    built.forEach((s) => {
+      if (ruleIssue(s, questions)) return;
       // A question alone is not a reply to a want: it only goes with the reflection before it.
       if (/\?\s*$/.test(s) && !ok.length) return;
       ok.push(s);

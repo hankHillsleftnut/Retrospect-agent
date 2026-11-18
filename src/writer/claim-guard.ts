@@ -21,11 +21,10 @@ export interface ClaimJudgement { claim: string; supported: boolean }
 export interface SentenceJudgement { claims: ClaimJudgement[]; isQuestion: boolean }
 export interface GuardResult { verdict: 'supported' | 'unsupported'; reason: string; claims: ClaimJudgement[] }
 
-export const GUARD_SYSTEM = `You check sentences from a personal audio episode, or from a short reply to something the person just wrote, against the evidence given for each.
+export const GUARD_SYSTEM = `You check sentences from a personal audio episode against the evidence given for each.
 For each sentence:
 1. List only the VERIFIABLE claims it makes about the person (things they did, said, have, or how often). Ignore figurative language, opinions about the world, and the speaker's own musing.
    A claim about the person's feelings, motives or relationships counts as a claim too.
-   A sentence that only repeats, in second person, what the evidence says they just wrote, or only asks about it, adds no claim beyond that evidence.
    If the sentence is a question or a musing ("I wonder whether..."), list only what it takes for granted as true.
 2. For each claim: supported = true only if the evidence states it or plainly entails it. Counting and recency must match. A guess by an automated sender about the person is not evidence.
 3. isQuestion = true if the sentence is phrased as a question or an explicit wondering.

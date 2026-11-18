@@ -101,15 +101,56 @@ export function ownWordsReflection(message: string, replyClass: string): string[
   const bare = (w: string) => w.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
   if (!['i', 'i\'m', 'i\'ve', 'i\'ll', 'i\'d'].includes(bare(tokens[0]!))) return null;
   if (tokens.some((w) => UNSWAPPABLE.has(bare(w)))) return null;
+  const out = swapPerson(tokens);
+  const sentence = `${out.join(' ').replace(/^./, (c) => c.toUpperCase()).replace(/[,;:\-–—]+$/, '')}.`;
+  return replyClass === 'want' ? [sentence, WANT_REFLECTION_QUESTION] : [sentence];
+}
+
+/** Their words turned to "you", word for word (SWAP, and AFTER_I after an "I"). Pure. */
+function swapPerson(tokens: string[]): string[] {
+  const bare = (w: string) => w.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
   let prevI = false;
-  const out = tokens.map((w) => {
+  return tokens.map((w) => {
     const b = bare(w);
     const swapped = SWAP[b] ?? (prevI ? AFTER_I[b] : undefined);
     prevI = b === 'i';
     return swapped ? w.replace(new RegExp(b.replace(/'/g, '\''), 'i'), swapped) : w;
   });
-  const sentence = `${out.join(' ').replace(/^./, (c) => c.toUpperCase()).replace(/[,;:\-–—]+$/, '')}.`;
-  return replyClass === 'want' ? [sentence, WANT_REFLECTION_QUESTION] : [sentence];
+}
+
+const plain = (s: string) => ` ${s.toLowerCase().replace(/[‘’]/g, '\'').replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
+
+/**
+ * Review of #179, H2: the reply path's only echo tolerance, and it is deterministic. A sentence counts as an
+ * echo of their message when its words (case and punctuation aside) are an exact run of the message's words,
+ * or of the message turned to "you" word for word (swapPerson; only when the message has no "you"/"we" in
+ * it, so the swap is unambiguous). At least two words. Anything paraphrased is not an echo and goes through
+ * the full claim guard. Risk text is never an echo. Pure.
+ */
+export function isOwnWordsEcho(sentence: string, message: string): boolean {
+  if (riskIn(message) || riskIn(sentence)) return false;
+  const s = plain(sentence);
+  if (s.trim().split(' ').filter(Boolean).length < 2) return false;
+  if (plain(message).includes(s)) return true;
+  const tokens = message.replace(/[‘’]/g, '\'').replace(/\s+/g, ' ').trim().split(' ');
+  const bare = (w: string) => w.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+  if (tokens.some((w) => UNSWAPPABLE.has(bare(w)))) return false;
+  return plain(swapPerson(tokens).join(' ')).includes(s);
+}
+
+/**
+ * Review of #179, H2: zero claims never auto-pass a paraphrase. A stated sentence in second person ("You ...")
+ * whose content words are mostly their message's, yet in which the guard found no claim at all, is a
+ * paraphrase of what they wrote that it did not check (an exact echo is isOwnWordsEcho and never gets here),
+ * so in a reply it does not pass on that alone. Questions keep the guard's own presupposition rule. Pure.
+ */
+export function uncheckedParaphrase(sentence: string, claims: number, message: string): boolean {
+  if (claims > 0 || /\?\s*$/.test(sentence.trim())) return false;
+  if (!/\b(?:you|your|you're|you've|you'll|you'd|yours|yourself)\b/i.test(sentence.replace(/[‘’]/g, '\''))) return false;
+  const mine = words(sentence);
+  if (mine.length < 2) return false;
+  const theirs = new Set(words(message));
+  return mine.filter((w) => theirs.has(w)).length / mine.length >= 0.5;
 }
 
 /** A want gets at least two sentences, so one cut sentence never empties it (SHA-114); still bounded. */

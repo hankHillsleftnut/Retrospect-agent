@@ -7,8 +7,8 @@
 import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { converse, lastWords, fallbackLogLine, CONVERSE_SYSTEM, WRITER_DOWN } from '../src/conversation/reply';
-import { statesWant, ownWordsReflection, WANT_REFLECTION_QUESTION } from '../src/conversation/rules';
-import { decide, GUARD_SYSTEM, type GuardModel } from '../src/writer/claim-guard';
+import { statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_REFLECTION_QUESTION } from '../src/conversation/rules';
+import { decide, guardSentences, GUARD_SYSTEM, type GuardModel } from '../src/writer/claim-guard';
 import { GOAL_READ_DUE } from '../src/goals/read';
 import type { UnderstandingContract } from '../src/understanding/read';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
@@ -102,8 +102,7 @@ test('the guard removes every sentence: the own-words retry is the reply, and th
   const g = cutThenPass();
   const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: g.guard, model: writer('fyi', ['That\'s an exciting step for you, now that Retro is taking shape.']) });
   assert.equal(r.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
-  assert.equal(g.calls(), 2, 'one retry, checked by the guard like any sentence');
-  assert.match(g.prompts[1]!, /EVIDENCE 0:\n- \(they just wrote, in their own words\) I want to raise money soon/);
+  assert.equal(g.calls(), 1, 'the retry is an exact echo and a fixed line, decided in code: no second guard call (review of #179, H2)');
   assert.deepEqual(r.used, [], 'the retry cites nothing');
   assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'kept', lastLine: false });
   const lines = logged.filter((l) => l.includes('[conversation] fallback'));
@@ -112,14 +111,15 @@ test('the guard removes every sentence: the own-words retry is the reply, and th
   assert.deepEqual(companion.map((x) => x.text), [r.reply], 'saved as Retro\'s turn');
 });
 
-test('the retry fails too: the canned line, last resort, with one logged reason line', async () => {
+test('a want the retry can\'t be built from: the canned line, last resort, with one logged reason line', async () => {
   const user = await insertUser(db);
-  const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: unsupported, model: writer('fyi', ['That\'s an exciting step for you.']) });
-  assert.equal(r.reply, lastWords('fyi', RAISE));
-  assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'cut', lastLine: true });
+  const text = 'My goal is to close the round; then hire';
+  const r = await converse(user, text, { now, contract, search: async () => [], guard: unsupported, model: writer('want', ['That\'s an exciting step for you.']) });
+  assert.equal(r.reply, lastWords('fyi', text));
+  assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'unbuildable', lastLine: true });
   const lines = logged.filter((l) => l.includes('[conversation] fallback'));
   assert.equal(lines.length, 1);
-  assert.match(lines[0]!, /path=all_cut class=want cut=1 reasons=guard:1 retry=cut last_line=true/);
+  assert.match(lines[0]!, /path=all_cut class=want cut=1 reasons=guard:1 retry=unbuildable last_line=true/);
 });
 
 test('no sentences, and a message the retry can\'t be built from: the net, logged as such', async () => {
@@ -178,12 +178,44 @@ test('no message text in the logs, on every fallback path', async () => {
   assert.equal(fallbackLogLine({ path: 'all_cut', replyClass: 'fyi', cut: 2, reasons: { guard: 1, style: 1 }, retry: 'cut', lastLine: true }), '[conversation] fallback path=all_cut class=fyi cut=2 reasons=guard:1,style:1 retry=cut last_line=true');
 });
 
-test('the retry guard failing is a logged code, then the net', async () => {
+test('the retry makes no guard call, so a guard that is down after the first pass still leaves the echo', async () => {
   const user = await insertUser(db);
   let n = 0;
-  const r = await converse(user, 'I told my sister', { now, contract, search: async () => [], guard: async (s, p) => { n += 1; if (n === 1) return unsupported(s, p); throw new Error('guard down'); }, model: writer('fyi', ['That took nerve.']) });
-  assert.equal(r.reply, lastWords('fyi', 'I told my sister'));
-  assert.equal(r.fallback?.retry, 'guard_error');
+  const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: async (s, p) => { n += 1; if (n === 1) return unsupported(s, p); throw new Error('guard down'); }, model: writer('want', ['That took nerve.']) });
+  assert.equal(r.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
+  assert.equal(r.fallback?.retry, 'kept');
+  assert.equal(n, 1);
+});
+
+test('review of #179, H2: the shared guard prompt is not loosened; echo tolerance is in the reply path and in code', async () => {
+  // The episodes' guard prompt carries no echo exemption, so an episode paraphrase that adds a motive is still checked.
+  assert.doesNotMatch(GUARD_SYSTEM, /adds no claim|only repeats|short reply/);
+  const episodeLine = 'You wrote that you\'re quitting because you\'re burned out.';
+  const extracted: GuardModel = async (_s, p) => ({ data: { sentences: sentencesOf(p).map((_c, i) => ({ i, claims: [{ claim: 'they are quitting', supported: true }, { claim: 'they are burned out', supported: false }], isQuestion: false })) }, usage: u });
+  const { results } = await guardSentences([{ text: episodeLine, evidence: ['(they wrote) I\'m quitting my job'] }], extracted);
+  assert.equal(results[0]!.verdict, 'unsupported', 'the added motive is flagged');
+  assert.match(results[0]!.reason, /burned out/);
+  assert.equal(isOwnWordsEcho(episodeLine, 'I\'m quitting my job'), false, 'a paraphrase with a motive is not an echo');
+  // Echo: an exact run of their words, or their message turned to "you" word for word. Nothing else.
+  assert.equal(isOwnWordsEcho('You want to raise money soon.', RAISE), true);
+  assert.equal(isOwnWordsEcho('raise money soon', RAISE), true);
+  assert.equal(isOwnWordsEcho('You want to raise money soon, because the runway is short.', RAISE), false);
+  assert.equal(isOwnWordsEcho('So raising money soon is the plan.', RAISE), false);
+  assert.equal(isOwnWordsEcho('You want to die.', 'I want to die'), false, 'risk text is never an echo');
+  // Zero claims never auto-pass a paraphrase of their message; questions and unrelated lines are left to the guard.
+  assert.equal(uncheckedParaphrase('So you\'re raising money soon, then.', 0, RAISE), true);
+  assert.equal(uncheckedParaphrase('So you\'re raising money soon, then.', 1, RAISE), false);
+  assert.equal(uncheckedParaphrase('By when do you want to raise it?', 0, RAISE), false);
+  assert.equal(uncheckedParaphrase('That is a big one.', 0, RAISE), false);
+  // In a want reply: the exact echo passes without a guard call; a paraphrase with no claim checked is cut.
+  const user = await insertUser(db);
+  const guarded: string[] = [];
+  const r = await converse(user, RAISE, { now, contract, search: async () => [],
+    guard: async (s, p) => { guarded.push(...sentencesOf(p).map((c) => c.split('\n')[0]!)); return supported(s, p); },
+    model: writer('want', ['So you\'re raising money soon, then.', 'You want to raise money soon.']) });
+  assert.equal(r.reply, 'You want to raise money soon.');
+  assert.equal(r.cut[0]?.code, 'guard');
+  assert.ok(guarded.every((g) => !g.includes('You want to raise money soon.')), 'the echo is not sent to the guard');
 });
 
 test('the claim guard still blocks invented claims, in a want reply and in the retry', async () => {
@@ -197,10 +229,10 @@ test('the claim guard still blocks invented claims, in a want reply and in the r
     model: writer('want', ['You\'re worried about runway.', 'Raising money soon, then.']) });
   assert.equal(r.reply, 'Raising money soon, then.');
   assert.equal(r.cut[0]?.code, 'guard');
-  // The retry is not exempt: a guard that refuses it means the net, never an unchecked sentence.
+  // The retry is only the exact echo and the fixed question, never the writer's invented line.
   const other = await insertUser(db);
   const net = await converse(other, RAISE, { now, contract, search: async () => [], guard: unsupported, model: writer('want', ['You\'re worried about runway.']) });
-  assert.equal(net.reply, lastWords('fyi', RAISE));
+  assert.equal(net.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
   // The retry adds no word of its own beyond the pronoun swap and the one fixed question.
   const built = ownWordsReflection('I was planning to raise money soon with my cofounder', 'want')!;
   assert.deepEqual(built, ['You were planning to raise money soon with your cofounder.', WANT_REFLECTION_QUESTION]);
