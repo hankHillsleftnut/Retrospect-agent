@@ -22,7 +22,7 @@ import { guardSentences, type GuardModel } from '../writer/claim-guard';
 import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
-import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES, WANT_REFLECTION_QUESTION } from './rules';
+import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
 import { riskIn, riskLogLine, SAFETY_REPLY, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
@@ -539,18 +539,10 @@ export async function converse(userId: string, text: string, options: { now?: Da
     const built = ownWordsReflection(text, cls);
     if (!built) return { kept: [], outcome: cls === 'question' ? 'not_applicable' : 'unbuildable' };
     // Review of #179, H2: the reflection is their message turned to "you" word for word, an echo by
-    // construction (isOwnWordsEcho, checked again here), and the one question is a fixed line of code. Neither
-    // needs a guard call; anything that is not an exact echo or that fixed line is never said here.
-    if (!built.every((s) => s === WANT_REFLECTION_QUESTION || isOwnWordsEcho(s, text))) return { kept: [], outcome: 'cut' };
-    const ok: string[] = [];
-    let questions = 0;
-    built.forEach((s) => {
-      if (ruleIssue(s, questions)) return;
-      // A question alone is not a reply to a want: it only goes with the reflection before it.
-      if (/\?\s*$/.test(s) && !ok.length) return;
-      ok.push(s);
-      if (/\?\s*$/.test(s)) questions += 1;
-    });
+    // construction (isOwnWordsEcho, checked again here), so it needs no guard call. H1 round 2: the retry
+    // never asks anything; a question here is cut, so no fixed question can follow an echo.
+    if (!built.every((s) => isOwnWordsEcho(s, text) && !/\?/.test(s) && !riskIn(s))) return { kept: [], outcome: 'cut' };
+    const ok = built.filter((s) => !ruleIssue(s, 0));
     return { kept: ok, outcome: ok.length ? 'kept' : 'cut' };
   }
   }

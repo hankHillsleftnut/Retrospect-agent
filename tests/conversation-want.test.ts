@@ -7,7 +7,7 @@
 import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { converse, lastWords, fallbackLogLine, CONVERSE_SYSTEM, WRITER_DOWN } from '../src/conversation/reply';
-import { statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_REFLECTION_QUESTION } from '../src/conversation/rules';
+import { statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase } from '../src/conversation/rules';
 import { decide, guardSentences, GUARD_SYSTEM, type GuardModel } from '../src/writer/claim-guard';
 import { GOAL_READ_DUE } from '../src/goals/read';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -124,8 +124,8 @@ test('the guard removes every sentence: the own-words retry is the reply, and th
   const user = await insertUser(db);
   const g = cutThenPass();
   const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: g.guard, model: writer('fyi', ['That\'s an exciting step for you, now that Retro is taking shape.']) });
-  assert.equal(r.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
-  assert.equal(g.calls(), 1, 'the retry is an exact echo and a fixed line, decided in code: no second guard call (review of #179, H2)');
+  assert.equal(r.reply, 'You want to raise money soon.');
+  assert.equal(g.calls(), 1, 'the retry is an exact echo, decided in code: no second guard call (review of #179, H2)');
   assert.deepEqual(r.used, [], 'the retry cites nothing');
   assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'kept', lastLine: false });
   const lines = logged.filter((l) => l.includes('[conversation] fallback'));
@@ -207,7 +207,7 @@ test('the retry makes no guard call, so a guard that is down after the first pas
   const user = await insertUser(db);
   let n = 0;
   const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: async (s, p) => { n += 1; if (n === 1) return unsupported(s, p); throw new Error('guard down'); }, model: writer('want', ['That took nerve.']) });
-  assert.equal(r.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
+  assert.equal(r.reply, 'You want to raise money soon.');
   assert.equal(r.fallback?.retry, 'kept');
   assert.equal(n, 1);
 });
@@ -254,13 +254,13 @@ test('the claim guard still blocks invented claims, in a want reply and in the r
     model: writer('want', ['You\'re worried about runway.', 'Raising money soon, then.']) });
   assert.equal(r.reply, 'Raising money soon, then.');
   assert.equal(r.cut[0]?.code, 'guard');
-  // The retry is only the exact echo and the fixed question, never the writer's invented line.
+  // The retry is only the exact echo, with no question (review of #179, H1 round 2), never the writer's invented line.
   const other = await insertUser(db);
   const net = await converse(other, RAISE, { now, contract, search: async () => [], guard: unsupported, model: writer('want', ['You\'re worried about runway.']) });
-  assert.equal(net.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
-  // The retry adds no word of its own beyond the pronoun swap and the one fixed question.
+  assert.equal(net.reply, 'You want to raise money soon.');
+  // The retry adds no word of its own beyond the pronoun swap, and asks nothing.
   const built = ownWordsReflection('I was planning to raise money soon with my cofounder', 'want')!;
-  assert.deepEqual(built, ['You were planning to raise money soon with your cofounder.', WANT_REFLECTION_QUESTION]);
+  assert.deepEqual(built, ['You were planning to raise money soon with your cofounder.']);
 });
 
 test('statesWant and ownWordsReflection: conservative, word for word', () => {
@@ -272,8 +272,8 @@ test('statesWant and ownWordsReflection: conservative, word for word', () => {
   for (const t of ['Do I want to move', 'Should I want to stay', 'Maybe I want to move', 'If I want to sleep I need quiet', 'She said I want to quit', 'He thinks I want to leave', 'My wife wants to move',
     'I don\'t want to go', 'I want to never see her again', 'I\'d like to not talk about it', 'i hope to close the round by Christmas', 'I hope to never see her again', 'I just want to disappear'])
     assert.equal(statesWant(t), false, t);
-  assert.deepEqual(ownWordsReflection(RAISE, 'want'), ['You want to raise money soon.', WANT_REFLECTION_QUESTION]);
-  assert.deepEqual(ownWordsReflection('I am planning to finish the deck and I was up late', 'want'), ['You are planning to finish the deck and you were up late.', WANT_REFLECTION_QUESTION]);
+  assert.deepEqual(ownWordsReflection(RAISE, 'want'), ['You want to raise money soon.']);
+  assert.deepEqual(ownWordsReflection('I am planning to finish the deck and I was up late', 'want'), ['You are planning to finish the deck and you were up late.']);
   // M1: only a want is reflected.
   assert.equal(ownWordsReflection('I\'m tired today.', 'fyi'), null);
   assert.equal(ownWordsReflection('I hate myself', 'chat'), null);

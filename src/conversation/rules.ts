@@ -92,20 +92,21 @@ const AFTER_I: Record<string, string> = { am: 'are', was: 'were', 'wasn\'t': 'we
 /** Words that would make the swap ambiguous: they talk to Retro ("you"), or about more than themselves ("we"). */
 const UNSWAPPABLE = new Set(['you', 'your', 'yours', 'yourself', 'you\'re', 'you\'ve', 'you\'ll', 'you\'d', 'u', 'we', 'us', 'our', 'ours', 'we\'re', 'we\'ve', 'we\'ll', 'ourselves', 'im']);
 export const REFLECTION_MAX_WORDS = 30;
-/** The one question a want reflection may carry: takes nothing for granted, asks about their own words. */
-export const WANT_REFLECTION_QUESTION = 'What would the first step be?';
 
 /**
  * SHA-114: the retry before the fixed last line, for a want only (review of #179, M1). Their own sentence,
  * turned to "you", word for word: no paraphrase, no added feeling, motive or claim (an exact echo, see
- * isOwnWordsEcho), then one plain fixed question. Null when it can't be built safely: not a want, risk
- * language, not one short first-person sentence, a question, or "you"/"we" in it. Pure.
+ * isOwnWordsEcho). Review of #179, H1 round 2: a plain reflection with NO question. A fixed question after an
+ * arbitrary echo ("You want to hang yourself. What would the first step be?") is the structural hazard, since
+ * no word list is ever complete; only the model's own reply may ask a question, and only once the risk check
+ * is clear. Null when it can't be built safely: not a want, risk language, not one short first-person
+ * sentence, a question, or "you"/"we" in it. Pure.
  */
 export function ownWordsReflection(message: string, replyClass: string): string[] | null {
   // Review of #179, M1: only a want is reflected. A journal entry or chat is never echoed back ("You hate
   // yourself.", "You need to sleep."): F358 says a journal reply is not a summary of it.
   if (replyClass !== 'want') return null;
-  // Risk language is never echoed back, and never gets a "first step" question (review of #179, H1).
+  // Risk language is never echoed back (review of #179, H1).
   if (riskIn(message)) return null;
   const t = message.replace(/[‘’]/g, '\'').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '').trim();
   if (!t || /[?\n]/.test(t) || /[.!;:]\s+\S/.test(t) || /["“”]/.test(t)) return null;
@@ -116,7 +117,7 @@ export function ownWordsReflection(message: string, replyClass: string): string[
   if (tokens.some((w) => UNSWAPPABLE.has(bare(w)))) return null;
   const out = swapPerson(tokens);
   const sentence = `${out.join(' ').replace(/^./, (c) => c.toUpperCase()).replace(/[,;:\-–—]+$/, '')}.`;
-  return [sentence, WANT_REFLECTION_QUESTION];
+  return [sentence];
 }
 
 /** Their words turned to "you", word for word (SWAP, and AFTER_I after an "I"). Pure. */
