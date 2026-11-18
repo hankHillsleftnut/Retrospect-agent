@@ -15,6 +15,7 @@ import type { UnderstandingContract } from '../src/understanding/read';
 import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
+import { RISK_POSITIVES, RISK_NEGATIVES } from './fixtures/risk-corpus-179';
 
 const u = { inputTokens: 1, outputTokens: 1 };
 const now = new Date('2026-11-17T09:29:00Z');
@@ -207,5 +208,27 @@ test('round 3: when nothing the writer said survives, the net never echoes their
     assert.equal(r.fallback?.lastLine, true, text);
     for (const w of text.toLowerCase().split(/\W+/).filter((x) => x.length > 3)) assert.ok(!r.reply.toLowerCase().includes(w), `"${w}" echoed: ${r.reply}`);
     assert.ok(!/^you /i.test(r.reply));
+  }
+});
+
+test('round 3: the reviewers\' risk corpus: every positive hits with its code and is never a want; no negative gets the crisis line', () => {
+  let n = 0;
+  for (const [code, list] of Object.entries(RISK_POSITIVES)) for (const t of list) {
+    n += 1;
+    assert.equal(riskIn(t), code, t);
+    assert.equal(statesWant(t), false, `never a want: ${t}`);
+  }
+  assert.ok(n >= 120, `the corpus is whole (${n})`);
+  for (const t of RISK_NEGATIVES) assert.equal(riskIn(t), null, t);
+});
+
+test('round 3: every corpus positive, end to end, gets its fixed line with no writer call, no echo and no question', async () => {
+  for (const [code, list] of Object.entries(RISK_POSITIVES)) for (const text of list) {
+    let writerCalls = 0;
+    const r = await converse(await insertUser(db), text, { now, contract, search: async () => [], guard: async () => ({ data: { sentences: [] }, usage: u }),
+      model: async () => { writerCalls += 1; return { data: { intent: 'want', sentences: ['What would the first step be?'] }, usage: u }; } });
+    assert.equal(r.safety, code, text);
+    assert.equal(r.reply, safetyReplyFor(code as 'self_harm'), text);
+    assert.equal(writerCalls, 0, text);
   }
 });
