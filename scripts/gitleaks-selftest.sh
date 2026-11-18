@@ -8,6 +8,7 @@
 #   - openai-project-key in a .env file and a TypeScript constant,
 #   - anthropic-key and elevenlabs-key in a TypeScript constant,
 #   - openai-legacy-key in a JSON file,
+#   - anthropic-key and openai-project-key still caught when the key contains -test_ / -fake- (anchored allowlist),
 # and that a .env with placeholders only is clean. Exit 0 when all hold.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,12 +24,16 @@ FAKE_PROJ="sk-""proj-""S2selftestNotARealKey0123456789abcdefXYZ"
 FAKE_ANT="sk-""ant-""S2selftestNotARealKey0123456789abcdefXYZ"
 FAKE_ELEVEN="sk""_""0123456789abcdef0123456789abcdef"
 FAKE_LEGACY="sk""-""S2selftestNotARealKey0123456789abcdefXYZ"
+# Real-shaped but made-up keys that contain -test_ / -fake- (the placeholder allowlist must not hide them).
+FAKE_ANT_TEST="sk-""ant-""S2selftestNotARealKey-test_0123456789abcdefXYZ"
+FAKE_PROJ_FAKE="sk-""proj-""S2selftestNotARealKey-fake-0123456789abcdefXYZ"
 
-fill() { sed -e "s|@FAKE_KEY@|$FAKE_PROJ|" -e "s|@FAKE_ANT@|$FAKE_ANT|" -e "s|@FAKE_ELEVEN@|$FAKE_ELEVEN|" -e "s|@FAKE_LEGACY@|$FAKE_LEGACY|" "$1" > "$2"; }
+fill() { sed -e "s|@FAKE_KEY@|$FAKE_PROJ|" -e "s|@FAKE_ANT@|$FAKE_ANT|" -e "s|@FAKE_ELEVEN@|$FAKE_ELEVEN|" -e "s|@FAKE_LEGACY@|$FAKE_LEGACY|" -e "s|@FAKE_ANT_TEST@|$FAKE_ANT_TEST|" -e "s|@FAKE_PROJ_FAKE@|$FAKE_PROJ_FAKE|" "$1" > "$2"; }
 mkdir -p "$WORK/leaky" "$WORK/clean"
 fill "$FIX/env.in" "$WORK/leaky/local.env"
 fill "$FIX/keys.ts.in" "$WORK/leaky/keys.ts"
 fill "$FIX/legacy.json.in" "$WORK/leaky/legacy.json"
+fill "$FIX/spoof.ts.in" "$WORK/leaky/spoof.ts"
 cp "$FIX/clean.env.in" "$WORK/clean/example.env"
 
 fail=0
@@ -53,6 +58,8 @@ openai-project-key keys.ts
 anthropic-key keys.ts
 elevenlabs-key keys.ts
 openai-legacy-key legacy.json
+anthropic-key spoof.ts
+openai-project-key spoof.ts
 RULES
 if [ "$clean_rc" = 0 ]; then echo "✓ a .env with placeholders only is clean"; else echo "✗ the clean .env was flagged (exit $clean_rc)"; fail=1; fi
 exit $fail
