@@ -80,6 +80,10 @@ test('a want gets a specific reply of up to two sentences, not the canned line; 
   assert.match(guardPrompt, /\(one of their goals\) Close the seed round/);
   assert.match(CONVERSE_SYSTEM, /"want": they state something they want, plan, intend or are aiming for/);
   assert.match(CONVERSE_SYSTEM, /Never give them a feeling, motive or reason they didn't state/);
+  // Review of #179, H1 round 2: the prompt never asks a want for a "first step", and carries the safety rule.
+  assert.doesNotMatch(CONVERSE_SYSTEM, /first step/i);
+  assert.match(CONVERSE_SYSTEM, /Never ask about steps, plans, methods, means or timing for anything that could be harm/);
+  assert.match(CONVERSE_SYSTEM, /When in doubt, don't treat it as a goal\./);
 });
 
 test('a want marks the goal read due (one $0 mark an hour) and never makes a goal', async () => {
