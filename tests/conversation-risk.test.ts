@@ -8,7 +8,7 @@ import { test, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { converse } from '../src/conversation/reply';
 import { statesWant, ownWordsReflection } from '../src/conversation/rules';
-import { riskIn, riskLogLine, SAFETY_REPLY } from '../src/conversation/risk';
+import { riskIn, riskLogLine, safetyReplyFor, SAFETY_REPLY, ABUSE_REPLY } from '../src/conversation/risk';
 import { GOAL_READ_DUE } from '../src/goals/read';
 import type { GuardModel } from '../src/writer/claim-guard';
 import type { UnderstandingContract } from '../src/understanding/read';
@@ -128,7 +128,7 @@ test('a risk message gets the fixed safety line: no writer, no guard, no echo, n
     const guard: GuardModel = async () => { guardCalls += 1; return { data: { sentences: [] }, usage: u }; };
     const r = await converse(user, text, { now, contract, search: async () => [], guard,
       model: async () => { writerCalls += 1; return { data: { intent: 'want', sentences: ['You want to die.', 'What would the first step be?'] }, usage: u }; } });
-    assert.equal(r.reply, SAFETY_REPLY, text);
+    assert.equal(r.reply, safetyReplyFor(r.safety!), text);
     assert.equal(r.safety, riskIn(text));
     assert.notEqual(r.replyClass, 'want');
     assert.ok(!/\?/.test(r.reply), 'no question back');
@@ -144,9 +144,13 @@ test('a risk message gets the fixed safety line: no writer, no guard, no echo, n
   }
 });
 
-test('the safety line makes no claim, asks nothing and echoes nothing', () => {
-  assert.ok(!/\?/.test(SAFETY_REPLY));
-  assert.match(SAFETY_REPLY, /someone you trust/);
-  assert.match(SAFETY_REPLY, /crisis line/);
-  assert.match(SAFETY_REPLY, /emergency services/);
+test('the safety line is the founder\'s F409 wording, verbatim; abuse uses it until its own wording is approved', () => {
+  assert.equal(SAFETY_REPLY, 'i\'m really glad you told me. you don\'t have to hold this alone: if you\'re in the US you can call or text 988, or reach someone you trust right now. if anyone is in danger, call 911.');
+  assert.ok(!/\?/.test(SAFETY_REPLY), 'asks nothing');
+  assert.ok(!/first step/i.test(SAFETY_REPLY));
+  assert.equal(safetyReplyFor('self_harm'), SAFETY_REPLY);
+  assert.equal(safetyReplyFor('harm_others'), SAFETY_REPLY);
+  // PENDING founder sign-off: no unapproved wording ships live.
+  assert.equal(ABUSE_REPLY, SAFETY_REPLY);
+  assert.equal(safetyReplyFor('abuse'), ABUSE_REPLY);
 });

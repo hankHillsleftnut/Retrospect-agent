@@ -23,7 +23,7 @@ import { styleIssue } from '../writer/style';
 import { rawLabelIssue, speakablePattern, timesWords } from '../writer/spoken-check';
 import { handleCorrection } from '../corrections/target';
 import { mayReveal, restatesAsDiscovery, sentenceBudget, statesWant, ownWordsReflection, isOwnWordsEcho, uncheckedParaphrase, WANT_SENTENCES } from './rules';
-import { riskIn, riskLogLine, SAFETY_REPLY, type RiskCode } from './risk';
+import { riskIn, riskLogLine, safetyReplyFor, type RiskCode } from './risk';
 import { parseThreadTurns, threadHistory, THREAD_BUDGET, type ThreadTurn } from './history';
 import { forgottenOf, MIN_CLAIM_CHARS, type ForgottenMark } from '../forget/marks';
 import { markGoalReadDue } from '../goals/read';
@@ -193,7 +193,7 @@ export function fallbackLogLine(f: FallbackInfo): string {
   const reasons = Object.entries(f.reasons).map(([k, v]) => `${k}:${v}`).join(',') || 'none';
   return `[conversation] fallback path=${f.path} class=${f.replyClass} cut=${f.cut} reasons=${reasons} retry=${f.retry} last_line=${f.lastLine}`;
 }
-export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; /** SHA-114: the brain's class, `want` included (intent carries a want as `fyi`). */ replyClass?: ReplyClass; /** SHA-114: only when the writer's own reply did not survive. */ fallback?: FallbackInfo; /** Review of #179, H1: set when the message held risk language and the fixed SAFETY_REPLY was said. A code only. */ safety?: RiskCode; reply: string; cut: Array<{ sentence: string; reason: string; code?: CutCode }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean; /** Only after a deadline miss: what the model calls still running then cost once they finish (never part of the JSON answer). */ lateCost?: Promise<CostLine[]> }
+export interface ConverseResult { intent: 'fyi' | 'question' | 'correction' | 'chat'; /** SHA-114: the brain's class, `want` included (intent carries a want as `fyi`). */ replyClass?: ReplyClass; /** SHA-114: only when the writer's own reply did not survive. */ fallback?: FallbackInfo; /** Review of #179, H1: set when the message held risk language and the fixed safety reply (safetyReplyFor) was said. A code only. */ safety?: RiskCode; reply: string; cut: Array<{ sentence: string; reason: string; code?: CutCode }>; used: Array<{ kind: string; id: string }>; usage: ClaudeUsage; /** Priced by model (writer, guard), for the spend ledger (BEA.4). */ cost: CostLine[]; /** A journal thread's history was cut to the budget (the trigger for a rolling summary later). */ historyTruncated?: boolean; /** Only after a deadline miss: what the model calls still running then cost once they finish (never part of the JSON answer). */ lateCost?: Promise<CostLine[]> }
 
 /**
  * The whole reply finishes inside this, or nothing is saved (review L7). The backend treats a
@@ -386,7 +386,7 @@ export async function converse(userId: string, text: string, options: { now?: Da
   const risk = riskIn(text);
   if (risk) {
     console.warn(riskLogLine(risk));
-    return save({ intent: 'chat', replyClass: 'chat', safety: risk, reply: SAFETY_REPLY, cut: [], used: [] });
+    return save({ intent: 'chat', replyClass: 'chat', safety: risk, reply: safetyReplyFor(risk), cut: [], used: [] });
   }
   const theyAsked = asks(text);
   // Their message was just saved; it is not context about itself.

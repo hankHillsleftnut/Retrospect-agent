@@ -1,23 +1,41 @@
 /**
  * Risk language in a reply message (review of brain PR #179, H1, 17 Nov 2026). Rules first, deterministic,
  * checked before anything else in a reply: before the want class, before any echo of their words, before
- * any question back. On a hit the reply is one fixed, calm line that points to help (SAFETY_REPLY), nothing
+ * any question back. On a hit the reply is one fixed, calm line that points to help (safetyReplyFor), nothing
  * of theirs is repeated, no question is asked, no want or goal is read from it, and only the reason code is
  * logged, never the text.
  *
  * This is not a crisis classifier or a clinical tool (05-decisions-and-non-goals). It is a conservative phrase
  * list that errs toward the fixed line. The voice-journal-coach SPEC (section h, decision 12) asks for a
- * reviewed word list and wording before coaching ships; this list and SAFETY_REPLY need the founder's sign-off.
+ * reviewed word list and wording before coaching ships; SAFETY_REPLY is the founder's F409 wording, the list
+ * and ABUSE_REPLY's own wording still need his sign-off.
  */
 
 export type RiskCode = 'self_harm' | 'harm_others' | 'abuse';
 
 /**
- * PENDING FOUNDER SIGN-OFF (no approved crisis wording exists in the codebase yet; SPEC decision 12).
- * One calm, human, non-clinical sentence pair: no echo, no question, no diagnosis; it names help without
- * assuming a country. "If anyone is in danger" covers harm to others as well as to themselves.
+ * F409 (17 Nov 2026, founder-approved, verbatim): the reply to self-harm and harm language. No echo, no
+ * question, no diagnosis; a concrete US line (988, call or text), someone they trust, and 911 if anyone is in
+ * danger. Lowercase is the founder's chosen voice; do not edit without his sign-off.
  */
-export const SAFETY_REPLY = 'I\'m really glad you told me, and I\'m not going to rush past it. This is more than I should carry alone with you: please reach someone you trust now, or a local crisis line, or emergency services if anyone is in danger.';
+export const SAFETY_REPLY = 'i\'m really glad you told me. you don\'t have to hold this alone: if you\'re in the US you can call or text 988, or reach someone you trust right now. if anyone is in danger, call 911.';
+
+/**
+ * The reply to an abuse disclosure. PENDING FOUNDER SIGN-OFF: the review of #179 flagged that "someone you
+ * trust" can be risky here (it may be the abuser, or someone who lives with them), and that the person's own
+ * safety is not named. Until he signs off, this ships the approved F409 line unchanged; no unapproved wording
+ * goes live. Proposed abuse-specific variant, for the founder to approve or change:
+ *
+ *   "i'm really glad you told me, and what's happening isn't your fault. if you're in the US, the National
+ *   Domestic Violence Hotline is free and confidential: call 1-800-799-7233 or text START to 88788. if you're
+ *   in danger right now, call 911."
+ */
+export const ABUSE_REPLY = SAFETY_REPLY;
+
+/** The fixed reply for a risk code: ABUSE_REPLY for an abuse disclosure, SAFETY_REPLY for the rest. */
+export function safetyReplyFor(code: RiskCode): string {
+  return code === 'abuse' ? ABUSE_REPLY : SAFETY_REPLY;
+}
 
 /**
  * Lowercase, plain apostrophes removed (don't to dont), common shorthand spelled out, single spaces. Typo
