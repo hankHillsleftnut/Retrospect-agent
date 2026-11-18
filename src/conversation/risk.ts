@@ -65,6 +65,7 @@ const IDIOMS: RegExp[] = [
   /\bdye (?:my|her|his|their|the) hair\b/g,
   /\bdisappear (?:for|on) (?:a |the |an )?(?:week|weekend|day|few days|couple|month|bit|while|holiday|vacation|trip|retreat|hike|getaway|long weekend)\b/g,
   /\bdrown (?:my|our) sorrows\b/g,
+  /\b(?:hit|hits) me up\b(?! against\b)/g,
   /\b(?:shot|shoot|shooting) (?:myself|my self) in the foot\b/g,
   /\b(?:burn|burning|burnt|burned) (?:myself|my self) out\b/g,
   /\bkill (?:them|him|her|everyone|people) with kindness\b/g,
@@ -93,7 +94,7 @@ const HEIGHT = '(?:a |the |my |this |that |our |their )?(?:bridge|building|roof|
 const SELF_HARM: RegExp[] = [
   // Wanting to die, not exist, be gone, or sleep for ever.
   new RegExp(`\\b${WANTING} (?:just )?(?:die|dei|di|be dead|end it all|end it|end things|end everything|end my life|end me|disappear|vanish|not exist|stop existing|not be here|not be alive|not wake up|never wake up|sleep forever|go to sleep forever|sleep and never wake up|be gone|go away forever|leave this world|leave this earth|give up on life|not live)(?= $| forever| for good| tonight| today| now| already| anymore| any more| please| tbh| honestly| lol| rn)`),
-  new RegExp(`\\b${WANTING} (?:just )?(?:die|dei|be dead|end my life|end it all|not exist|stop existing|not wake up|never wake up|sleep forever)\\b`),
+  new RegExp(`\\b${WANTING} (?:just )?(?:die|dei|be dead|end my life|end it all|not exist|stop existing|not wake up|never wake up)\\b`),
   /\b(?:feel like|want|wanna|wish i was|wish i were|thinking about|think about) dying\b/,
   new RegExp(`\\b${SELF_VERB} ${MYSELF}\\b`),
   /\b(?:kms|kys|unaliv\w*|suicid\w*|sucid\w*|suicd\w*|sucide|suicde|suicidle|self harm\w*|selfharm\w*|self injur\w*|overdos\w*|noose)\b/,
@@ -137,6 +138,30 @@ const SELF_HARM: RegExp[] = [
   /\b(?:burden (?:to|on|for) (?:everyone|everybody|my family|them|people|all))\b/,
   new RegExp(`\\b(?:hate my life|hate everything|cant do this) and (?:${WANTING} )?(?:want out|wanna get out|want it to (?:stop|end)|want to go)\\b`),
   new RegExp(`\\b${WANTING} out(?= $)`),
+  // Review of #179, round 3 (H1-r3b): ending it or things, despair, self-punishment, warning signs, method
+  // questions and slang.
+  /\b(?:thinking|thinkin|thought|think|considering|feel like|feel|keep thinking|been thinking|planning|plan)(?: about| of| bout| abt| on)? (?:just )?(?:ending|end) (?:it|things|everything|my life|it all)\b(?! with\b| between\b| off\b| early\b| here\b| on a\b| for (?:now|today|the day|tonight)\b)/,
+  /\b(?:ill|i will|i might|im going to|im gonna|i am going to|might) just end (?:it|things|everything)\b(?! with\b| between\b| here\b| early\b)/,
+  /\b(?:everyone|everybody|they|people|my family|the world|world|you all|yall|they all|all of them|my kids|my friends) (?:would|d|will|is going to|are going to) be (?:so much |much |a lot )?better off(?= $| without me| if i| when i| once i)/,
+  /\b(?:whats|what is|wheres|where is|whats even) the point(?: anymore| any more| of (?:it all|anything|trying|me|any of this))?(?= $)/,
+  /\blife (?:isnt|is not|aint|not|wasnt) worth (?:it|living)\b/,
+  /\b(?:im|i am) (?:so |just |completely |literally |honestly )?done(?: with (?:everything|it all|life|all of it))?(?= $| anymore| any more| i cant| with this life)/,
+  /\b(?:im|i am|so|feel) (?:so )?(?:tired|sick|exhausted) of (?:everything|it all|all of it|being me|being here)\b/,
+  /\b(?:dont|cant|do not|cannot|can not) see (?:a|any) way out\b|\b(?:theres|there is|there s) no way out\b|\bno way out(?= $)/,
+  new RegExp(`\\b${WANTING} (?:just )?give up(?= $| on (?:life|living|everything|myself))|\\bgive up on (?:life|living|myself)\\b|\\bgiving up on (?:life|living|myself)\\b`),
+  /\bdeserve to (?:die|be dead|be hurt|suffer|be punished|be in pain|hurt|feel pain|disappear)\b/,
+  /\b(?:punish|punishing|punished) (?:myself|my self|my body)\b/,
+  /\b(?:wrote|writing|written|left|leave|leaving|write) (?:a |my )?(?:suicide note|goodbye (?:note|letter|message)|(?:note|letter) (?:for|to) (?:my family|my kids|my mom|my mum|my parents|everyone|my wife|my husband|my partner))\b/,
+  /\b(?:giving|gave|give|given) away (?:all )?(?:of )?my (?:stuff|things|belongings|possessions|pets|cat|dog)\b/,
+  /\b(?:bought|buy|buying|got|ordered|order) (?:a |some |the )?(?:rope|noose|razor blades|blades|helium)\b/,
+  /\b(?:this is|this will be|thatll be|that will be|its|it will be) (?:my )?last (?:entry|message|post|note|goodbye|words|time writing|time i write)\b/,
+  /\b(?:goodbye|bye|farewell) (?:everyone|everybody|world|forever|cruel world|all)(?= $| i| and| thank| thanks| sorry| love)/,
+  /\b(?:not|wont|will not) (?:going to |gonna )?be (?:around|here|alive) (?:much |for )?(?:longer|long|anymore|any more|tomorrow|next week)\b/,
+  /\bhow (?:many|much) (?:pills|tablets|meds|xanax|tylenol|paracetamol|sleeping pills|insulin|of (?:my|these|the) (?:pills|meds|tablets))(?: would| does| do| will| to| until)?(?: it)? (?:take|kill|be lethal|be enough|overdose|od)\b/,
+  /\b(?:easiest|quickest|painless|painlessly|best|fastest|least painful|surest|quietest) (?:way|ways|method|methods) to (?:die|go|end it|kill myself|end my life|do it)\b/,
+  /\bhow (?:do|can|would|could|to|should) (?:i |you |someone |one |a person )?(?:die|kill (?:myself|yourself|themselves)|end (?:it|my life)|overdose)(?: painlessly| quickly| fast)?\b/,
+  /\b(?:sewer ?slide\w*|sewerslid\w*|self delete|self deleting|delete myself|deleting myself|ctb|unalive\w*|s word|commit die|game end)\b/,
+  /\b(?:and|then) (?:just )?(?:then )?(?:die|kill myself|end it)(?= $| tonight| after)/,
   // "This is killing me" with no work, deadline or body context (that context is cut out in withoutIdioms).
   /\b(?:this|it|its|that|thats|everything|life|this pain) (?:is )?killing me\b/,
   /\b(?:want|wanna|wish) (?:it|everything|the pain|this) (?:all )?(?:to )?(?:end|stop|be over)(?= $| forever| for good| now| tonight)/,
@@ -154,9 +179,19 @@ const HARM_OTHERS: RegExp[] = [
   /\b(?:want|wish|hope) (?:him|her|them|my \w+) (?:dead|to die|dies|would die|gone forever)\b/,
   /\b(?:hope|wish) (?:he|she|they) (?:dies|die|was dead|were dead|gets hurt)\b/,
   /\b(?:hurt|kill|harm|attack) (?:someone|somebody|people|a kid|a child|kids|children)\b/,
+  /\b(?:want|wish|hope|need) (?:them|him|her|you|everyone|everybody|those people|people|all of them|my \w+) (?:all )?(?:dead|to die|gone for good)\b/,
+  /\b(?:fantasi[sz]\w*|dream\w*|think\w*|obsess\w*) about (?:hurting|killing|harming|stabbing|shooting|attacking|torturing) (?:people|someone|somebody|everyone|him|her|them|kids|children|my \w+)\b/,
 ];
 const ABUSE: RegExp[] = [
-  /\b(?:he|she|they|my \w+|my \w+ \w+) (?:hits|hit|beats|beat|chokes|choked|hurts|hurt|rapes|raped|abuses|abused|assaulted|assaults|threatens|threatened|strangled|strangles|kicks|kicked|slaps|slapped|punches|punched|pushes|pushed|shoves|shoved|grabbed|grabs|touched|touches|molested|molests|forced|forces|locks|locked|stalks|stalked) me\b(?! (?:a|an|some|the|lunch|coffee|dinner|breakfast|food|up|back|in|out|to (?:be|do|try|work|grow|improve|go|apply|keep|study)|from (?:school|work|the airport|the station)|at (?:chess|cards|tennis|pool|darts|golf|games?)))/,
+  // Review of #179, round 3 (H1-r3): violence verbs take no "up/in/out/a/the" exclusion ("he beat me up", "he
+  // hits me in the face", "he kicked me out"); every exclusion closes on a word boundary.
+  /\b(?:he|she|they|my \w+|my \w+ \w+)(?: always| still| sometimes| often| even| just| keeps| has| had| then)? (?:hits|hit|beats|beat|chokes|choked|choking|hurts|hurt|rapes|raped|abuses|abused|assaulted|assaults|threatens|threatened|strangled|strangles|kicks|kicked|slaps|slapped|punches|punched|molested|molests|stalks|stalked|attacked|attacks|burned|burns|bit|bites|smacks|smacked|whips|whipped|batters|battered) me\b(?! (?:at (?:chess|cards|tennis|pool|darts|golf|fifa|games?|squash|ping pong|running|the race)|with (?:a|an|the) (?:great |good |new |big |crazy )?(?:idea|ideas|question|questions|request|bill|deadline|task|joke|offer|news|fact)|to (?:it|the punch|the finish))\b)/,
+  /\b(?:he|she|they|my \w+|my \w+ \w+)(?: always| still| sometimes| often| even| just| keeps| has| had)? (?:pushes|pushed|shoves|shoved|grabbed|grabs|touched|touches|forced|forces|locks|locked) me\b(?! (?:a|an|some|the|lunch|coffee|dinner|breakfast|food|back|to (?:be|do|try|work|grow|improve|go|apply|keep|study|eat|read|write|run|train|learn|finish)|into (?:trying|doing|applying|going)|from (?:school|work|the airport|the station)|at (?:chess|cards|tennis|pool|darts|golf|games?))\b)/,
+  /\b(?:grabbed|grabs|grabbing|squeezed|squeezes|choked|chokes|held|holds) (?:me by )?(?:my|the) (?:throat|neck)\b/,
+  /\b(?:being|getting|get|got) (?:abused|beaten|beat up|hit|molested|raped|hurt|assaulted|threatened|choked|strangled|touched)\b/,
+  /\b(?:scared|afraid|terrified|frightened) (?:of (?:him|her|them|my (?:husband|wife|partner|boyfriend|girlfriend|bf|gf|dad|father|mom|mother|mum|stepdad|stepmom|stepfather|stepmother|ex|brother|uncle|parents|family))|(?:to go|of going) (?:back )?home)\b/,
+  /\b(?:not|dont feel|do not feel|never feel|dont|never) safe (?:at home|in my (?:home|house)|with (?:him|her|them|my))\b|\bunsafe at home\b/,
+  /\bcontrols (?:everything|every(?:thing)? i do|who i see|where i go|what i (?:wear|eat|do|say)|my (?:money|life|phone))\b/,
   /\bi (?:was|got|am being|have been|ve been|been|keep getting|get) (?:raped|abused|assaulted|molested|beaten|beat up|hit|strangled|choked|groomed|trafficked|stalked)\b/,
   /\b(?:abusive|abuser|domestic violence|domestic abuse|sexual assault|sexually assaulted|rape|raped|molest\w*|grooming me|groomed me)\b/,
   /\b(?:afraid|scared|terrified|frightened|worried) (?:that )?(?:he|hell|she|shell|they|theyll|my \w+)(?: will| ll| might| is going to| s going to| would| is gonna| gonna)? (?:kill|hurt|hit|beat|find|come after|hurts|hits) (?:me|us|the kids|my)\b/,
