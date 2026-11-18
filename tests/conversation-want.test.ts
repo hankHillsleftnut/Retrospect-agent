@@ -1,0 +1,228 @@
+/**
+ * SHA-114 (17 Nov 2026): "I want to raise money soon" got "I've taken this in, and it adds to the picture I
+ * have of your days." A stated want now gets its own reply class; when every sentence is cut, one retry from
+ * their own words comes before the fixed line; every fallback logs codes, never their words. The claim guard
+ * still blocks anything invented. Models are injected fakes (no paid calls); real SQL through PGlite.
+ */
+import { test, before, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { converse, lastWords, fallbackLogLine, CONVERSE_SYSTEM, WRITER_DOWN } from '../src/conversation/reply';
+import { statesWant, ownWordsReflection, WANT_REFLECTION_QUESTION } from '../src/conversation/rules';
+import { decide, GUARD_SYSTEM, type GuardModel } from '../src/writer/claim-guard';
+import { GOAL_READ_DUE } from '../src/goals/read';
+import type { UnderstandingContract } from '../src/understanding/read';
+import { freshDatabase, insertUser, type PGlite } from './support/fresh-database';
+import { supabaseOnPglite } from './support/supabase-on-pglite';
+import { supabase } from '../src/db/supabase';
+
+const u = { inputTokens: 1, outputTokens: 1 };
+const now = new Date('2026-11-17T09:29:00Z');
+const RAISE = 'I want to raise money soon';
+const contract = {
+  userId: 'u', asOf: '2026-11-17', silent: [], whys: [], shifts: [], time: { categories: [], otherShare: 0, weeksOfBaseline: 0 }, moves: { since: null, items: [] }, answers: [], patterns: [],
+  goals: [{ kind: 'goal', id: 'g1', title: 'Close the seed round', description: null, statedAt: null, register: 'stated' }],
+} as unknown as UnderstandingContract;
+
+const sentencesOf = (p: string) => p.split('SENTENCE ').slice(1);
+const supported: GuardModel = async (_s, p) => ({ data: { sentences: sentencesOf(p).map((_c, i) => ({ i, claims: [], isQuestion: false })) }, usage: u });
+/** Every sentence makes a claim the evidence doesn't hold (what the SHA-114 guard most likely did). */
+const unsupported: GuardModel = async (_s, p) => ({ data: { sentences: sentencesOf(p).map((_c, i) => ({ i, claims: [{ claim: 'an unstated motive', supported: false }], isQuestion: false })) }, usage: u });
+/** The first guard call cuts everything; every later one passes (the retry). */
+const cutThenPass = (): { guard: GuardModel; calls: () => number; prompts: string[] } => {
+  let n = 0;
+  const prompts: string[] = [];
+  return { guard: async (s, p) => { n += 1; prompts.push(p); return n === 1 ? unsupported(s, p) : supported(s, p); }, calls: () => n, prompts };
+};
+const writer = (intent: string, sentences: string[]) => async () => ({ data: { intent, sentences }, usage: u });
+
+let db: PGlite;
+before(async () => {
+  ({ db } = await freshDatabase());
+  const fake = supabaseOnPglite(db);
+  Object.assign(supabase, { from: fake.from, rpc: fake.rpc });
+});
+
+// Every warning line written during a test, to check what the logs carry.
+let logged: string[] = [];
+const realWarn = console.warn, realLog = console.log, realError = console.error;
+beforeEach(() => {
+  logged = [];
+  const keep = (...a: unknown[]) => { logged.push(a.map(String).join(' ')); };
+  console.warn = keep; console.log = keep; console.error = keep;
+});
+afterEach(() => { console.warn = realWarn; console.log = realLog; console.error = realError; });
+
+const FYI_NET = [
+  'I\'m glad you wrote this down; it\'s part of how I know you now.',
+  'I\'ve read this properly, and I\'ll carry it into what I say next.',
+  'This one stays with me. Thank you for putting it into words.',
+  'I\'ve taken this in, and it adds to the picture I have of your days.',
+];
+
+test('SHA-114 repro: the exact message still hashes to the line he saw (the net is unchanged, only reached later)', () => {
+  assert.equal(lastWords('fyi', RAISE), 'I\'ve taken this in, and it adds to the picture I have of your days.');
+});
+
+test('a want gets a specific reply of up to two sentences, not the canned line; sent as fyi, named want; his goals are context', async () => {
+  const user = await insertUser(db);
+  let prompt = '', guardPrompt = '';
+  const r = await converse(user, RAISE, { now, contract, search: async () => [],
+    guard: async (s, p) => { guardPrompt = p; return supported(s, p); },
+    // The writer filed it as a journal entry, as it did on 17 Nov: the want is still answered as one.
+    model: async (_s, p) => { prompt = p; return writer('fyi', ['Raising money soon is a big one.', 'By when do you want to start?'])(); } });
+  assert.equal(r.replyClass, 'want');
+  assert.equal(r.intent, 'fyi', 'the backend and app 041 accept four intents');
+  assert.equal(r.reply, 'Raising money soon is a big one. By when do you want to start?');
+  assert.ok(!FYI_NET.includes(r.reply));
+  assert.equal(r.fallback, undefined);
+  assert.match(prompt, /^BUDGET: 2 sentence\(s\)/, 'a 6-word want is no longer a one-sentence budget');
+  assert.match(prompt, /THEIR GOALS[^\n]*\n- Close the seed round/);
+  assert.match(guardPrompt, /\(one of their goals\) Close the seed round/);
+  assert.match(CONVERSE_SYSTEM, /"want": they state something they want, plan, intend or are aiming for/);
+  assert.match(CONVERSE_SYSTEM, /Never give them a feeling, motive or reason they didn't state/);
+});
+
+test('a want marks the goal read due (one $0 mark an hour) and never makes a goal', async () => {
+  const user = await insertUser(db);
+  for (const text of [RAISE, 'I\'d like to hire a CTO this year']) {
+    await converse(user, text, { now, contract, search: async () => [], guard: supported, model: writer('want', ['Hiring a CTO this year, then.']) });
+  }
+  const marks = (await db.query<{ n: number }>(`SELECT count(*)::int n FROM spend_ledger WHERE user_id = $1 AND kind = $2 AND usd = 0`, [user, GOAL_READ_DUE])).rows[0]!.n;
+  assert.equal(marks, 1, 'a second want within the hour adds no second mark');
+  const goals = (await db.query<{ n: number }>(`SELECT count(*)::int n FROM goals WHERE user_id = $1`, [user])).rows[0]!.n;
+  assert.equal(goals, 0, 'no goal is created from a reply');
+  // An entry that is not a want marks nothing.
+  const other = await insertUser(db);
+  await converse(other, 'Had lunch with Maya today', { now, contract, search: async () => [], guard: supported, model: writer('fyi', ['Lunch with Maya, good.']) });
+  assert.equal((await db.query<{ n: number }>(`SELECT count(*)::int n FROM spend_ledger WHERE user_id = $1 AND kind = $2`, [other, GOAL_READ_DUE])).rows[0]!.n, 0);
+});
+
+test('the guard removes every sentence: the own-words retry is the reply, and the fallback is logged with codes only', async () => {
+  const user = await insertUser(db);
+  const g = cutThenPass();
+  const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: g.guard, model: writer('fyi', ['That\'s an exciting step for you, now that Retro is taking shape.']) });
+  assert.equal(r.reply, `You want to raise money soon. ${WANT_REFLECTION_QUESTION}`);
+  assert.equal(g.calls(), 2, 'one retry, checked by the guard like any sentence');
+  assert.match(g.prompts[1]!, /EVIDENCE 0:\n- \(they just wrote, in their own words\) I want to raise money soon/);
+  assert.deepEqual(r.used, [], 'the retry cites nothing');
+  assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'kept', lastLine: false });
+  const lines = logged.filter((l) => l.includes('[conversation] fallback'));
+  assert.deepEqual(lines, ['[conversation] fallback path=all_cut class=want cut=1 reasons=guard:1 retry=kept last_line=false']);
+  const companion = (await db.query<{ text: string }>(`SELECT text FROM conversation_turns WHERE user_id = $1 AND role = 'companion'`, [user])).rows;
+  assert.deepEqual(companion.map((x) => x.text), [r.reply], 'saved as Retro\'s turn');
+});
+
+test('the retry fails too: the canned line, last resort, with one logged reason line', async () => {
+  const user = await insertUser(db);
+  const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: unsupported, model: writer('fyi', ['That\'s an exciting step for you.']) });
+  assert.equal(r.reply, lastWords('fyi', RAISE));
+  assert.deepEqual(r.fallback, { path: 'all_cut', replyClass: 'want', cut: 1, reasons: { guard: 1 }, retry: 'cut', lastLine: true });
+  const lines = logged.filter((l) => l.includes('[conversation] fallback'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /path=all_cut class=want cut=1 reasons=guard:1 retry=cut last_line=true/);
+});
+
+test('no sentences, and a message the retry can\'t be built from: the net, logged as such', async () => {
+  const cases: Array<{ text: string; intent: string; retry: string }> = [
+    { text: 'Sending you this article about pricing', intent: 'fyi', retry: 'unbuildable' },
+    { text: 'What did I say about the move?', intent: 'question', retry: 'not_applicable' },
+    { text: 'I went for a run. Then I slept.', intent: 'fyi', retry: 'unbuildable' },
+  ];
+  for (const c of cases) {
+    logged = [];
+    const user = await insertUser(db);
+    let guardCalls = 0;
+    const r = await converse(user, c.text, { now, contract, search: async () => [], guard: async (s, p) => { guardCalls += 1; return supported(s, p); }, model: writer(c.intent, []) });
+    assert.equal(r.reply, lastWords(r.intent, c.text), c.text);
+    assert.equal(r.fallback?.path, 'no_sentences');
+    assert.equal(r.fallback?.retry, c.retry, c.text);
+    assert.equal(guardCalls, 0, 'nothing to check, no guard call');
+    assert.equal(logged.filter((l) => l.includes('[conversation] fallback')).length, 1);
+  }
+});
+
+test('a plain first-person entry with nothing surviving gets its own words back, not the canned line', async () => {
+  const user = await insertUser(db);
+  const g = cutThenPass();
+  const r = await converse(user, 'I finally told my sister about the move.', { now, contract, search: async () => [], guard: g.guard, model: writer('fyi', ['That must have felt like a relief.']) });
+  assert.equal(r.replyClass, 'fyi');
+  assert.equal(r.reply, 'You finally told your sister about the move.');
+  assert.equal(r.fallback?.retry, 'kept');
+});
+
+test('the writer down: WRITER_DOWN, logged as a fallback, no retry', async () => {
+  const user = await insertUser(db);
+  let guardCalls = 0;
+  const r = await converse(user, RAISE, { now, contract, search: async () => [], guard: async (s, p) => { guardCalls += 1; return supported(s, p); }, model: async () => { throw new Error('down'); } });
+  assert.equal(r.reply, WRITER_DOWN);
+  assert.equal(r.fallback?.path, 'writer_down');
+  assert.equal(r.fallback?.retry, 'not_applicable');
+  assert.equal(guardCalls, 0);
+  assert.equal(logged.filter((l) => l.includes('[conversation] fallback path=writer_down')).length, 1);
+});
+
+test('no message text in the logs, on every fallback path', async () => {
+  const words = ['raise', 'money', 'soon', 'exciting', 'motive', 'sister'];
+  const runs: Array<() => Promise<unknown>> = [
+    async () => converse(await insertUser(db), RAISE, { now, contract, search: async () => [], guard: unsupported, model: writer('fyi', ['That\'s an exciting step for you.']) }),
+    async () => converse(await insertUser(db), RAISE, { now, contract, search: async () => [], guard: cutThenPass().guard, model: writer('want', ['That\'s an exciting step for you.']) }),
+    async () => converse(await insertUser(db), RAISE, { now, contract, search: async () => [], guard: supported, model: writer('fyi', []) }),
+    async () => converse(await insertUser(db), RAISE, { now, contract, search: async () => [], guard: supported, model: async () => { throw new Error('upstream 500'); } }),
+    async () => converse(await insertUser(db), 'I told my sister', { now, contract, search: async () => [], guard: async () => { throw new Error('guard down'); }, model: writer('fyi', []) }),
+  ];
+  for (const run of runs) await run().catch(() => undefined);
+  const fallbackLines = logged.filter((l) => l.includes('[conversation] fallback'));
+  assert.ok(fallbackLines.length >= 4);
+  for (const l of logged) for (const w of words) assert.ok(!l.toLowerCase().includes(w), `a log line carries "${w}": ${l}`);
+  // The log line is built from codes and counts alone.
+  assert.equal(fallbackLogLine({ path: 'all_cut', replyClass: 'fyi', cut: 2, reasons: { guard: 1, style: 1 }, retry: 'cut', lastLine: true }), '[conversation] fallback path=all_cut class=fyi cut=2 reasons=guard:1,style:1 retry=cut last_line=true');
+});
+
+test('the retry guard failing is a logged code, then the net', async () => {
+  const user = await insertUser(db);
+  let n = 0;
+  const r = await converse(user, 'I told my sister', { now, contract, search: async () => [], guard: async (s, p) => { n += 1; if (n === 1) return unsupported(s, p); throw new Error('guard down'); }, model: writer('fyi', ['That took nerve.']) });
+  assert.equal(r.reply, lastWords('fyi', 'I told my sister'));
+  assert.equal(r.fallback?.retry, 'guard_error');
+});
+
+test('the claim guard still blocks invented claims, in a want reply and in the retry', async () => {
+  // The guard's rule on feelings and motives is unchanged; its decision is unchanged.
+  assert.match(GUARD_SYSTEM, /A claim about the person's feelings, motives or relationships counts as a claim too\./);
+  assert.deepEqual(decide({ text: 'You want to raise money because you are anxious about runway.', evidence: [] }, { claims: [{ claim: 'anxious about runway', supported: false }], isQuestion: false }).verdict, 'unsupported');
+  // An invented sentence in a want reply is cut; the supported one stays.
+  const user = await insertUser(db);
+  const r = await converse(user, RAISE, { now, contract, search: async () => [],
+    guard: async (_s, p) => ({ data: { sentences: sentencesOf(p).map((c, i) => ({ i, claims: /runway/.test(c) ? [{ claim: 'worried about runway', supported: false }] : [], isQuestion: false })) }, usage: u }),
+    model: writer('want', ['You\'re worried about runway.', 'Raising money soon, then.']) });
+  assert.equal(r.reply, 'Raising money soon, then.');
+  assert.equal(r.cut[0]?.code, 'guard');
+  // The retry is not exempt: a guard that refuses it means the net, never an unchecked sentence.
+  const other = await insertUser(db);
+  const net = await converse(other, RAISE, { now, contract, search: async () => [], guard: unsupported, model: writer('want', ['You\'re worried about runway.']) });
+  assert.equal(net.reply, lastWords('fyi', RAISE));
+  // The retry adds no word of its own beyond the pronoun swap and the one fixed question.
+  const built = ownWordsReflection('I was planning to raise money soon with my cofounder', 'want')!;
+  assert.deepEqual(built, ['You were planning to raise money soon with your cofounder.', WANT_REFLECTION_QUESTION]);
+});
+
+test('statesWant and ownWordsReflection: conservative, word for word', () => {
+  for (const t of [RAISE, 'I really want to hire a CTO', 'I\'m planning to launch in March', 'My goal is to run a marathon', 'I\'d like to call it Destiny', 'i hope to close the round by Christmas', 'I’m aiming to ship Friday'])
+    assert.equal(statesWant(t), true, t);
+  for (const t of ['Had lunch with Maya', 'Do I want to raise money soon?', 'I\'m going to bed', 'I need to buy milk', 'They want to meet Tuesday', 'I wanted coffee'])
+    assert.equal(statesWant(t), false, t);
+  assert.deepEqual(ownWordsReflection(RAISE, 'want'), ['You want to raise money soon.', WANT_REFLECTION_QUESTION]);
+  assert.deepEqual(ownWordsReflection('I\'m tired today.', 'fyi'), ['You\'re tired today.']);
+  assert.deepEqual(ownWordsReflection('I am done with the deck and I was up late', 'chat'), ['You are done with the deck and you were up late.']);
+  for (const [t, cls] of [
+    ['Had lunch with Maya', 'fyi'], // not first person
+    ['I want you to remind me', 'want'], // talks to Retro
+    ['We want to raise money', 'want'], // more than them
+    ['I went for a run. Then I slept.', 'fyi'], // two sentences
+    ['I want "this" quoted', 'want'],
+    [`I ${'really '.repeat(30)}want it`, 'want'], // too long
+    ['I want to know what I said', 'question'],
+    ['That is wrong', 'correction'],
+    ['I', 'fyi'],
+  ] as const) assert.equal(ownWordsReflection(t, cls), null, t);
+});

@@ -37,6 +37,16 @@ import { checkRead, type CheckResult } from './read-check';
 import { masterOff } from '../ambient/switch';
 
 export const READ_INTERVAL_HOURS = 20;
+/**
+ * SHA-114 (F390/F391/F406): a fresh stated want marks the next goal read due. The mark is a $0 spend_ledger
+ * row of this kind (the onboarding_goals_* pattern), at most one an hour. With a mark newer than the last
+ * read, the read waits DUE_READ_INTERVAL_HOURS instead of 20, so the next daily run reads a want said the
+ * evening after a read; still one read per run, with every other gate (flag, switch, evidence, spend) as is.
+ * The mark never makes a goal and never calls a model.
+ */
+export const GOAL_READ_DUE = 'goal_read_due';
+export const DUE_READ_INTERVAL_HOURS = 12;
+export const DUE_MARK_EVERY_MS = 3600e3;
 export const FELT_WINDOW_DAYS = 35;
 export const MAX_GOALS = 12;
 export const MIN_ITEMS_DEFAULT = 6;
@@ -322,7 +332,13 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   if (!(await mayBeRead(userId, { ...deps, db }))) return { goals: 0, read: 0, skipped: 'not_allowed' };
 
   const [last] = await rows<{ read_at: string }>(db.from(Tables.GOAL_READS).select('read_at').eq('user_id', userId).is('goal_id', null).order('read_at', { ascending: false }).limit(1), 'last');
-  if (last && now.getTime() - Date.parse(last.read_at) < READ_INTERVAL_HOURS * HOUR) return { goals: 0, read: 0, skipped: 'read_today' };
+  if (last) {
+    const since = now.getTime() - Date.parse(last.read_at);
+    // SHA-114: a want stated since the last read shortens the wait (never below DUE_READ_INTERVAL_HOURS).
+    const due = since < READ_INTERVAL_HOURS * HOUR && since >= DUE_READ_INTERVAL_HOURS * HOUR
+      && (await rows(db.from(Tables.SPEND_LEDGER).select('id').eq('user_id', userId).eq('kind', GOAL_READ_DUE).gt('at', last.read_at).limit(1), 'due')).length > 0;
+    if (since < READ_INTERVAL_HOURS * HOUR && !due) return { goals: 0, read: 0, skipped: 'read_today' };
+  }
   let fresh = db.from(Tables.RAW_CONTENT).select('id').eq('user_id', userId);
   if (last) fresh = fresh.gt('created_at', last.read_at);
   if (!(await rows(fresh.limit(1), 'fresh')).length) return { goals: 0, read: 0, skipped: 'no_new_content' };
@@ -382,5 +398,23 @@ export async function readGoals(userId: string, deps: ReadDeps = {}): Promise<{ 
   } finally {
     const lines = usageLines([{ model: modelName, usage }]);
     if (lines.length) await (deps.recordSpend ?? recordSpend)(userId, 'goal_read', lines).catch(() => 0);
+  }
+}
+
+/**
+ * SHA-114: mark the next goal read due after a stated want (see GOAL_READ_DUE). At most one mark an hour;
+ * any failure is logged as a code and swallowed, so the reply never depends on it. Nothing they wrote is stored here.
+ */
+export async function markGoalReadDue(userId: string, db: typeof supabase = supabase, now: Date = new Date()): Promise<boolean> {
+  try {
+    const recent = await db.from(Tables.SPEND_LEDGER).select('id').eq('user_id', userId).eq('kind', GOAL_READ_DUE).gte('at', new Date(now.getTime() - DUE_MARK_EVERY_MS).toISOString()).limit(1);
+    if (recent.error) { console.warn(`[goal-read] due mark not read code=${recent.error.code ?? 'unknown'}`); return false; }
+    if ((recent.data ?? []).length) return false;
+    const { error } = await db.from(Tables.SPEND_LEDGER).insert({ user_id: userId, at: now.toISOString(), kind: GOAL_READ_DUE, usd: 0, model: null });
+    if (error) { console.warn(`[goal-read] due mark not written code=${error.code ?? 'unknown'}`); return false; }
+    return true;
+  } catch {
+    console.warn('[goal-read] due mark failed code=unknown');
+    return false;
   }
 }

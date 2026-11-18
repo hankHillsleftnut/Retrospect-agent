@@ -53,3 +53,58 @@ export function mayReveal(x: Revealable, theyAsked: boolean): boolean {
   if (x.kind === 'saved') return false;
   return true;
 }
+
+/**
+ * SHA-114 (17 Nov 2026): a message that states a want, goal or intention in plain first-person words.
+ * Conservative on purpose: it only ever turns a journal entry or chat into a `want` reply (two sentences,
+ * their goals as context); it never makes a goal. "Going to" and "need to" are left to the writer, since
+ * "I'm going to bed" is not a goal. A question is never a want here.
+ */
+const WANT = /\b(?:i|i'm|im)\s+(?:really\s+|still\s+|also\s+|just\s+)?(?:want|wanna|would like|'d like|plan|planning|intend|intending|aim|aiming|hope|hoping|am planning|am aiming)\s+to\b|\bi'd\s+(?:really\s+)?like\s+to\b|\bmy\s+(?:goal|plan|aim|dream)\s+is\b/i;
+export function statesWant(message: string): boolean {
+  const t = message.replace(/[‘’]/g, '\'').trim();
+  if (!t || /\?/.test(t)) return false;
+  return WANT.test(t);
+}
+
+/** First person to second, word for word. Nothing else in their sentence changes. */
+const SWAP: Record<string, string> = {
+  i: 'you', 'i\'m': 'you\'re', 'i\'ve': 'you\'ve', 'i\'ll': 'you\'ll', 'i\'d': 'you\'d',
+  me: 'you', my: 'your', mine: 'yours', myself: 'yourself',
+};
+/** After "I" the verb changes too: "I am" / "I was" become "you are" / "you were". */
+const AFTER_I: Record<string, string> = { am: 'are', was: 'were', 'wasn\'t': 'weren\'t' };
+/** Words that would make the swap ambiguous: they talk to Retro ("you"), or about more than themselves ("we"). */
+const UNSWAPPABLE = new Set(['you', 'your', 'yours', 'yourself', 'you\'re', 'you\'ve', 'you\'ll', 'you\'d', 'u', 'we', 'us', 'our', 'ours', 'we\'re', 'we\'ve', 'we\'ll', 'ourselves', 'im']);
+export const REFLECTION_MAX_WORDS = 30;
+/** The one question a want reflection may carry: takes nothing for granted, asks about their own words. */
+export const WANT_REFLECTION_QUESTION = 'What would the first step be?';
+
+/**
+ * SHA-114: the retry before the fixed last line. Their own sentence, turned to "you", word for word: no
+ * paraphrase, no added feeling, motive or claim, so the claim guard finds nothing in it beyond what they
+ * just wrote (it is still checked, like every sentence). A want gets one plain question after it. Null when
+ * it can't be built safely: not one short first-person sentence, a question, or "you"/"we" in it. Pure.
+ */
+export function ownWordsReflection(message: string, replyClass: string): string[] | null {
+  if (replyClass === 'question' || replyClass === 'correction') return null;
+  const t = message.replace(/[‘’]/g, '\'').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '').trim();
+  if (!t || /[?\n]/.test(t) || /[.!;:]\s+\S/.test(t) || /["“”]/.test(t)) return null;
+  const tokens = t.split(' ');
+  if (tokens.length < 2 || tokens.length > REFLECTION_MAX_WORDS) return null;
+  const bare = (w: string) => w.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+  if (!['i', 'i\'m', 'i\'ve', 'i\'ll', 'i\'d'].includes(bare(tokens[0]!))) return null;
+  if (tokens.some((w) => UNSWAPPABLE.has(bare(w)))) return null;
+  let prevI = false;
+  const out = tokens.map((w) => {
+    const b = bare(w);
+    const swapped = SWAP[b] ?? (prevI ? AFTER_I[b] : undefined);
+    prevI = b === 'i';
+    return swapped ? w.replace(new RegExp(b.replace(/'/g, '\''), 'i'), swapped) : w;
+  });
+  const sentence = `${out.join(' ').replace(/^./, (c) => c.toUpperCase()).replace(/[,;:\-–—]+$/, '')}.`;
+  return replyClass === 'want' ? [sentence, WANT_REFLECTION_QUESTION] : [sentence];
+}
+
+/** A want gets at least two sentences, so one cut sentence never empties it (SHA-114); still bounded. */
+export const WANT_SENTENCES = 2;
