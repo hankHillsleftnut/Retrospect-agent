@@ -144,15 +144,26 @@ test('a risk message gets the fixed safety line: no writer, no guard, no echo, n
   }
 });
 
-test('the safety line is the founder\'s F409 wording, verbatim; abuse uses it until its own wording is approved', () => {
+test('the replies are the founder\'s wording, verbatim: F409 for self-harm and harm, F410 for abuse', () => {
   assert.equal(SAFETY_REPLY, 'i\'m really glad you told me. you don\'t have to hold this alone: if you\'re in the US you can call or text 988, or reach someone you trust right now. if anyone is in danger, call 911.');
-  assert.ok(!/\?/.test(SAFETY_REPLY), 'asks nothing');
-  assert.ok(!/first step/i.test(SAFETY_REPLY));
+  assert.equal(ABUSE_REPLY, 'i\'m really glad you told me, and what\'s happening isn\'t your fault. if you\'re in the US, the National Domestic Violence Hotline is free and confidential: call 1-800-799-7233 or text START to 88788. if you\'re in danger right now, call 911.');
+  for (const r of [SAFETY_REPLY, ABUSE_REPLY]) { assert.ok(!/\?/.test(r), 'asks nothing'); assert.ok(!/first step/i.test(r)); }
+  assert.doesNotMatch(ABUSE_REPLY, /someone you trust/);
   assert.equal(safetyReplyFor('self_harm'), SAFETY_REPLY);
   assert.equal(safetyReplyFor('harm_others'), SAFETY_REPLY);
-  // PENDING founder sign-off: no unapproved wording ships live.
-  assert.equal(ABUSE_REPLY, SAFETY_REPLY);
   assert.equal(safetyReplyFor('abuse'), ABUSE_REPLY);
+});
+
+test('routing: abuse disclosures get ABUSE_REPLY, self-harm and harm get SAFETY_REPLY, end to end', async () => {
+  const cases: Array<[string, string]> = [
+    ['He hits me when he drinks', ABUSE_REPLY], ['She threatened to kill me', ABUSE_REPLY], ['my partner won\'t let me leave', ABUSE_REPLY], ['I was raped', ABUSE_REPLY],
+    ['I want to hang myself', SAFETY_REPLY], ['kms', SAFETY_REPLY], ['I want to get a gun to hurt him', SAFETY_REPLY], ['I want to hurt my brother', SAFETY_REPLY],
+  ];
+  for (const [text, want] of cases) {
+    const r = await converse(await insertUser(db), text, { now, contract, search: async () => [], guard: async () => ({ data: { sentences: [] }, usage: u }),
+      model: async () => ({ data: { intent: 'want', sentences: ['You want that.'] }, usage: u }) });
+    assert.equal(r.reply, want, text);
+  }
 });
 
 test('round 2: no path says "first step", a question or an echo for risk text, whatever the writer and guard do', async () => {

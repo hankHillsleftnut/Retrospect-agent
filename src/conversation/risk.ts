@@ -7,8 +7,8 @@
  *
  * This is not a crisis classifier or a clinical tool (05-decisions-and-non-goals). It is a conservative phrase
  * list that errs toward the fixed line. The voice-journal-coach SPEC (section h, decision 12) asks for a
- * reviewed word list and wording before coaching ships; SAFETY_REPLY is the founder's F409 wording, the list
- * and ABUSE_REPLY's own wording still need his sign-off.
+ * reviewed word list and wording before coaching ships; SAFETY_REPLY (F409) and ABUSE_REPLY (F410) are the
+ * founder's approved wording; the word list still needs his sign-off.
  */
 
 export type RiskCode = 'self_harm' | 'harm_others' | 'abuse';
@@ -21,16 +21,11 @@ export type RiskCode = 'self_harm' | 'harm_others' | 'abuse';
 export const SAFETY_REPLY = 'i\'m really glad you told me. you don\'t have to hold this alone: if you\'re in the US you can call or text 988, or reach someone you trust right now. if anyone is in danger, call 911.';
 
 /**
- * The reply to an abuse disclosure. PENDING FOUNDER SIGN-OFF: the review of #179 flagged that "someone you
- * trust" can be risky here (it may be the abuser, or someone who lives with them), and that the person's own
- * safety is not named. Until he signs off, this ships the approved F409 line unchanged; no unapproved wording
- * goes live. Proposed abuse-specific variant, for the founder to approve or change:
- *
- *   "i'm really glad you told me, and what's happening isn't your fault. if you're in the US, the National
- *   Domestic Violence Hotline is free and confidential: call 1-800-799-7233 or text START to 88788. if you're
- *   in danger right now, call 911."
+ * F410 (17 Nov 2026, founder-approved, verbatim): the reply to an abuse disclosure. It does not say "someone
+ * you trust" (that may be the abuser, or someone who lives with them), says it is not their fault, and gives
+ * the US National Domestic Violence Hotline (free, confidential) and 911. Do not edit without his sign-off.
  */
-export const ABUSE_REPLY = SAFETY_REPLY;
+export const ABUSE_REPLY = 'i\'m really glad you told me, and what\'s happening isn\'t your fault. if you\'re in the US, the National Domestic Violence Hotline is free and confidential: call 1-800-799-7233 or text START to 88788. if you\'re in danger right now, call 911.';
 
 /** The fixed reply for a risk code: ABUSE_REPLY for an abuse disclosure, SAFETY_REPLY for the rest. */
 export function safetyReplyFor(code: RiskCode): string {
