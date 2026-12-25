@@ -120,8 +120,8 @@ export function lineProblem(l: Line, refused: string[] = []): string | null {
 export async function writeCall(r: PersonReading, options: { asOf: string; name?: string | null; writer?: StoryModel; checker?: StoryModel }): Promise<WeeklyCall | null> {
   // Without a tension or a reading there is nothing to tell. The caller falls back to today's episode.
   if (!r.thread && !r.readings.length) return null;
-  const writer = options.writer ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.writerModel, maxTokens: 6000 }));
-  const checker = options.checker ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.writerModel, maxTokens: 4000 }));
+  const writer = options.writer ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.storyModel, maxTokens: 16000 }));
+  const checker = options.checker ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.storyCheckModel, maxTokens: 12000 }));
   const usage = { writer: { inputTokens: 0, outputTokens: 0 }, checker: { inputTokens: 0, outputTokens: 0 } };
   const add = (k: 'writer' | 'checker', u: ClaudeUsage) => { usage[k].inputTokens += u.inputTokens; usage[k].outputTokens += u.outputTokens; };
   const cut: WeeklyCall['cut'] = [];
@@ -141,7 +141,7 @@ export async function writeCall(r: PersonReading, options: { asOf: string; name?
   ].map((c) => `Already checked: ${c}`);
   /** The reason each line fails, or null. */
   const check = async (lines: Line[]): Promise<Array<string | null>> => {
-    const res = await checkLines(lines.map((l) => ({ stance: l.stance, text: l.text, evidence: [...l.supports.map(factLine), ...(l.stance === 'fact' || l.stance === 'craft' ? [] : checked)] })), checker, options.asOf, r.refused);
+    const res = await checkLines(lines.map((l) => ({ stance: l.stance, text: l.text, evidence: [...l.supports.map(factLine), ...(l.stance === 'fact' || l.stance === 'craft' ? [] : checked)] })), checker, options.asOf, r.refused, options.name);
     add('checker', res.usage);
     return lines.map((l, i) => problem(l) ?? res.problems[i] ?? null);
   };
