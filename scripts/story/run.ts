@@ -23,8 +23,8 @@ async function one(name: string) {
   const p = loadPerson(name);
   // --readings <folder> reuses saved readings, so a change to the writing is tested on the same material.
   const saved = arg('--readings') && join(arg('--readings')!, `${name}.reading.json`);
-  const reading: PersonReading = saved && existsSync(saved) ? JSON.parse(readFileSync(saved, 'utf8')) : await readPerson(p, { reader: cliModel(config.anthropic.writerModel), skeptic: cliModel(config.anthropic.writerModel) });
-  const call = await writeCall(reading, { asOf: p.asOf, name: p.name, writer: cliModel(config.anthropic.writerModel), checker: cliModel(config.anthropic.writerModel) });
+  const reading: PersonReading = saved && existsSync(saved) ? JSON.parse(readFileSync(saved, 'utf8')) : await readPerson(p, { reader: cliModel(config.anthropic.storyModel), skeptic: cliModel(config.anthropic.storyCheckModel) });
+  const call = await writeCall(reading, { asOf: p.asOf, name: p.name, writer: cliModel(config.anthropic.storyModel), checker: cliModel(config.anthropic.storyCheckModel) });
   const report = [
     `===== ${name} · ${call ? `"${call.title}", ${call.words} words` : 'no call (too little to go on)'} · ${Math.round((Date.now() - started) / 1000)}s =====`,
     call ? callText(call) : '',

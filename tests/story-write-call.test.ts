@@ -117,3 +117,9 @@ test('a question too long to answer by ear is sent back', () => {
   assert.match(tooMuch([ask(30)]).join(' '), /question is too long/);
   assert.deepEqual(tooMuch([ask(10)]), []);
 });
+
+test('the checker is told whose evidence it is', () => {
+  const one = [{ stance: 'fact' as const, text: 'You rang Dana.', evidence: ['Maya rang Dana.'] }];
+  assert.match(checkPrompt(one, p.asOf, [], 'Maya'), /\nTHE PERSON: Maya\n/);
+  assert.doesNotMatch(checkPrompt(one, p.asOf), /THE PERSON/);
+});
