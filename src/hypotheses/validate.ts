@@ -20,18 +20,21 @@ export type FrameworkId = keyof typeof FRAMEWORKS;
  * it gently doesn't get it through.
  */
 const CLINICAL = [
-  /\bdepress/i, /\banxiety\b/i, /\bdisorder/i, /\bdisordered\b/i, /\badhd\b/i, /\badd\b/i, /\btrauma/i, /\bptsd\b/i,
+  /\bdepress/i, /\banxiety\b/i, /\bdisorder/i, /\bdisordered\b/i, /\badhd\b/i, /\bADD\b/, /\b(have|has|had|got|with|your|my) add\b/i, /\btrauma/i, /\bptsd\b/i,
   /\bbipolar\b/i, /\bmanic\b/i, /\bmania\b/i, /\bnarcissis/i, /\bocd\b/i, /\bobsessive/i, /\bcompulsive/i, /\baddict/i,
   /\bburnout\b/i, /\bautis/i, /\bspectrum\b/i, /\bpanic\b/i, /\bcodependen/i, /\binsomnia\b/i, /\bsymptom/i,
   /\bself[- ]medicat/i, /\bdissociat/i, /\battachment (issue|style|disorder)/i, /\bdiagnos/i, /\bpatholog/i, /\bsyndrome\b/i,
   /\bmental (illness|health condition)/i, /\btherap(y|ist)\b/i, /\bclinical\b/i, /\bsuicid/i, /\bself[- ]harm/i, /\beating\b/i,
 ];
 
+/** Pure: true when a line uses clinical language. */
+export const isClinical = (text: string): boolean => CLINICAL.some((r) => r.test(text));
+
 export interface Proposal { framework: string; question: string; supports: number; sources: number; domainMaySpeak: boolean }
 
 /** Pure: null when valid, otherwise the reason it can't exist. Clinical is checked first and is absolute. */
 export function invalid(p: Proposal): string | null {
-  if (CLINICAL.some((r) => r.test(p.question))) return 'clinical';
+  if (isClinical(p.question)) return 'clinical';
   if (!(p.framework in FRAMEWORKS)) return 'unknown framework';
   if (p.supports < 2 || p.sources < 2) return 'too little evidence';
   if (!p.question.trim().endsWith('?')) return 'not a question';

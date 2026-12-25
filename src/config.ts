@@ -56,6 +56,10 @@ export const config = {
     teaserModel: optional('ANTHROPIC_TEASER_MODEL', 'claude-sonnet-5-5'),
     // Writes the episode script from the plan (W6.2): craft matters, so a strong model.
     writerModel: optional('ANTHROPIC_WRITER_MODEL', 'claude-sonnet-5-5'),
+    // The weekly story call (src/story). One model reads the person and writes, another doubts and
+    // checks it. Both fall back to the writer above, so they can change without touching anything else.
+    storyModel: optional('ANTHROPIC_STORY_MODEL') || optional('ANTHROPIC_WRITER_MODEL', 'claude-sonnet-5-5'),
+    storyCheckModel: optional('ANTHROPIC_STORY_CHECK_MODEL') || optional('ANTHROPIC_WRITER_MODEL', 'claude-sonnet-5-5'),
   },
   extraction: {
     // 'facts' (default): the facts-only extractor (agents/fact-extractor.ts).
