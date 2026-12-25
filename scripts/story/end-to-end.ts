@@ -27,7 +27,7 @@ async function main() {
     await db.query(`INSERT INTO raw_content (user_id, content_type, content, content_date, created_at, authorship, metadata) VALUES ($1,$2,$3,$4,$4,$5,$6)`, [userId, TYPE[e.source], e.text, at, e.who === 'other' ? 'other' : 'self', JSON.stringify(e.source === 'chat' ? { role: 'user' } : e.source === 'watched' ? { relationship: 'watched' } : {})]);
   }
   process.env.STORY_USERS = userId;
-  const m = cliModel(config.anthropic.writerModel);
+  const m = cliModel(config.anthropic.storyModel);
   const r = await runPodcastV2({ userId, skipTTS: true }, { ...defaultPodcastV2Deps,
     gather: async () => ({ contract: { userId, asOf: '', answers: [], silent: [], patterns: [], whys: [], goals: [], shifts: [], time: { categories: [], otherShare: 0, weeksOfBaseline: 0 }, moves: { since: null, items: [] } }, saidVsDid: { goals: [], usage: { inputTokens: 0, outputTokens: 0 } }, content: { groups: [], usage: { inputTokens: 0, outputTokens: 0 } } }),
     story: (id, o) => storyWeek(id, { ...o, tone: f.wants_to_be_spoken_to, models: { reader: m, skeptic: m, writer: m, checker: m } }),

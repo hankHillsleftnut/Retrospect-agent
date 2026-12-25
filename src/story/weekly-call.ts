@@ -8,10 +8,10 @@ import type { WrittenEpisode } from '../writer/write-episode';
 
 export interface StoryWeek { reading: PersonReading; call: WeeklyCall; episode: WrittenEpisode }
 export interface StoryModels { reader?: StoryModel; skeptic?: StoryModel; writer?: StoryModel; checker?: StoryModel }
-export interface StoryOptions { now: Date; tone?: string | null; models?: StoryModels; /** Told about every model call as it happens, so a story that fails halfway is still paid for on paper. */ spent?: (u: ClaudeUsage) => void }
+export interface StoryOptions { now: Date; tone?: string | null; models?: StoryModels; /** Told about every model call as it happens, so a story that fails halfway is still paid for on paper. */ spent?: (u: ClaudeUsage, model: string) => void }
 
 /** One call may take this long, and no new one starts after the deadline: today's episode still has to fit in the run. */
-const CALL_MS = 150_000, DEADLINE_MS = 10 * 60_000;
+const CALL_MS = 180_000, DEADLINE_MS = 10 * 60_000;
 
 export function asEpisode(call: WeeklyCall): WrittenEpisode {
   const beats = BEATS.filter((b) => call.lines.some((l) => l.beat === b));
@@ -57,12 +57,14 @@ export function counted(model: StoryModel, spent: (u: ClaudeUsage) => void, unti
 
 export async function storyWeek(userId: string, options: StoryOptions): Promise<StoryWeek | null> {
   const until = Date.now() + DEADLINE_MS;
-  const model = (given: StoryModel | undefined, maxTokens: number) => counted(
-    given ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.writerModel, maxTokens, timeoutMs: CALL_MS, maxRetries: 1 })), options.spent ?? (() => {}), until);
+  // Each call is counted under the model that made it: they cost different amounts.
+  const model = (given: StoryModel | undefined, name: string, maxTokens: number) => counted(
+    given ?? ((s, u) => claudeJsonCompletion(s, u, { model: name, maxTokens, timeoutMs: CALL_MS, maxRetries: 1 })), (u) => options.spent?.(u, name), until);
+  const { storyModel, storyCheckModel } = config.anthropic;
   const m = options.models ?? {};
   const person = await gatherPerson(userId, options);
-  const reading = await readPerson(person, { reader: model(m.reader, 6000), skeptic: model(m.skeptic, 4000) });
-  const call = await writeCall(reading, { asOf: person.asOf, writer: model(m.writer, 6000), checker: model(m.checker, 4000) });
+  const reading = await readPerson(person, { reader: model(m.reader, storyModel, 16000), skeptic: model(m.skeptic, storyCheckModel, 12000) });
+  const call = await writeCall(reading, { asOf: person.asOf, writer: model(m.writer, storyModel, 16000), checker: model(m.checker, storyCheckModel, 12000) });
   // Something forgotten while the call was being written must not be spoken.
   if (!call || !(await stillThere(userId, entriesBehind({ reading, call })))) return null;
   return { reading, call, episode: asEpisode(call) };
