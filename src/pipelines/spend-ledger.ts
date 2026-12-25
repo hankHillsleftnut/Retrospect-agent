@@ -24,6 +24,7 @@ export type SpendKind =
   | 'brief'
   | 'brief_audio'
   | 'onboarding_goals'
+  | 'onboarding_next_turn'
   | 'onboarding_interpret'
   | 'first_pass'
   /** A first-episode attempt that made no episode ($0; `model` = quiet_week | nothing_safe_to_say | failed). BR.quiet. */

@@ -10,6 +10,8 @@ import { loadOnboardingFacts, stageFor, advanceTowardEpisode } from '../onboardi
 import { defaultAdvanceDeps, advanceOnce } from '../jobs/onboarding-pipeline';
 import { writeNewDocumentVersion } from '../agents/cook0-agent';
 import { dreamer as defaultDreamer } from '../onboarding/dreamer';
+import { config } from '../config';
+import { gatherForQuestions, keepAnswer, nextModel, nextQuestion, nextQuestionOn, parseAsk, type NextDeps } from '../story/next-question';
 import type { DbUserUnderstanding, MagicMoment, UserUnderstandingDocument } from '../types';
 
 export interface OnboardingDeps {
@@ -18,10 +20,11 @@ export interface OnboardingDeps {
   checkSpend: typeof checkDailySpend;
   recordSpend: typeof recordSpend;
   dreamer: Pick<typeof defaultDreamer, 'poll'>;
+  next: Pick<NextDeps, 'gather' | 'model' | 'keep'>;
 }
 
 export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router {
-  const d: OnboardingDeps = { runMagicMoments: runMagicMomentsEngine, extractStatedGoals: extractStatedGoalsEngine, checkSpend: checkDailySpend, recordSpend, dreamer: defaultDreamer, ...deps };
+  const d: OnboardingDeps = { runMagicMoments: runMagicMomentsEngine, extractStatedGoals: extractStatedGoalsEngine, checkSpend: checkDailySpend, recordSpend, dreamer: defaultDreamer, next: { gather: gatherForQuestions, model: nextModel, keep: keepAnswer }, ...deps };
   const onboardingRouter = Router();
 
   /**
@@ -202,6 +205,27 @@ export function makeOnboardingRouter(deps: Partial<OnboardingDeps> = {}): Router
     } catch {
       console.error('[onboarding/dreaming] poll failed');
       return res.status(500).json({ error: 'dreaming_unavailable' });
+    }
+  });
+
+  /**
+   * POST /onboarding/next-turn -- the conversation so far in, the one next thing to say out.
+   * Off (404) unless ONBOARDING_NEXT_QUESTION=on. Keeps the newest answer once per turnId. When the model is late,
+   * wrong or over the spending cap, an easy question is asked instead, so the person never meets an error.
+   */
+  onboardingRouter.post('/next-turn', async (req, res) => {
+    if (!nextQuestionOn()) return res.status(404).json({ error: 'not_found' });
+    const ask = parseAsk(req.body);
+    if (typeof ask === 'string') return res.status(400).json({ error: ask });
+    try {
+      return res.json(await nextQuestion(ask, {
+        ...d.next,
+        maySpend: async () => (await d.checkSpend(ask.userId)).allowed,
+        spent: async (usage) => { await d.recordSpend(ask.userId, 'onboarding_next_turn', usageLines([{ model: config.anthropic.writerModel, usage }])); },
+      }));
+    } catch (err) {
+      console.error(`[onboarding/next-turn] failed: ${(err as Error).name}`);
+      return res.status(500).json({ error: 'next_turn_unavailable' });
     }
   });
 
