@@ -101,7 +101,7 @@ test('still far too long after the rewrite: no call, so nobody pays to voice it'
 });
 
 test('when the step is cut, what was said about the step goes with it', async () => {
-  const lines = [line('tension', 'think', 'I think the yes comes easier.'), line('next', 'suggest', 'Send the message on Tuesday.'), line('next', 'craft', 'That is the whole of it.')];
+  const lines = [line('tension', 'think', 'I think the yes comes easier.'), line('next', 'suggest', 'Send the message on Tuesday.'), line('next', 'craft', 'That is the whole of it.'), line('close', 'craft', 'Then it is sent.')];
   const failStep: StoryModel = async (_s, u) => ({ data: { lines: [...u.matchAll(/^(\d+)\. \[(.*)$/gm)].map((m) => ({ i: Number(m[1]), ok: !m[2]!.includes('Send the message'), why: 'no message in the evidence' })) }, usage });
   const call = await writeCall(reading, { asOf: p.asOf, writer: async () => ({ data: { title: 'T', lines }, usage }), checker: failStep });
   assert.equal(callText(call!), 'I think the yes comes easier.');
@@ -110,4 +110,10 @@ test('when the step is cut, what was said about the step goes with it', async ()
 test('the writer is told what they said no to, so it is never hinted at', () => {
   assert.match(writerPrompt({ ...reading, refused: ['The big plan is about his father.'] }, p.asOf), /SAID NO TO THESE.*\n- The big plan is about his father\./);
   assert.doesNotMatch(writerPrompt(reading, p.asOf), /SAID NO/);
+});
+
+test('a question too long to answer by ear is sent back', () => {
+  const ask = (n: number) => ({ beat: 'guess' as const, stance: 'ask' as const, text: `${'so '.repeat(n)}why?`, supports: items });
+  assert.match(tooMuch([ask(30)]).join(' '), /question is too long/);
+  assert.deepEqual(tooMuch([ask(10)]), []);
 });
