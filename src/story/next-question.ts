@@ -59,6 +59,29 @@ Return JSON only: {"move":"ask"|"done","say":"<what to say>","basis":[{"item":<e
 
 const plain = (t: string) => t.toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim();
 const asked = (turns: Turn[]) => turns.filter((t) => t.role === 'retro' && t.questionId && t.questionId !== CONNECT.id);
+const YES = /^(yes|yeah|yep|yup|correct|right|exactly|that's right|that is right|i did)( (yes|yeah|that's right|that is right|i did))*$/, NO = /^(no|nope|nah|not quite|that's wrong|that's not right|i didn't|no i didn't)$/;
+/**
+ * The conversation with the read-backs taken out. "Did you say …?" is not a question of its own: what they say to it
+ * belongs to the question before it. A yes confirms the words we read back. A no drops them, so that question is asked again.
+ */
+export function settled(turns: Turn[]): { turns: Turn[]; again?: Turn } {
+  const kept: Turn[] = [];
+  let checking = false, again: Turn | undefined;
+  for (const t of turns) {
+    again = undefined;
+    if (t.role === 'retro' && t.questionId?.startsWith('check:')) { checking = true; continue; }
+    if (!checking || t.role === 'retro') { checking = false; kept.push(t); continue; }
+    checking = false;
+    const heard = kept.at(-1)?.role === 'person' ? kept.pop() : undefined, said = plain(t.text), open = !t.unclear && (t.outcome ?? 'answered') === 'answered';
+    if (open && heard && YES.test(said)) kept.push({ ...heard, unclear: false });
+    else if (open && NO.test(said)) { if (kept.at(-1)?.role === 'retro') again = kept.pop(); }
+    else kept.push(t);
+  }
+  return { turns: kept, again };
+}
+/** What we read back: enough to recognise, short in any language. */
+const readBack = (t: string) => { const w = t.trim().split(/\s+/).slice(0, 25).join(' '); return [...w].slice(0, 200).join(''); };
+
 /** The questions they declined: a person's "declined" closes the question just before it. */
 export function closed(turns: Turn[]): string[] {
   return turns.flatMap((t, i) => (t.role === 'person' && t.outcome === 'declined' ? [turns.slice(0, i).reverse().find((x) => x.role === 'retro')?.text ?? ''] : [])).filter(Boolean);
@@ -101,13 +124,14 @@ export interface NextDeps { gather: (userId: string) => Promise<Person>; model: 
 const idOf = (turnId: string) => `q:${createHash('sha256').update(turnId).digest('hex').slice(0, 12)}`;
 
 export async function nextQuestion(a: AskNext, d: NextDeps): Promise<NextQuestion> {
-  const { turns, turnId } = a;
+  const { turnId } = a, { turns, again } = settled(a.turns);
   const count = asked(turns).length, last = turns.at(-1);
   const out = (questionId: string, move: Move, say: string, stage: NextQuestion['stage'], basis: NextQuestion['basis'] = []): NextQuestion => ({ turnId, questionId, move, say, basis, stage });
 
   // Words we may have misheard are checked before they are believed or kept.
-  if (last?.role === 'person' && last.unclear) return out(`check:${idOf(turnId)}`, 'check', `I want to be sure I heard you. Did you say "${last.text.trim().split(/\s+/).slice(0, 25).join(' ')}"?`, count <= EASY ? 'baseline' : 'specific');
-  await d.keep(a);
+  if (last?.role === 'person' && last.unclear) return out(`check:${idOf(turnId)}`, 'check', `I want to be sure I heard you. Did you say "${readBack(last.text)}"?`, count <= EASY ? 'baseline' : 'specific');
+  if (again) return out(again.questionId ?? idOf(turnId), 'ask', again.text, count < EASY ? 'baseline' : 'specific');
+  await d.keep({ ...a, turns });
   const today = new Date().toISOString().slice(0, 10);
   if (needsCare(turns.filter((t) => t.role === 'person').map((t, i) => ({ id: String(i), date: today, source: 'answer', who: 'said' as const, text: t.text })), today)) return out('done', 'done', CARE, 'specific');
   if (count >= MAX_QUESTIONS) return out('done', 'done', CLOSE, 'deeper');
@@ -146,18 +170,48 @@ export function answerId(userId: string, turnId: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
+const wasAnswered = (t: Turn) => t.role === 'person' && !!t.text.trim() && !t.unclear && (!t.outcome || t.outcome === 'answered');
+
+/** Everything answered so far, each under its question, as one text. */
+export function composeProfile(turns: Turn[]): string {
+  const blocks: string[] = [];
+  let asked: Turn | undefined;
+  for (const t of turns) {
+    if (t.role === 'retro') asked = t;
+    else if (asked && asked.questionId !== CONNECT.id && wasAnswered(t)) blocks.push(`${asked.text}\n${t.text.trim().replace(/\s*\n\s*/g, ' ')}`);
+  }
+  return blocks.join('\n\n');
+}
+
 /** Keeps the newest answer, with the question it answers. Skips, refusals and unclear words are not kept. */
 export async function keepAnswer(a: AskNext, db: typeof supabase = supabase): Promise<void> {
   const last = a.turns.at(-1);
-  if (last?.role !== 'person' || !last.text.trim() || last.unclear || (last.outcome && last.outcome !== 'answered')) return;
+  if (!last || !wasAnswered(last)) return;
   const q = [...a.turns].reverse().find((t) => t.role === 'retro');
   if (!q || q.questionId === CONNECT.id) return;
   const { error } = await db.from(Tables.RAW_CONTENT).upsert({
     id: answerId(a.userId, a.turnId), user_id: a.userId, content_type: 'onboarding_answer', content: last.text.trim(), authorship: 'self',
+    // Read through the profile below, so nothing waits on it: a pending row would hold the first episode back.
+    processing_status: 'completed',
     // questionKey and given are the names the first episode already reads (writer/first-episode.ts).
     metadata: { source: 'onboarding_chat', questionKey: q.questionId ?? idOf(a.turnId), given: last.via ?? 'typed', question: q.text, turn_id: a.turnId },
   }, { onConflict: 'id', ignoreDuplicates: true });
   if (error) throw new Error(`keep the answer: ${error.code ?? 'failed'}`);
+  // The first guess about a person, their goals and ingest all read the newest composed profile, as the app server writes it
+  // (backend src/onboarding/store.ts). Older ones still waiting are done with; strictly older, so a repeat never retires the newest.
+  const profile = () => db.from(Tables.RAW_CONTENT);
+  const wrote = await profile().upsert({
+    id: answerId(a.userId, `profile:${a.turnId}`), user_id: a.userId, content_type: 'onboarding_profile', content: composeProfile(a.turns), authorship: 'self',
+    metadata: { source: 'onboarding_chat' },
+  }, { onConflict: 'id', ignoreDuplicates: true });
+  if (wrote.error) throw new Error(`keep the profile: ${wrote.error.code ?? 'failed'}`);
+  const newest = await profile().select('created_at').eq('user_id', a.userId).eq('content_type', 'onboarding_profile').eq('processing_status', 'pending')
+    .order('created_at', { ascending: false }).limit(1).maybeSingle();
+  if (newest.error) throw new Error(`read the profile: ${newest.error.code ?? 'failed'}`);
+  if (!newest.data) return;
+  const older = await profile().update({ processing_status: 'completed', processed_at: new Date().toISOString() })
+    .eq('user_id', a.userId).eq('content_type', 'onboarding_profile').eq('processing_status', 'pending').lt('created_at', (newest.data as { created_at: string }).created_at);
+  if (older.error) throw new Error(`retire older profiles: ${older.error.code ?? 'failed'}`);
 }
 
 /** Seconds matter here: one try, no thinking first where the model allows that, and the easy question if it is late.

@@ -7,6 +7,8 @@ import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 import { makeOnboardingRouter } from '../src/routes/onboarding';
 import { gatherPerson } from '../src/story/gather';
+import { loadOnboardingFacts } from '../src/onboarding/pipeline';
+import { buildPool } from '../src/questions/run-first-pass';
 import type { Person } from '../src/story/evidence';
 import { BASELINE, MAX_QUESTIONS, keepAnswer, nextQuestion, parseAsk, questionProblem, type NextDeps, type Turn, nextOptions } from '../src/story/next-question';
 
@@ -78,6 +80,22 @@ test('someone who says they want to die is not asked another question', async ()
   assert.match(r.say, /988/);
 });
 
+test('a read-back is not a question of its own: yes keeps the words, no asks again, and nothing is skipped', async () => {
+  const kept: Turn[][] = [], d = deps(good, { keep: async (a) => { kept.push(a.turns); } });
+  const misheard = me('A big lunch at work.', { via: 'voice', unclear: true }), check: Turn = { role: 'retro', text: 'Did you say "A big lunch at work."?', questionId: 'check:q:1' };
+  for (const [reply, said] of [['Yes, that\u2019s right.', 'A big lunch at work.'], ['No, a big launch at work.', 'No, a big launch at work.']] as const) {
+    const r = await nextQuestion(ask([q(0), misheard, check, me(reply)]), d);
+    assert.equal(r.questionId, BASELINE[1].id);
+    assert.deepEqual(kept.pop()!.map((t) => [t.questionId, t.text, !!t.unclear]), [[BASELINE[0].id, BASELINE[0].say, false], [undefined, said, false]]);
+  }
+  const no: Turn[] = [q(0), misheard, check, me('No.')];
+  assert.equal((await nextQuestion(ask(no), d)).questionId, BASELINE[0].id);
+  assert.equal(kept.length, 0);
+  assert.equal((await nextQuestion(ask([...no, q(0), me('A big launch at work.')]), d)).questionId, BASELINE[1].id);
+  const long = await nextQuestion(ask([q(0), me('\u6211'.repeat(900), { unclear: true })]), d);
+  assert.ok(long.say.length < 260);
+});
+
 test('it ends', async () => {
   const many = Array.from({ length: MAX_QUESTIONS }, (_, i): Turn[] => [{ role: 'retro', text: `Q${i}?`, questionId: `q:${i}` }, me('Yes.')]).flat();
   assert.equal((await nextQuestion(ask(many), deps(good))).move, 'done');
@@ -89,7 +107,15 @@ test('an answer is kept once with its question, as their own words; a skip is no
   await keepAnswer({ ...a, turnId: 't10', turns: [q(0), me('', { outcome: 'skipped' })] });
   const p = await gatherPerson(user);
   assert.deepEqual(p.evidence.map((e) => [e.who, e.text]), [['said', 'I would be making furniture part-time.']]);
-  const { rows } = await db.query<{ metadata: any }>('SELECT metadata FROM raw_content WHERE user_id = $1', [user]);
+  const { rows } = await db.query<{ metadata: any }>('SELECT metadata FROM raw_content WHERE user_id = $1 AND content_type = \'onboarding_answer\'', [user]);
+  // One more answer: the whole conversation so far is the newest profile, and only that one is left to read.
+  await keepAnswer({ ...a, turnId: 't11', turns: [...two, q(2), me('Ask my sister.')] });
+  await keepAnswer(a);
+  const facts = await loadOnboardingFacts(user, supabase);
+  assert.deepEqual([facts.outstandingRows, facts.hasOwnAnswers], [1, true]);
+  const pool = await buildPool(user, supabase);
+  assert.equal(pool[0]!.text, `${BASELINE[0]!.say}\nA big launch at work.\n\n${BASELINE[1]!.say}\nI would be making furniture part-time.\n\n${BASELINE[2]!.say}\nAsk my sister.`);
+  assert.equal(pool[0]!.ownWords, true);
   assert.equal(rows[0]!.metadata.questionKey, BASELINE[1].id);
 });
 
