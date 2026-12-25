@@ -172,17 +172,6 @@ export function answerId(userId: string, turnId: string): string {
 
 const wasAnswered = (t: Turn) => t.role === 'person' && !!t.text.trim() && !t.unclear && (!t.outcome || t.outcome === 'answered');
 
-/** Everything answered so far, each under its question, as one text. */
-export function composeProfile(turns: Turn[]): string {
-  const blocks: string[] = [];
-  let asked: Turn | undefined;
-  for (const t of turns) {
-    if (t.role === 'retro') asked = t;
-    else if (asked && asked.questionId !== CONNECT.id && wasAnswered(t)) blocks.push(`${asked.text}\n${t.text.trim().replace(/\s*\n\s*/g, ' ')}`);
-  }
-  return blocks.join('\n\n');
-}
-
 /** Keeps the newest answer, with the question it answers. Skips, refusals and unclear words are not kept. */
 export async function keepAnswer(a: AskNext, db: typeof supabase = supabase): Promise<void> {
   const last = a.turns.at(-1);
@@ -191,27 +180,13 @@ export async function keepAnswer(a: AskNext, db: typeof supabase = supabase): Pr
   if (!q || q.questionId === CONNECT.id) return;
   const { error } = await db.from(Tables.RAW_CONTENT).upsert({
     id: answerId(a.userId, a.turnId), user_id: a.userId, content_type: 'onboarding_answer', content: last.text.trim(), authorship: 'self',
-    // Read through the profile below, so nothing waits on it: a pending row would hold the first episode back.
+    // Not pending, so nothing waits on it: that would hold the first episode back. The app server builds the one onboarding
+    // profile from these rows and its own (it reads source, questionKey, question and content), so no profile is written here.
     processing_status: 'completed',
     // questionKey and given are the names the first episode already reads (writer/first-episode.ts).
     metadata: { source: 'onboarding_chat', questionKey: q.questionId ?? idOf(a.turnId), given: last.via ?? 'typed', question: q.text, turn_id: a.turnId },
   }, { onConflict: 'id', ignoreDuplicates: true });
   if (error) throw new Error(`keep the answer: ${error.code ?? 'failed'}`);
-  // The first guess about a person, their goals and ingest all read the newest composed profile, as the app server writes it
-  // (backend src/onboarding/store.ts). Older ones still waiting are done with; strictly older, so a repeat never retires the newest.
-  const profile = () => db.from(Tables.RAW_CONTENT);
-  const wrote = await profile().upsert({
-    id: answerId(a.userId, `profile:${a.turnId}`), user_id: a.userId, content_type: 'onboarding_profile', content: composeProfile(a.turns), authorship: 'self',
-    metadata: { source: 'onboarding_chat' },
-  }, { onConflict: 'id', ignoreDuplicates: true });
-  if (wrote.error) throw new Error(`keep the profile: ${wrote.error.code ?? 'failed'}`);
-  const newest = await profile().select('created_at').eq('user_id', a.userId).eq('content_type', 'onboarding_profile').eq('processing_status', 'pending')
-    .order('created_at', { ascending: false }).limit(1).maybeSingle();
-  if (newest.error) throw new Error(`read the profile: ${newest.error.code ?? 'failed'}`);
-  if (!newest.data) return;
-  const older = await profile().update({ processing_status: 'completed', processed_at: new Date().toISOString() })
-    .eq('user_id', a.userId).eq('content_type', 'onboarding_profile').eq('processing_status', 'pending').lt('created_at', (newest.data as { created_at: string }).created_at);
-  if (older.error) throw new Error(`retire older profiles: ${older.error.code ?? 'failed'}`);
 }
 
 /** Seconds matter here: one try, no thinking first where the model allows that, and the easy question if it is late.

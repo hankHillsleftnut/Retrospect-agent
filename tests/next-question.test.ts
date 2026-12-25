@@ -8,7 +8,6 @@ import { supabase } from '../src/db/supabase';
 import { makeOnboardingRouter } from '../src/routes/onboarding';
 import { gatherPerson } from '../src/story/gather';
 import { loadOnboardingFacts } from '../src/onboarding/pipeline';
-import { buildPool } from '../src/questions/run-first-pass';
 import type { Person } from '../src/story/evidence';
 import { BASELINE, MAX_QUESTIONS, keepAnswer, nextQuestion, parseAsk, questionProblem, type NextDeps, type Turn, nextOptions } from '../src/story/next-question';
 
@@ -108,14 +107,10 @@ test('an answer is kept once with its question, as their own words; a skip is no
   const p = await gatherPerson(user);
   assert.deepEqual(p.evidence.map((e) => [e.who, e.text]), [['said', 'I would be making furniture part-time.']]);
   const { rows } = await db.query<{ metadata: any }>('SELECT metadata FROM raw_content WHERE user_id = $1 AND content_type = \'onboarding_answer\'', [user]);
-  // One more answer: the whole conversation so far is the newest profile, and only that one is left to read.
-  await keepAnswer({ ...a, turnId: 't11', turns: [...two, q(2), me('Ask my sister.')] });
-  await keepAnswer(a);
-  const facts = await loadOnboardingFacts(user, supabase);
-  assert.deepEqual([facts.outstandingRows, facts.hasOwnAnswers], [1, true]);
-  const pool = await buildPool(user, supabase);
-  assert.equal(pool[0]!.text, `${BASELINE[0]!.say}\nA big launch at work.\n\n${BASELINE[1]!.say}\nI would be making furniture part-time.\n\n${BASELINE[2]!.say}\nAsk my sister.`);
-  assert.equal(pool[0]!.ownWords, true);
+  // It never holds the first episode back, and the profile is left to the app server, which reads these fields.
+  assert.equal((await loadOnboardingFacts(user, supabase)).outstandingRows, 0);
+  assert.equal((await db.query("SELECT 1 FROM raw_content WHERE user_id = $1 AND content_type = 'onboarding_profile'", [user])).rows.length, 0);
+  assert.deepEqual([rows[0]!.metadata.source, rows[0]!.metadata.question], ['onboarding_chat', BASELINE[1].say]);
   assert.equal(rows[0]!.metadata.questionKey, BASELINE[1].id);
 });
 
