@@ -34,7 +34,7 @@ export const BASELINE = [
   { id: 'base:who', say: "Who do you talk to when something big is going on?" },
 ] as const;
 export const EASY = 2, MAX_QUESTIONS = 12, MAX_SAID = 45;
-const CONNECT = { id: 'connect', say: "I could ask better questions if I'd seen your week. Want to connect your calendar? You can say no and we'll keep talking." };
+const CONNECT = { id: 'connect', say: "My next questions come from your real week, so I need at least one source to go on. I read, I never post." };
 const MORE = "I'd like to stay with that for a second. What else is in it for you?";
 const CLOSE = "That's enough to start with. Thank you for telling me all that.";
 const CARE = "Thank you for telling me that. I'm going to stop asking questions here. If you might hurt yourself, please contact your local emergency number now. In the US you can call or text 988 at any hour.";
@@ -91,7 +91,7 @@ export function realBasis(raw: unknown, items: Numbered[], turns: Turn[]): NextQ
 export function nextPrompt(p: Person, items: Numbered[], turns: Turn[], refused: string[]): string {
   const talk = turns.map((t) => `${t.role === 'retro' ? 'RETRO' : 'THEM'}: ${t.outcome === 'skipped' ? '(skipped)' : t.outcome === 'declined' ? '(would rather not talk about it)' : t.text}`).join('\n');
   return [`TODAY: ${p.asOf}`, p.wantsToBeSpokenTo ? `HOW THEY ASKED TO BE SPOKEN TO: ${p.wantsToBeSpokenTo}` : null,
-    items.length ? `EVIDENCE\n${items.map(evidenceLine).join('\n')}` : 'EVIDENCE\n(nothing connected; go only on what they say)',
+    items.length ? `EVIDENCE\n${items.map(evidenceLine).join('\n')}` : 'EVIDENCE\n(nothing has arrived yet; go only on what they say)',
     refused.length ? `CLOSED SUBJECTS\n${refused.map((r) => `- ${r}`).join('\n')}` : null, `THE CONVERSATION SO FAR\n${talk}`,
     `Questions asked so far: ${asked(turns).length} of at most ${MAX_QUESTIONS}.`].filter(Boolean).join('\n\n');
 }
@@ -112,7 +112,8 @@ export async function nextQuestion(a: AskNext, d: NextDeps): Promise<NextQuestio
   if (needsCare(turns.filter((t) => t.role === 'person').map((t, i) => ({ id: String(i), date: today, source: 'answer', who: 'said' as const, text: t.text })), today)) return out('done', 'done', CARE, 'specific');
   if (count >= MAX_QUESTIONS) return out('done', 'done', CLOSE, 'deeper');
   if (count < EASY) return out(BASELINE[count]!.id, 'ask', BASELINE[count]!.say, 'baseline');
-  if (!a.connected.length && !turns.some((t) => t.questionId === CONNECT.id)) return out(CONNECT.id, 'offer_connect', CONNECT.say, 'baseline');
+  // Connecting one source is a required step (F263), so this stands until something is connected.
+  if (!a.connected.length) return out(CONNECT.id, 'offer_connect', CONNECT.say, 'baseline');
 
   // Whenever the model can't give a good one, the conversation still goes on: mid-thread by staying with what they
   // just said, otherwise with an easy question they haven't had.

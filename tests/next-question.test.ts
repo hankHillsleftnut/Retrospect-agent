@@ -23,14 +23,15 @@ const deps = (data: unknown, more: Partial<NextDeps> = {}): NextDeps => ({ gathe
 const ask = (turns: Turn[], connected: string[] = ['google']) => ({ userId: 'u', turnId: 't1', turns, connected });
 const good = { move: 'ask', say: 'You have a woodworking class coming up. Who knows you want to do this part-time?', basis: [{ item: 1, quote: 'Woodworking class' }, { item: 1, quote: 'Invented thing' }, { item: 0, quote: 'making furniture part-time' }] };
 
-test('two easy questions come first and need no model; then the sources are offered once', async () => {
+test('two easy questions come first and need no model; then one source is needed to go on', async () => {
   const never = deps(null, { model: async () => { throw new Error('called'); } });
   assert.equal((await nextQuestion(ask([], []), never)).questionId, BASELINE[0].id);
   assert.equal((await nextQuestion(ask(two.slice(0, 2), []), never)).questionId, BASELINE[1].id);
   const offer = await nextQuestion(ask(two, []), never);
   assert.equal(offer.move, 'offer_connect');
   const after = [...two, { role: 'retro', text: offer.say, questionId: offer.questionId } as Turn, me('No thanks', { outcome: 'declined' })];
-  assert.equal((await nextQuestion(ask(after, []), deps(good))).move, 'ask');
+  assert.equal((await nextQuestion(ask(after, []), never)).move, 'offer_connect');
+  assert.equal((await nextQuestion(ask(after), deps(good))).move, 'ask');
 });
 
 test('a specific question carries only reasons that are really there', async () => {
