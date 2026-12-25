@@ -110,7 +110,7 @@ export async function runWeeklyPodcasts(deps: WeeklyDeps = {}): Promise<{ eligib
       ran += 1;
       const result = await make(userId);
       console.log(
-        `[weekly-podcast] user=${userId} episode=${result.episodeId} title="${result.title}"`
+        `[weekly-podcast] user=${userId} episode=${result.episodeId}`
       );
     } catch (err) {
       console.error(`[weekly-podcast] user=${userId} failed:`, err instanceof Error ? err.message : err);
