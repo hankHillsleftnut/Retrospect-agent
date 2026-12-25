@@ -11,6 +11,7 @@ import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { claudeJsonCompletion, type ClaudeUsage } from '../services/anthropic';
 import { isClinical } from '../hypotheses/validate';
+import { writerThinking } from '../notifications/teaser';
 import { gatherPerson } from './gather';
 import { evidenceLine, numbered, type Numbered, type Person } from './evidence';
 import { overlap, refusedBefore } from './gates';
@@ -158,8 +159,10 @@ export async function keepAnswer(a: AskNext, db: typeof supabase = supabase): Pr
   if (error) throw new Error(`keep the answer: ${error.code ?? 'failed'}`);
 }
 
-/** Seconds matter here: one try, and the easy question if it is late. */
-export const nextModel: StoryModel = (s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.writerModel, maxTokens: 500, timeoutMs: 9000, maxRetries: 0 });
+/** Seconds matter here: one try, no thinking first where the model allows that, and the easy question if it is late.
+ *  Thinking counts against the limit, so a small limit with thinking left on would cut the question off. */
+export const nextOptions = (model: string) => ({ model, maxTokens: writerThinking(model) ? 500 : 3000, timeoutMs: 9000, maxRetries: 0, thinking: writerThinking(model) });
+export const nextModel: StoryModel = (s, u) => claudeJsonCompletion(s, u, nextOptions(config.anthropic.writerModel));
 export const gatherForQuestions = (userId: string): Promise<Person> => gatherPerson(userId);
 
 /** The request, or why it can't be read. */

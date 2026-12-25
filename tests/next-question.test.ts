@@ -8,7 +8,7 @@ import { supabase } from '../src/db/supabase';
 import { makeOnboardingRouter } from '../src/routes/onboarding';
 import { gatherPerson } from '../src/story/gather';
 import type { Person } from '../src/story/evidence';
-import { BASELINE, MAX_QUESTIONS, keepAnswer, nextQuestion, parseAsk, questionProblem, type NextDeps, type Turn } from '../src/story/next-question';
+import { BASELINE, MAX_QUESTIONS, keepAnswer, nextQuestion, parseAsk, questionProblem, type NextDeps, type Turn, nextOptions } from '../src/story/next-question';
 
 let db: PGlite;
 before(async () => { ({ db } = await freshDatabase()); const f = supabaseOnPglite(db); Object.assign(supabase, { from: f.from, rpc: f.rpc }); });
@@ -114,4 +114,11 @@ test('mid-thread, a question that fails stays with what they said instead of cha
   assert.match(r.say, /stay with that/);
   const again = await nextQuestion(ask([...deep, { role: 'retro', text: r.say, questionId: r.questionId }, me('I suppose it is mostly the money again.')]), deps(null));
   assert.equal(again.questionId, BASELINE[2].id);
+});
+
+test('a question is never cut off by thinking: it is off where it can be, and has room where it cannot', () => {
+  const now = nextOptions('claude-sonnet-5-5');
+  assert.ok(now.thinking && now.maxTokens === 500);
+  const other = nextOptions('some-other-model');
+  assert.ok(!other.thinking && other.maxTokens >= 3000);
 });
