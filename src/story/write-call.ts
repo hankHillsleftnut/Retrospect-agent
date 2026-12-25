@@ -90,7 +90,7 @@ export function writerPrompt(r: PersonReading, asOf: string, name?: string | nul
 }
 
 /** The most a listener can hold. The writer is asked for less; this is where it is sent back. */
-export const MAX_WORDS = 380, MAX_NUMBERS = 5, MAX_SENTENCE = 45;
+export const MAX_WORDS = 380, MAX_NUMBERS = 5, MAX_SENTENCE = 45, MAX_GUESS = 28;
 /** Past this after the rewrite, the call isn't made: it is too long to hear and is paid for by the character. */
 export const TOO_LONG = 460;
 const NUMBER = /\b(\d[\d,.:]*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty|forty|fifty|half a dozen)\b/gi;
@@ -102,6 +102,8 @@ export function tooMuch(lines: Line[]): string[] {
   if (words > MAX_WORDS) out.push(`the call is ${words} words; keep it under 340`);
   if (numbers > MAX_NUMBERS) out.push(`it says ${numbers} numbers and dates in figures or words; keep the three that matter and say the rest loosely`);
   for (const l of lines) if (l.text.split(/\s+/).length > MAX_SENTENCE) out.push(`too long to follow by ear: "${l.text}"`);
+  // A long question answers itself by the time it ends.
+  for (const l of lines) if (l.beat === 'guess' && l.stance === 'ask' && l.text.split(/\s+/).length > MAX_GUESS) out.push(`the question is too long to answer by ear; ask only its first half: "${l.text}"`);
   return out;
 }
 
@@ -152,7 +154,7 @@ export async function writeCall(r: PersonReading, options: { asOf: string; name?
   let much = tooMuch(lines);
   // Two rewrites with the reasons, so a cut never leaves a hole in the story. The second is only for lines that still can't be said.
   for (let round = 0; round < 2 && (problems.some(Boolean) || (round === 0 && much.length)); round++) {
-    const again = await writer(WRITER_SYSTEM, `${prompt}\n\nYOUR DRAFT\n${JSON.stringify({ title, lines: lines.map((l) => ({ beat: l.beat, stance: l.stance, text: l.text, because: l.supports.map((s) => s.n) })) })}\n\nTHESE LINES CAN'T BE SAID\n${lines.flatMap((l, i) => (problems[i] ? [`- "${l.text}" (${problems[i]})`] : [])).join('\n') || '- (none)'}${much.length ? `\n\nTOO MUCH FOR ONE LISTEN\n${much.map((m) => `- ${m}`).join('\n')}` : ''}\n\nReturn the whole call again. Fix or drop these so it still flows, and leave the good lines alone. The call still needs its one step.`);
+    const again = await writer(WRITER_SYSTEM, `${prompt}\n\nYOUR DRAFT\n${JSON.stringify({ title, lines: lines.map((l) => ({ beat: l.beat, stance: l.stance, text: l.text, because: l.supports.map((s) => s.n) })) })}\n\nTHESE LINES CAN'T BE SAID\n${lines.flatMap((l, i) => (problems[i] ? [`- "${l.text}" (${problems[i]})`] : [])).join('\n') || '- (none)'}${much.length ? `\n\nTOO MUCH FOR ONE LISTEN\n${much.map((m) => `- ${m}`).join('\n')}` : ''}\n\nReturn the whole call again. If a line is true but cited the wrong items, keep it and cite the item that shows it. Fix or drop the others so it still flows, and leave the good lines alone. The call still needs its one step.`);
     add('writer', again.usage);
     lines.forEach((l, i) => { if (problems[i]) cut.push({ text: l.text, why: problems[i]! }); });
     lines = parse(again.data);
@@ -161,8 +163,8 @@ export async function writeCall(r: PersonReading, options: { asOf: string; name?
     much = tooMuch(lines);
   }
   const passed = lines.filter((l, i) => { if (problems[i]) cut.push({ text: l.text, why: problems[i]! }); return !problems[i]; });
-  // Remarks about a step make no sense once the step itself is gone.
-  const kept = passed.some((l) => l.beat === 'next' && l.stance === 'suggest') ? passed : passed.filter((l) => l.beat !== 'next');
+  // Remarks about a step make no sense once the step itself is gone, and the close usually is one.
+  const kept = passed.some((l) => l.beat === 'next' && l.stance === 'suggest') ? passed : passed.filter((l) => l.beat !== 'next' && l.beat !== 'close');
   if (!kept.some((l) => l.beat === 'tension' || l.beat === 'attention')) return null;
   kept.sort((a, b) => BEATS.indexOf(a.beat) - BEATS.indexOf(b.beat));
   const words = callText({ lines: kept }).split(/\s+/).filter(Boolean).length;
