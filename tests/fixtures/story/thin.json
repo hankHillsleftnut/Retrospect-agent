@@ -1,0 +1,23 @@
+{
+ "persona": "new",
+ "fictional": true,
+ "as_of": "2026-10-19",
+ "name": "Sam",
+ "wants_to_be_spoken_to": null,
+ "evidence": [
+  {
+   "id": "s01",
+   "date": "2026-10-18",
+   "source": "session",
+   "who": "said",
+   "text": "\"I'm working on a job search. It's fine.\""
+  },
+  {
+   "id": "s02",
+   "date": "2026-10-18",
+   "source": "session",
+   "who": "said",
+   "text": "\"I like cooking.\""
+  }
+ ]
+}

@@ -1,0 +1,275 @@
+{
+ "persona": "dev",
+ "fictional": true,
+ "as_of": "2026-11-15",
+ "name": "Dev",
+ "wants_to_be_spoken_to": null,
+ "evidence": [
+  {
+   "id": "d01",
+   "date": "2026-02-17",
+   "source": "docs",
+   "who": "said",
+   "text": "Note titled \"new city who dis\": \"1. make friends (plural, ambitious). 2. play guitar again, like actually. 3. don't get fired. 4. buy a second fork\""
+  },
+  {
+   "id": "d02",
+   "date": "2026-03-03",
+   "source": "chat",
+   "who": "said",
+   "text": "To Claude: \"make me a beginner climbing plan. 8 weeks. assume the upper body of a victorian child\""
+  },
+  {
+   "id": "d03",
+   "date": "2026-03-07",
+   "source": "calendar",
+   "who": "did",
+   "text": "Added \"climbing induction\", Saturday 11 am to 12:30 pm, and a repeating \"climbing\" block on Mondays at 7 pm."
+  },
+  {
+   "id": "d04",
+   "date": "2026-03-12",
+   "source": "chat",
+   "who": "said",
+   "text": "Reply in the team chat to \"Drinks tonight, everyone welcome, just turn up\": \"tragically i am a houseplant on thursdays\""
+  },
+  {
+   "id": "d05",
+   "date": "2026-03-12",
+   "source": "health",
+   "who": "did",
+   "text": "Last walk of the day ended 6:41 pm. Asleep 1:52 am, 5 h 20 min."
+  },
+  {
+   "id": "d06",
+   "date": "2026-03-20",
+   "source": "session",
+   "who": "did",
+   "text": "Fixed four out-of-date steps in the team's setup instructions, then started a new page called \"things that broke me in week one\" with the error messages pasted in and a fix under each."
+  },
+  {
+   "id": "d07",
+   "date": "2026-04-11",
+   "source": "chat",
+   "who": "said",
+   "text": "Reply to Marcus, who wrote \"Potluck at ours tonight, could you bring your speaker? Ours died\": \"speaker and one (1) personality, on the way\""
+  },
+  {
+   "id": "d08",
+   "date": "2026-04-11",
+   "source": "health",
+   "who": "did",
+   "text": "Two walks logged: 6:10 to 6:32 pm, and 11:41 pm to 12:04 am."
+  },
+  {
+   "id": "d09",
+   "date": "2026-04-19",
+   "source": "email",
+   "who": "did",
+   "text": "Cancelled the climbing gym membership. Under \"reason for leaving\" typed \"gravity\"."
+  },
+  {
+   "id": "d10",
+   "date": "2026-04-28",
+   "source": "journal",
+   "who": "said",
+   "text": "\"restrung the guitar. played for an hour or so after dinner. fingers like raw sausages. neighbours remain at large\""
+  },
+  {
+   "id": "d11",
+   "date": "2026-04-28",
+   "source": "health",
+   "who": "did",
+   "text": "Asleep 11:21 pm, 7 h 38 min."
+  },
+  {
+   "id": "d12",
+   "date": "2026-05-09",
+   "source": "chat",
+   "who": "said",
+   "text": "Reply to a group message, \"Picnic by the river from 2, no need to bring anything, come whenever\": \"will try!!\""
+  },
+  {
+   "id": "d13",
+   "date": "2026-05-09",
+   "source": "health",
+   "who": "did",
+   "text": "412 steps for the day. No walks logged."
+  },
+  {
+   "id": "d14",
+   "date": "2026-05-20",
+   "source": "watched",
+   "who": "did",
+   "text": "Four pedalboard videos in a row, 11:48 pm to 1:35 am. The last one was \"Budget vs Boutique Overdrive: Blind Test\"."
+  },
+  {
+   "id": "d15",
+   "date": "2026-05-20",
+   "source": "health",
+   "who": "did",
+   "text": "Asleep 2:08 am, 5 h 2 min."
+  },
+  {
+   "id": "d16",
+   "date": "2026-06-03",
+   "source": "email",
+   "who": "other",
+   "text": "Automated digest from a rehearsal studio noticeboard: \"1 new post matches 'guitarist': Bassist and drummer seek guitarist, Wednesdays, rusty is fine.\""
+  },
+  {
+   "id": "d17",
+   "date": "2026-06-04",
+   "source": "chat",
+   "who": "said",
+   "text": "To Claude: \"two humans need a guitarist and 'rusty is fine' is my whole brand. messaging them tonight\""
+  },
+  {
+   "id": "d18",
+   "date": "2026-06-04",
+   "source": "email",
+   "who": "did",
+   "text": "Draft created 10:12 pm, subject \"rusty guitarist, as advertised\". Saved to drafts, not sent."
+  },
+  {
+   "id": "d19",
+   "date": "2026-06-16",
+   "source": "calendar",
+   "who": "did",
+   "text": "Accepted three 30-minute calls this week from Anika, who joined on the 8th. Titles: \"git help\", \"git help again\", \"sorry, git\"."
+  },
+  {
+   "id": "d20",
+   "date": "2026-06-24",
+   "source": "journal",
+   "who": "said",
+   "text": "\"guitar till ten. got half a chorus. it rhymes deploy with annoy. grammy pending\""
+  },
+  {
+   "id": "d21",
+   "date": "2026-06-24",
+   "source": "health",
+   "who": "did",
+   "text": "Asleep 11:08 pm, 7 h 51 min."
+  },
+  {
+   "id": "d22",
+   "date": "2026-07-08",
+   "source": "health",
+   "who": "did",
+   "text": "Bike ride logged, 8:05 to 8:31 am. First ride recorded this year."
+  },
+  {
+   "id": "d23",
+   "date": "2026-07-08",
+   "source": "session",
+   "who": "did",
+   "text": "Pull request for the export fix approved on first review with no comments. Merged 3:20 pm."
+  },
+  {
+   "id": "d24",
+   "date": "2026-07-18",
+   "source": "saved",
+   "who": "saved",
+   "text": "Article: \"How to Make Friends in a City Where You Know Nobody\". Unopened."
+  },
+  {
+   "id": "d25",
+   "date": "2026-07-25",
+   "source": "chat",
+   "who": "said",
+   "text": "Reply to Marcus, who wrote \"Quiz at ours tonight, can you run the scores?\": \"a spreadsheet at a party. i have trained my whole life for this\""
+  },
+  {
+   "id": "d26",
+   "date": "2026-07-25",
+   "source": "calendar",
+   "who": "did",
+   "text": "\"quiz (scorekeeper, very powerful)\" added for 7 to 9 pm. End time edited the next morning to 11:30 pm."
+  },
+  {
+   "id": "d27",
+   "date": "2026-08-13",
+   "source": "session",
+   "who": "said",
+   "text": "After Anika's first bug fix went in: \"that was all her. i just kept asking what the error said until it got embarrassed and left\""
+  },
+  {
+   "id": "d28",
+   "date": "2026-08-20",
+   "source": "chat",
+   "who": "said",
+   "text": "To Rohan, a friend from home, who asked about music: \"band thing is in motion mate. start practising your 'i knew him before' face\""
+  },
+  {
+   "id": "d29",
+   "date": "2026-08-20",
+   "source": "email",
+   "who": "did",
+   "text": "Opened the draft \"rusty guitarist, as advertised\" at 11:26 pm, changed the greeting from \"hi\" to \"hey\", closed it. Not sent."
+  },
+  {
+   "id": "d30",
+   "date": "2026-09-05",
+   "source": "saved",
+   "who": "saved",
+   "text": "Book sample: How to Write One Song by Jeff Tweedy. Unopened."
+  },
+  {
+   "id": "d31",
+   "date": "2026-09-17",
+   "source": "calendar",
+   "who": "did",
+   "text": "\"Team bowling, all sorted, just show up\", 6:30 pm. Response changed from accepted to declined at 5:52 pm."
+  },
+  {
+   "id": "d32",
+   "date": "2026-09-17",
+   "source": "chat",
+   "who": "said",
+   "text": "In the team chat: \"can't bowl tonight, my thumb has a prior engagement. knock one over for me\""
+  },
+  {
+   "id": "d33",
+   "date": "2026-09-29",
+   "source": "journal",
+   "who": "said",
+   "text": "\"played the whole old uni set start to finish. forgot the bridge of the third one so it doesn't have a bridge now\""
+  },
+  {
+   "id": "d34",
+   "date": "2026-09-29",
+   "source": "health",
+   "who": "did",
+   "text": "Asleep 11:15 pm, 7 h 29 min."
+  },
+  {
+   "id": "d35",
+   "date": "2026-10-14",
+   "source": "saved",
+   "who": "saved",
+   "text": "Sign-up page for an open mic, first Tuesday of the month, two songs each. Unopened."
+  },
+  {
+   "id": "d36",
+   "date": "2026-10-22",
+   "source": "email",
+   "who": "other",
+   "text": "Automated wiki notification: \"Your page 'things that broke me in week one' was linked from Engineering Onboarding. 41 views this month.\""
+  },
+  {
+   "id": "d37",
+   "date": "2026-11-08",
+   "source": "journal",
+   "who": "said",
+   "text": "\"nine months here. friends: some? unclear, awaiting audit. band: this is the month. i've said it in writing so it's legally binding\""
+  },
+  {
+   "id": "d38",
+   "date": "2026-11-11",
+   "source": "email",
+   "who": "did",
+   "text": "Cleared out the drafts folder, deleting 14 drafts. Kept one: \"rusty guitarist, as advertised\". Not sent."
+  }
+ ]
+}
