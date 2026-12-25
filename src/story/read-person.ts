@@ -26,6 +26,8 @@ export interface PersonReading {
   tone: string;
   /** What became of the step the last call left them with, when the evidence shows it. */
   since: { what: string; supports: Numbered[] } | null;
+  /** The step the last call left them with, when nothing shows what became of it. */
+  openStep?: string | null;
   /** The one thing this week is about: two true things that pull against each other. */
   thread: { wants: string; does: string; supports: Numbered[] } | null;
   readings: Reading[];
@@ -163,7 +165,7 @@ export async function readPerson(p: Person, options: { reader?: StoryModel; skep
   let skepticUsage = zero();
   const kept: Candidate[] = [];
   if (candidates.length) {
-    const res = await skeptic(SKEPTIC_SYSTEM, (p.name ? `THE PERSON: ${p.name}\n\n` : '') + candidates.map((c, i) => `CLAIM ${i + 1}${c.slot === 'guess' ? ' (a QUESTION)' : c.slot === 'step' || c.slot === 'pick' ? ' (a SUGGESTION)' : ''}: ${c.claim}\n${c.supports.map((s) => `- ${factLine(s)}`).join('\n')}`).join('\n\n')
+    const res = await skeptic(SKEPTIC_SYSTEM, `TODAY: ${p.asOf}\n${p.name ? `THE PERSON: ${p.name}\n` : ''}\n` + candidates.map((c, i) => `CLAIM ${i + 1}${c.slot === 'guess' ? ' (a QUESTION)' : c.slot === 'step' || c.slot === 'pick' ? ' (a SUGGESTION)' : ''}: ${c.claim}\n${c.supports.map((s) => `- ${factLine(s)}`).join('\n')}`).join('\n\n')
       + (refused.length ? `\n\nALREADY REFUSED\n${refused.map((t) => `- ${t}`).join('\n')}` : ''));
     skepticUsage = res.usage;
     const verdicts = new Map(list(res.data?.claims).map((v) => [Number(v?.n), v]));
@@ -190,6 +192,7 @@ export async function readPerson(p: Person, options: { reader?: StoryModel; skep
   return {
     tone: [empty.tone, safeTone(text(data?.tone))].filter(Boolean).join(' '),
     since: since ? { what: since.claim, supports: since.supports } : null,
+    openStep: since ? null : p.calls?.[0]?.step ?? null,
     thread: thread ? { wants: text(thread.raw.wants), does: text(thread.raw.does), supports: thread.supports } : null,
     readings: kept.filter((c) => c.slot === 'reading').map((c) => ({ kind: (KINDS as readonly string[]).includes(c.raw.kind) ? c.raw.kind as Kind : 'pattern', claim: c.claim, supports: c.supports })),
     guess: guess ? { question: guess.claim, supports: guess.supports } : null,

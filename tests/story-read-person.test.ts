@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { evidenceLine, factLine, foldRepeats, numbered, type Evidence, type Person } from '../src/story/evidence';
 import { guessProblem, overlap, readingProblem, supportsOf } from '../src/story/gates';
 import { needsCare } from '../src/story/care';
+import { isClinical } from '../src/hypotheses/validate';
 import { readPerson, readerPrompt, type StoryModel } from '../src/story/read-person';
 
 const e = (id: string, date: string, text: string, more: Partial<Evidence> = {}): Evidence => ({ id, date, source: 'journal', who: 'said', text, ...more });
@@ -179,7 +180,17 @@ test('the sceptic is told whose evidence it is, so a name in it is not taken for
   let asked = '';
   const skeptic: StoryModel = async (_s, p) => { asked = p; return { data: { claims: [] }, usage }; };
   await readPerson({ ...person, name: 'Maya' }, { reader: says({ readings: [good] }), skeptic });
-  assert.match(asked, /^THE PERSON: Maya\n/);
+  assert.match(asked, /^TODAY: 2026-10-20\nTHE PERSON: Maya\n/);
   await readPerson(person, { reader: says({ readings: [good] }), skeptic });
-  assert.match(asked, /^CLAIM 1/);
+  assert.match(asked, /^TODAY: 2026-10-20\n\nCLAIM 1/);
+});
+
+test('a step nothing shows the end of is carried on, and "add" is only a diagnosis when it is used as one', async () => {
+  const calls = [{ date: '2026-10-13', about: 'x', step: 'On Wednesday, price one box.' }];
+  const r = await readPerson({ ...person, calls }, { reader: says({ readings: [good] }), skeptic: allTrue });
+  assert.equal(r.openStep, 'On Wednesday, price one box.');
+  const known = await readPerson({ ...person, calls: [{ ...calls[0]!, date: '2026-10-11' }] }, { reader: says({ readings: [good], since: { what: 'You sold a box.', because: [n('f')] } }), skeptic: allTrue });
+  assert.equal(known.openStep, null);
+  assert.equal(isClinical('Open the draft and add one line.'), false);
+  for (const t of ['You might have ADD.', 'Do you have add?']) assert.equal(isClinical(t), true);
 });
