@@ -1,0 +1,310 @@
+{
+ "persona": "eli",
+ "fictional": true,
+ "as_of": "2026-12-06",
+ "name": "Eli",
+ "wants_to_be_spoken_to": "Straight. Don't hype me. If I'm doing the thing where I research instead of doing, just say it. But say it like a friend would.",
+ "evidence": [
+  {
+   "id": "e01",
+   "date": "2026-01-01",
+   "source": "docs",
+   "who": "said",
+   "text": "Goals doc \"2026\": \"1. Start Kitchen Table for real. 2. Run a half. 3. Fewer 1 a.m. nights. 4. See Dad more than holidays.\""
+  },
+  {
+   "id": "e02",
+   "date": "2026-02-08",
+   "source": "docs",
+   "who": "said",
+   "text": "One-pager for Kitchen Table, first version, opening line: \"Bea needs a better way to fill Saturday shifts.\""
+  },
+  {
+   "id": "e03",
+   "date": "2026-05-02",
+   "source": "chat",
+   "who": "did",
+   "text": "Pasted chapter notes from The Mom Test into Claude and asked for \"the five questions to ask Bea\". Saved the five questions."
+  },
+  {
+   "id": "e04",
+   "date": "2026-06-06",
+   "source": "calendar",
+   "who": "did",
+   "text": "Created a repeating block: \"Kitchen Table: build\", Saturdays 1 to 4 pm."
+  },
+  {
+   "id": "e05",
+   "date": "2026-06-13",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Bea spent 40 min on the phone finding a sub for the 8am. Three people said yes in the group text and none showed. She doesn't need more volunteers, she needs to know who's actually coming.\""
+  },
+  {
+   "id": "e06",
+   "date": "2026-06-13",
+   "source": "calendar",
+   "who": "did",
+   "text": "Kept the Saturday \"Kitchen Table: build\" block, 1 to 4 pm."
+  },
+  {
+   "id": "e07",
+   "date": "2026-07-18",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Good morning, busy. Nice crew.\""
+  },
+  {
+   "id": "e08",
+   "date": "2026-07-18",
+   "source": "calendar",
+   "who": "did",
+   "text": "Deleted that Saturday's \"Kitchen Table: build\" block."
+  },
+  {
+   "id": "e09",
+   "date": "2026-07-25",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Two new people turned up with no idea where to stand. Bea had the allergies list on a sticky note and lost it.\""
+  },
+  {
+   "id": "e10",
+   "date": "2026-07-25",
+   "source": "calendar",
+   "who": "did",
+   "text": "Kept the Saturday \"Kitchen Table: build\" block."
+  },
+  {
+   "id": "e11",
+   "date": "2026-08-08",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Bea tried SignUpGenius in 2023. Too many clicks for the older volunteers.\""
+  },
+  {
+   "id": "e12",
+   "date": "2026-09-12",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Driver cancelled at 7:50. Bea called eleven people off the sheet, half the numbers were old.\""
+  },
+  {
+   "id": "e13",
+   "date": "2026-09-12",
+   "source": "calendar",
+   "who": "did",
+   "text": "Kept the Saturday \"Kitchen Table: build\" block."
+  },
+  {
+   "id": "e14",
+   "date": "2026-09-17",
+   "source": "session",
+   "who": "said",
+   "text": "\"The launch was the team. I just ran the meetings.\""
+  },
+  {
+   "id": "e15",
+   "date": "2026-10-11",
+   "source": "docs",
+   "who": "said",
+   "text": "One-pager, sixth version, opening line: \"A platform for every food program.\""
+  },
+  {
+   "id": "e16",
+   "date": "2026-10-11",
+   "source": "session",
+   "who": "said",
+   "text": "\"Called Dad. He's worried about money for retirement again.\""
+  },
+  {
+   "id": "e17",
+   "date": "2026-10-14",
+   "source": "session",
+   "who": "said",
+   "text": "\"I've saved about ten months of expenses. I still can't afford to try.\""
+  },
+  {
+   "id": "e18",
+   "date": "2026-10-31",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"The sheet broke. Somebody sorted one column and every name moved. Bea laughed but she was close to tears.\""
+  },
+  {
+   "id": "e19",
+   "date": "2026-10-31",
+   "source": "calendar",
+   "who": "did",
+   "text": "Kept the Saturday \"Kitchen Table: build\" block."
+  },
+  {
+   "id": "e20",
+   "date": "2026-11-07",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Fine. Quick one.\""
+  },
+  {
+   "id": "e21",
+   "date": "2026-11-07",
+   "source": "calendar",
+   "who": "did",
+   "text": "Moved the \"Kitchen Table: build\" block, then deleted it."
+  },
+  {
+   "id": "e22",
+   "date": "2026-11-12",
+   "source": "chat",
+   "who": "did",
+   "text": "Asked ChatGPT \"Supabase vs Firebase for a small app\". This is the fourth time this year; the answer was the same each time."
+  },
+  {
+   "id": "e23",
+   "date": "2026-11-15",
+   "source": "health",
+   "who": "did",
+   "text": "Ran 9.2 miles, the longest run of the year."
+  },
+  {
+   "id": "e24",
+   "date": "2026-11-15",
+   "source": "session",
+   "who": "said",
+   "text": "\"Clearest I've felt in months. I kept thinking, it's just Bea's sheet. That's the whole thing.\""
+  },
+  {
+   "id": "e25",
+   "date": "2026-11-18",
+   "source": "session",
+   "who": "said",
+   "text": "\"Priya offered to introduce me to an angel who funds food nonprofits. I'll reply this week.\""
+  },
+  {
+   "id": "e26",
+   "date": "2026-11-26",
+   "source": "session",
+   "who": "said",
+   "text": "\"Thanksgiving. Dad brought up the hospital bill at the table.\""
+  },
+  {
+   "id": "e27",
+   "date": "2026-11-26",
+   "source": "docs",
+   "who": "said",
+   "text": "One-pager, ninth version, opening line: \"A national operating system for community food.\""
+  },
+  {
+   "id": "e28",
+   "date": "2026-11-28",
+   "source": "calendar",
+   "who": "did",
+   "text": "Skipped the \"Kitchen Table: build\" block."
+  },
+  {
+   "id": "e29",
+   "date": "2026-11-28",
+   "source": "watched",
+   "who": "did",
+   "text": "Watched four episodes of The Bear, Saturday night."
+  },
+  {
+   "id": "e30",
+   "date": "2026-11-29",
+   "source": "session",
+   "who": "said",
+   "text": "\"Dad asked, are you happy there? He thinks what I do isn't real work.\""
+  },
+  {
+   "id": "e31",
+   "date": "2026-12-01",
+   "source": "chat",
+   "who": "did",
+   "text": "Asked ChatGPT at 1:20 am \"am I behind at 31\". The sixth time this year."
+  },
+  {
+   "id": "e32",
+   "date": "2026-12-01",
+   "source": "health",
+   "who": "did",
+   "text": "Slept 5 h 10 m the night before. Across the year, all six nights he asked \"am I behind\" followed a night under six hours."
+  },
+  {
+   "id": "e33",
+   "date": "2026-12-01",
+   "source": "session",
+   "who": "said",
+   "text": "\"Danny's raising a Series A and I'm writing a self-review.\""
+  },
+  {
+   "id": "e34",
+   "date": "2026-12-03",
+   "source": "docs",
+   "who": "did",
+   "text": "Self-review draft: 140 words, the \"Impact\" section is blank. Due Friday 11 December."
+  },
+  {
+   "id": "e35",
+   "date": "2026-12-03",
+   "source": "session",
+   "who": "said",
+   "text": "\"I haven't talked to a single user yet. I should start doing that.\""
+  },
+  {
+   "id": "e36",
+   "date": "2026-12-05",
+   "source": "docs",
+   "who": "said",
+   "text": "Note after the kitchen shift: \"Bea asked if I could fix the sheet before the new volunteer season in January.\""
+  },
+  {
+   "id": "e37",
+   "date": "2026-12-05",
+   "source": "calendar",
+   "who": "did",
+   "text": "Went to the Common Pot kitchen shift. He has been to 31 of the last 34."
+  },
+  {
+   "id": "e38",
+   "date": "2026-12-05",
+   "source": "calendar",
+   "who": "did",
+   "text": "Skipped the \"Kitchen Table: build\" block. Since June: kept 4, moved 9, deleted 6, skipped 7."
+  },
+  {
+   "id": "e39",
+   "date": "2026-12-06",
+   "source": "calendar",
+   "who": "did",
+   "text": "Called Dad, Sunday 6 pm. Kept 33 of 35 since April."
+  },
+  {
+   "id": "e40",
+   "date": "2026-12-04",
+   "source": "saved",
+   "who": "saved",
+   "text": "Saved to read later: chapter 5 of The Mom Test, \"Commitment and advancement\" (Rob Fitzpatrick). Not opened."
+  },
+  {
+   "id": "e41",
+   "date": "2026-12-02",
+   "source": "saved",
+   "who": "saved",
+   "text": "Saved to read later: an article comparing no-code database tools, 38 minutes. Not opened."
+  },
+  {
+   "id": "e42",
+   "date": "2026-11-30",
+   "source": "saved",
+   "who": "saved",
+   "text": "Saved to read later: a post on how to raise a first round. Not opened."
+  },
+  {
+   "id": "e43",
+   "date": "2026-12-02",
+   "source": "email",
+   "who": "other",
+   "text": "Newsletter: \"10 signs you are self-sabotaging\". Automated."
+  }
+ ]
+}

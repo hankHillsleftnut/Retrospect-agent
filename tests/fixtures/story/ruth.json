@@ -1,0 +1,275 @@
+{
+ "persona": "ruth",
+ "fictional": true,
+ "as_of": "2026-11-22",
+ "name": "Ruth",
+ "wants_to_be_spoken_to": "Kindly and plainly, and not at length. No fuss, no pep talks. Don't tell me I'm marvellous. If you've noticed something, say it once and let me think about it.",
+ "evidence": [
+  {
+   "id": "r01",
+   "date": "2026-02-24",
+   "source": "docs",
+   "who": "said",
+   "text": "Note titled \"This year\": \"Paint again, even badly. Get my sister to take a share of Mum. Fix the back gate. Not interested in the lead nurse job, so stop asking me.\""
+  },
+  {
+   "id": "r02",
+   "date": "2026-03-03",
+   "source": "session",
+   "who": "did",
+   "text": "Asked Claude to compare two beginner Italian apps. Signed up for the cheaper one, monthly plan."
+  },
+  {
+   "id": "r03",
+   "date": "2026-03-12",
+   "source": "journal",
+   "who": "said",
+   "text": "\"Italian, lesson six. I can now order a coffee and say the cat is under the table. Mum thought I was on the phone.\""
+  },
+  {
+   "id": "r04",
+   "date": "2026-03-15",
+   "source": "calendar",
+   "who": "did",
+   "text": "Sunday, 7 pm: \"Phone sister\". Marked done. Note added to the entry: \"Told her all fine here.\""
+  },
+  {
+   "id": "r05",
+   "date": "2026-03-16",
+   "source": "health",
+   "who": "did",
+   "text": "Sleep log, night of Sunday 15 March: 4 h 40 min. Awake from 2:50 am."
+  },
+  {
+   "id": "r06",
+   "date": "2026-03-26",
+   "source": "calendar",
+   "who": "did",
+   "text": "\"Mum: memory clinic, 10:15\". Half day's leave booked. Marked done."
+  },
+  {
+   "id": "r07",
+   "date": "2026-03-26",
+   "source": "journal",
+   "who": "said",
+   "text": "\"Drew a radiator and two coats on the back of an envelope. The coats came out all right. Parking was £6.40.\""
+  },
+  {
+   "id": "r08",
+   "date": "2026-04-09",
+   "source": "chat",
+   "who": "did",
+   "text": "Asked Claude how to cancel the Italian app before it renewed. Cancelled it the same evening."
+  },
+  {
+   "id": "r09",
+   "date": "2026-04-11",
+   "source": "calendar",
+   "who": "did",
+   "text": "Created a repeating block: \"Paint, back bedroom\", Saturdays 2 to 4 pm."
+  },
+  {
+   "id": "r10",
+   "date": "2026-04-18",
+   "source": "calendar",
+   "who": "did",
+   "text": "Deleted that Saturday's \"Paint, back bedroom\" block. Added \"Mum: sheets, hair wash\" at 2 pm."
+  },
+  {
+   "id": "r11",
+   "date": "2026-04-22",
+   "source": "docs",
+   "who": "did",
+   "text": "Wrote a one-page sheet for school staff, \"What to do when a child can't get their breath\". Five numbered steps, with a drawing of an inhaler and spacer."
+  },
+  {
+   "id": "r12",
+   "date": "2026-05-06",
+   "source": "calendar",
+   "who": "did",
+   "text": "\"Mum: eye clinic, 2:30\". Marked done. Note: \"Ran 50 min late.\""
+  },
+  {
+   "id": "r13",
+   "date": "2026-05-06",
+   "source": "journal",
+   "who": "said",
+   "text": "\"Did a man's hands holding a newspaper, in biro. Then his shoes. Fish fingers for tea.\""
+  },
+  {
+   "id": "r14",
+   "date": "2026-05-17",
+   "source": "calendar",
+   "who": "did",
+   "text": "Sunday, 7 pm: \"Phone sister\". Marked done, 35 min. Note added: \"Her kitchen's finished. Said we're managing.\""
+  },
+  {
+   "id": "r15",
+   "date": "2026-05-18",
+   "source": "health",
+   "who": "did",
+   "text": "Sleep log, night of Sunday 17 May: 4 h 55 min. Up twice."
+  },
+  {
+   "id": "r16",
+   "date": "2026-05-21",
+   "source": "session",
+   "who": "said",
+   "text": "\"The breathing sheet? I only typed up what everybody knows already. Can you just make the font bigger.\""
+  },
+  {
+   "id": "r17",
+   "date": "2026-06-02",
+   "source": "saved",
+   "who": "saved",
+   "text": "Saved for later: \"Everyday Watercolor\" by Jenna Rainey, library catalogue page. Not opened since."
+  },
+  {
+   "id": "r18",
+   "date": "2026-06-09",
+   "source": "health",
+   "who": "did",
+   "text": "Logged a swim at the lido, 30 min. Sleep log for that night: 8 h 20 min."
+  },
+  {
+   "id": "r19",
+   "date": "2026-06-10",
+   "source": "journal",
+   "who": "said",
+   "text": "\"Lido yesterday with the school secretary, her idea. Freezing. Next door sat with Mum. We had chips after.\""
+  },
+  {
+   "id": "r20",
+   "date": "2026-06-16",
+   "source": "email",
+   "who": "other",
+   "text": "Automated mail from the pharmacy: \"A repeat prescription for the patient you care for is ready to collect. Please collect within 14 days.\""
+  },
+  {
+   "id": "r21",
+   "date": "2026-06-28",
+   "source": "calendar",
+   "who": "did",
+   "text": "Sunday, 7 pm: \"Phone sister\". Removed. Note: \"She's on the ferry, no signal.\""
+  },
+  {
+   "id": "r22",
+   "date": "2026-06-29",
+   "source": "health",
+   "who": "did",
+   "text": "Sleep log, night of Sunday 28 June: 7 h 05 min."
+  },
+  {
+   "id": "r23",
+   "date": "2026-07-04",
+   "source": "watched",
+   "who": "did",
+   "text": "Watched 25 min of a 60 min programme on painting harbours in watercolour. Stopped at 9:40 pm. Not resumed."
+  },
+  {
+   "id": "r24",
+   "date": "2026-07-22",
+   "source": "calendar",
+   "who": "did",
+   "text": "\"Mum: hospital, hip X-ray, 11:00\". Marked done. Note: \"Bring cardigan, it's cold in there.\""
+  },
+  {
+   "id": "r25",
+   "date": "2026-07-22",
+   "source": "journal",
+   "who": "said",
+   "text": "\"Took the little sketchbook. Three pages. A woman asleep with her mouth open, poor thing, and a rubber plant. Mum's hip is just wear.\""
+  },
+  {
+   "id": "r26",
+   "date": "2026-08-05",
+   "source": "chat",
+   "who": "did",
+   "text": "Sister messaged: \"I could come for the week of the 17th and do Mum, if that helps?\" Ruth replied: \"No need, love, we're managing. You have your holiday.\""
+  },
+  {
+   "id": "r27",
+   "date": "2026-08-12",
+   "source": "journal",
+   "who": "said",
+   "text": "\"I do wish she'd take a turn. One weekend a month would do me. Bins tomorrow.\""
+  },
+  {
+   "id": "r28",
+   "date": "2026-08-30",
+   "source": "saved",
+   "who": "saved",
+   "text": "Saved for later: article, \"Sharing a parent's care between brothers and sisters: a sample rota\". Unopened."
+  },
+  {
+   "id": "r29",
+   "date": "2026-09-09",
+   "source": "email",
+   "who": "did",
+   "text": "Sent the breathing sheet to two other schools whose offices had written asking for it. One had written: \"Our new teaching assistant followed it on Monday and knew just what to do.\" Ruth's reply: \"Help yourselves. Nothing special.\""
+  },
+  {
+   "id": "r30",
+   "date": "2026-09-13",
+   "source": "calendar",
+   "who": "did",
+   "text": "Sunday, 7 pm: \"Phone sister\". Marked done, 20 min. Note added: \"Said Mum's grand. Didn't mention the fall.\""
+  },
+  {
+   "id": "r31",
+   "date": "2026-09-14",
+   "source": "health",
+   "who": "did",
+   "text": "Sleep log, night of Sunday 13 September: 4 h 35 min. Awake from 3:10 am."
+  },
+  {
+   "id": "r32",
+   "date": "2026-09-26",
+   "source": "calendar",
+   "who": "did",
+   "text": "Deleted that Saturday's \"Paint, back bedroom\" block. Nothing added in its place."
+  },
+  {
+   "id": "r33",
+   "date": "2026-10-06",
+   "source": "email",
+   "who": "other",
+   "text": "Automated mail from the community arts centre: \"Your held place on Watercolour for Returners (Tuesdays, 6:30 pm) has expired because payment was not received.\""
+  },
+  {
+   "id": "r34",
+   "date": "2026-10-14",
+   "source": "calendar",
+   "who": "did",
+   "text": "\"Mum: foot clinic, 9:40\". Marked done. Note: \"Next one in 12 weeks.\""
+  },
+  {
+   "id": "r35",
+   "date": "2026-10-14",
+   "source": "journal",
+   "who": "said",
+   "text": "\"Drew the window with rain on it and put some colour on with the travel tin. Bit muddy. Kept it, though.\""
+  },
+  {
+   "id": "r36",
+   "date": "2026-10-21",
+   "source": "chat",
+   "who": "did",
+   "text": "Asked Claude to help word a message asking her sister to have Mum for the weekend of 14 November. Changed it twice, then wrote \"leave it for now\". Message not sent."
+  },
+  {
+   "id": "r37",
+   "date": "2026-11-03",
+   "source": "session",
+   "who": "said",
+   "text": "\"One of the Year 4s had a bad attack in the hall. I got him sat up and we counted the ceiling tiles till the ambulance came. Anyone would have. Can you help me fill in the incident form?\""
+  },
+  {
+   "id": "r38",
+   "date": "2026-11-15",
+   "source": "saved",
+   "who": "saved",
+   "text": "Saved for later: video, \"Loose skies in ten minutes, wet in wet\". Unopened."
+  }
+ ]
+}
