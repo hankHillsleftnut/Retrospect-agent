@@ -174,3 +174,12 @@ test('what they ruled out in their own words is closed for the whole call, and o
   assert.match(r.dropped[0]!.why, /already said no/);
   assert.equal(asked, '');
 });
+
+test('the sceptic is told whose evidence it is, so a name in it is not taken for somebody else', async () => {
+  let asked = '';
+  const skeptic: StoryModel = async (_s, p) => { asked = p; return { data: { claims: [] }, usage }; };
+  await readPerson({ ...person, name: 'Maya' }, { reader: says({ readings: [good] }), skeptic });
+  assert.match(asked, /^THE PERSON: Maya\n/);
+  await readPerson(person, { reader: says({ readings: [good] }), skeptic });
+  assert.match(asked, /^CLAIM 1/);
+});
