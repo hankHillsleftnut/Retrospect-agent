@@ -13,6 +13,7 @@ export interface ToCheck { stance: 'fact' | 'think' | 'ask' | 'suggest' | 'craft
 export const CHECK_SYSTEM = `You check lines from a personal phone call against evidence about the person. Each line has a stance:
 - fact: every checkable claim about the person must be stated in the evidence or plainly follow from it. Names, counts, days, order of events and quotes must match exactly.
 - think: the speaker's own reading, marked as such. Do NOT fail it because the reading is unproven. Fail it only if (a) a concrete event, count, date or quote inside it is wrong or missing from the evidence, or (b) it states what the person feels or intends as settled, with no "I think", "maybe" or similar in the line.
+  Also fail it if (c) it says "every", "each time", "only", "always" or "never" about them and the evidence doesn't show every case.
 - ask: fail it only if it takes a concrete event for granted that the evidence doesn't show. What it wonders about need not be proven.
 - suggest: fail it only if it takes for granted something about the person that the evidence contradicts or doesn't show.
 - craft: fail it if it slips in any claim about the person.
