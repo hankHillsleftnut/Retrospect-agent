@@ -106,3 +106,8 @@ test('when the step is cut, what was said about the step goes with it', async ()
   const call = await writeCall(reading, { asOf: p.asOf, writer: async () => ({ data: { title: 'T', lines }, usage }), checker: failStep });
   assert.equal(callText(call!), 'I think the yes comes easier.');
 });
+
+test('the writer is told what they said no to, so it is never hinted at', () => {
+  assert.match(writerPrompt({ ...reading, refused: ['The big plan is about his father.'] }, p.asOf), /SAID NO TO THESE.*\n- The big plan is about his father\./);
+  assert.doesNotMatch(writerPrompt(reading, p.asOf), /SAID NO/);
+});
