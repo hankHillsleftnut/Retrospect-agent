@@ -30,6 +30,7 @@ import { supabase } from '../db/supabase';
 import type { ClaimKind } from '../brain/lineage';
 import { planRetraction, type Edge, type Node } from '../corrections/retract';
 import { currentEdges, inactiveClaims } from '../corrections/apply';
+import { forgetStory } from '../story/forget';
 import { ownsRowPath, MEDIA_BUCKET, type SweepBucket } from '../users/delete-everything';
 
 /**
@@ -213,7 +214,8 @@ export async function forgetEntry(rawUserId: string, rawRawId: string, deps: For
 
   const { data: row, error } = await deps.db.from('raw_content').select('id,metadata').eq('id', rawId).eq('user_id', userId).maybeSingle();
   if (error) throw new Error(`forgetEntry: read ${error.code ?? 'failed'}`);
-  if (!row) return gone;
+  // A retry after the story's words could not be cleared finishes that part too.
+  if (!row) { await forgetStory(userId, rawId, deps.db as typeof supabase); return gone; }
 
   // 1. Files, before the row that names them goes.
   let files = 0;
@@ -242,6 +244,9 @@ export async function forgetEntry(rawUserId: string, rawRawId: string, deps: For
     r = data as Applied;
     break;
   }
+  // The entry is gone either way. A failure here is reported by step name; reading refuses these rows until it is cleared.
+  const failedSteps: string[] = [];
+  await forgetStory(userId, rawId, deps.db as typeof supabase).catch(() => { failedSteps.push('story'); deps.log(`[forget-entry] user=${userId} story words not cleared`); });
   if (r.already_gone) return { ...gone, deleted: { ...zeros(), files } };
 
   const weakened = Object.values(plan.weaken).reduce((n, ids) => n + ids.length, 0);
@@ -251,5 +256,5 @@ export async function forgetEntry(rawUserId: string, rawRawId: string, deps: For
     ` inferences=${r.inferences} actions=${r.actions} references=${r.references} summaries=${r.summaries} legacy=${r.legacy}` +
     ` traces=${r.traces} goals=${r.goals} reads=${r.reads ?? 0} marked=${r.marked ?? 0} edges=${r.edges} files=${files} weakened=${weakened}`,
   );
-  return { forgotten: true, alreadyGone: false, deleted, weakened, failedSteps: [] };
+  return { forgotten: true, alreadyGone: false, deleted, weakened, failedSteps };
 }

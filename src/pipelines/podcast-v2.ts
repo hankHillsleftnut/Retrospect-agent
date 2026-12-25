@@ -31,6 +31,9 @@ import { readSaidVsDid } from '../understanding/said-vs-did';
 import { readContentGroups, nameGroups } from '../understanding/content-groups';
 import { planEpisode, type EpisodePlan } from '../planner/plan';
 import { writeEpisode, scriptText, type WriterStyle } from '../writer/write-episode';
+import { storyOn } from '../story/enabled';
+import { askedGuess, remember, storyWeek } from '../story/weekly-call';
+import { rememberGuess } from '../story/gather';
 import { firstEpisodePlan, loadOwnAnswers, type OwnAnswer } from '../writer/first-episode';
 import type { PodcastOptions, PodcastResult } from './podcast';
 import type { ClaudeUsage } from '../services/anthropic';
@@ -56,6 +59,8 @@ export interface PodcastV2Deps {
   tts: EpisodeTts;
   /** What they answered in onboarding, for a first episode (F347). Unset: read from the database. */
   ownAnswers?: (userId: string) => Promise<OwnAnswer[]>;
+  /** The story call, for people listed in STORY_USERS. Unset: the real one. */
+  story?: typeof storyWeek;
 }
 
 export const defaultPodcastV2Deps: PodcastV2Deps = {
@@ -113,13 +118,24 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
     const learning = process.env.ENABLE_LEARNING === 'true' ? (await readLearning(options.userId)).current?.arms : undefined;
     const first = options.kind === 'first';
     // No hypothesis is proposed or offered minutes after sign-up: nothing to rest one on, and it is a model call in front of the first episode (F341).
-    const offer = first ? null : await deps.hypotheses(options.userId, contract, trace, !!options.dryRun, appetite, now);
+    // The story call: only for people in STORY_USERS, never a first episode. No call, or any failure
+    // inside it, and the episode below runs exactly as it does today.
+    let story: Awaited<ReturnType<typeof storyWeek>> = null;
+    if (!first && storyOn(options.userId)) {
+      try {
+        const { data: t } = await supabase.from(Tables.USER_PREFERENCES).select('tone').eq('user_id', options.userId).maybeSingle();
+        story = await (deps.story ?? storyWeek)(options.userId, { now, tone: (t as { tone?: string } | null)?.tone ?? null, spent: (u) => trace.addCost({ anthropic_tokens_input: u.inputTokens, anthropic_tokens_output: u.outputTokens }, config.anthropic.writerModel) });
+      } catch (err) {
+        console.warn(`[podcast-v2] story skipped: ${(err as Error).name}`);
+      }
+    }
+    const offer = first || story ? null : await deps.hypotheses(options.userId, contract, trace, !!options.dryRun, appetite, now);
     const weekPlan = planEpisode(contract, { saidVsDid: saidVsDid.goals, content: content.groups, learning }, 6, appetite, offer);
     // F347: a first episode stands on what they just told us, never on patterns counted out of a
     // freshly synced inbox. With no answers on record it is the ordinary plan.
     const plan = first ? firstEpisodePlan(weekPlan, await (deps.ownAnswers ?? loadOwnAnswers)(options.userId)) : weekPlan;
     // Nothing clears the bar to be said: a quiet week (planner v2 never pads). A state, not a failure.
-    if (plan.items.length === 0) {
+    if (!story && plan.items.length === 0) {
       await trace.complete();
       return notMade(trace, 'quiet_week', plan, { sentences: 0, kept: 0, cut: 0 });
     }
@@ -127,7 +143,7 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
     const style = (process.env.EPISODE_WRITER_STYLE as WriterStyle | undefined) ?? 'heavy';
     const { data: userRow } = await supabase.from(Tables.USERS).select('voice_persona').eq('id', options.userId).maybeSingle();
     const { data: prefs } = await supabase.from(Tables.USER_PREFERENCES).select('tone').eq('user_id', options.userId).maybeSingle();
-    const episode = await deps.write(plan, {
+    const episode = story ? story.episode : await deps.write(plan, {
       asOf, style, listener: { tone: (prefs as { tone?: string } | null)?.tone ?? null, first: first && plan.items.some((i) => i.kind === 'own_words') },
       // Every label the brain holds, spoken or not: none may be read out raw (F347).
       rawLabels: contract.patterns.map((p) => p.label),
@@ -183,14 +199,17 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
         user_id: options.userId, title: episode.title, description: summary.split('\n')[0]!.slice(0, 280), script,
         audio_path: audioPath, audio_url: audioUrl, duration_seconds: durationSeconds, mood: 'reflective', generation_type: options.kind ?? 'weekly', status: 'ready',
         episode_number: (count ?? 0) + 1, covers_period_start: new Date(now.getTime() - 28 * 864e5).toISOString(), covers_period_end: now.toISOString(),
-        outline: { planner: 'v2', style, plan } as unknown as Record<string, unknown>,
-        topics_covered: plan.items.map((i) => i.kind), summary, summary_embedding: await deps.embed(summary),
-        metadata: { planner: 'v2', writer_style: style, voice_persona: persona, word_count: script.split(/\s+/).length, guard: episode.stats, withheld: plan.withheld.length, ...(timings ? { timings } : {}) },
+        outline: (story ? remember(story) : { planner: 'v2', style, plan }) as unknown as Record<string, unknown>,
+        topics_covered: story ? ['story'] : plan.items.map((i) => i.kind), summary, summary_embedding: await deps.embed(summary),
+        metadata: { planner: story ? 'story' : 'v2', writer_style: style, voice_persona: persona, word_count: script.split(/\s+/).length, guard: episode.stats, withheld: plan.withheld.length, ...(timings ? { timings } : {}) },
       }).select('id').single();
       if (error) throw new Error(`Insert podcast episode failed: ${error.message}`);
       episodeId = (row as { id: string }).id;
       // Counted only if the offer survived the fact check into the script.
       if (plan.hypothesis && episode.sections.some((s) => s.id === `hypothesis:${plan.hypothesis!.id}` && s.kept.length)) await markOffered(options.userId, plan.hypothesis.id);
+      // Remembered only if the question was really asked, so a yes or no has something to land on.
+      const asked = story && askedGuess(story);
+      if (asked) await rememberGuess(options.userId, asked).catch((e: Error) => console.warn(`[podcast-v2] guess not remembered: ${e.name}`));
       trace.setEpisodeId(episodeId);
     }
     await trace.complete();
