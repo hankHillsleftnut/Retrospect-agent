@@ -20,7 +20,7 @@ export type FrameworkId = keyof typeof FRAMEWORKS;
  * it gently doesn't get it through.
  */
 const CLINICAL = [
-  /\bdepress/i, /\banxiety\b/i, /\bdisorder/i, /\bdisordered\b/i, /\badhd\b/i, /\badd\b/i, /\btrauma/i, /\bptsd\b/i,
+  /\bdepress/i, /\banxiety\b/i, /\bdisorder/i, /\bdisordered\b/i, /\badhd\b/i, /\bADD\b/, /\b(have|has|had|got|with|your|my) add\b/i, /\btrauma/i, /\bptsd\b/i,
   /\bbipolar\b/i, /\bmanic\b/i, /\bmania\b/i, /\bnarcissis/i, /\bocd\b/i, /\bobsessive/i, /\bcompulsive/i, /\baddict/i,
   /\bburnout\b/i, /\bautis/i, /\bspectrum\b/i, /\bpanic\b/i, /\bcodependen/i, /\binsomnia\b/i, /\bsymptom/i,
   /\bself[- ]medicat/i, /\bdissociat/i, /\battachment (issue|style|disorder)/i, /\bdiagnos/i, /\bpatholog/i, /\bsyndrome\b/i,
