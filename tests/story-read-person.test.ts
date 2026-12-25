@@ -160,3 +160,17 @@ test('a busy calendar never pushes out what they said', () => {
   assert.equal(shown.filter((i) => i.who === 'said').length, 20);
   assert.match(evidenceLine(shown.at(-1)!), /planned, not proof/);
 });
+
+test('what they ruled out in their own words is closed for the whole call, and only their own words can close it', async () => {
+  const p: Person = { asOf: '2026-10-20', evidence: Array.from({ length: 8 }, (_, i) => ({ id: `e${i}`, date: `2026-10-0${i + 1}`, source: i % 2 ? 'journal' : 'calendar', who: i % 2 ? 'said' as const : 'did' as const, text: ['Kitchen shift', 'Bea asked about the rota.', 'Dentist', 'Rain all day, stayed in.', 'Call with Dad', 'Wrote two pages of the plan.', 'Half marathon', 'He would like the small one better.'][i]! })) };
+  const items = numbered(p), said = items.find((i) => i.who === 'said')!.n, did = items.find((i) => i.who === 'did')!.n;
+  let asked = '';
+  const r = await readPerson(p, {
+    reader: async () => ({ data: { ruled_out: [{ what: 'The big plan is about impressing his father.', because: [said] }, { what: 'The kitchen shifts are only for company.', because: [did] }], readings: [{ kind: 'pattern', claim: 'The big plan is really about impressing your father.', because: [said, did] }] }, usage: { inputTokens: 1, outputTokens: 1 } }),
+    skeptic: async (_s, u) => { asked = u; return { data: { claims: [] }, usage: { inputTokens: 1, outputTokens: 1 } }; },
+  });
+  assert.deepEqual(r.refused, ['The big plan is about impressing his father.']);
+  assert.equal(r.readings.length, 0);
+  assert.match(r.dropped[0]!.why, /already said no/);
+  assert.equal(asked, '');
+});

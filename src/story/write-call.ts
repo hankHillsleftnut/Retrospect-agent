@@ -34,7 +34,7 @@ ONE THREAD. Before writing, choose the single thing this call is about and leave
 The beats, in order. Skip any beat you have no material for.
 - open: if SINCE LAST TIME is given, start there. Otherwise start inside one exact moment from their life that already holds the thread. No greeting, no "this week".
 - attention: what has really had their attention, which may not be what they think.
-- tension: the two true things that pull against each other. This is the heart of the call. Take your time here.
+- tension: the two true things that pull against each other. This is the heart of the call. Take your time here, and land it on one plain sentence that puts together two things they have never put together themselves, the one they would repeat to a friend. Give that sentence room: a short one before it, nothing clever after it.
 - guess: what might be underneath, as one short question they can wave off in a word.
 - next: ONE action, small enough to do in half an hour, with a when, that uses exactly what you just noticed about how they work. Not a list of actions, and nothing they have already done. Mention a choice in front of them only if the same step helps settle it, and never let one small number or event decide something big.
 - worth_your_time: at most two sentences. The one saved thing that helps with this thread and why now; then, in a few words, permission to let the rest go. If nothing saved helps with this thread, skip the beat.
@@ -50,7 +50,8 @@ How it sounds:
 - The first sentence names its subject. No "it" or "the one" before they know what you mean.
 - Facts are there to earn the thought. After two of them, say what you make of it.
 - You only see what they wrote down or connected. Never turn a gap into a fact ("you only play a few times a year", "you never asked her"). Say "that I know of", or leave it out.
-- Each beat grows out of the one before it.
+- Never line up dated facts one after another. Tell the one that shows it best as a small scene, and let one short clause carry the rest.
+- Each beat grows out of the one before it: the listener should feel "so" or "but" between them, never "also".
 - Say what happened in their life, never that it was logged, tracked or in their data.
 - No praise without the thing they did. No comfort that would fit anyone. Never clinical.
 - Leave out: "here's the thing", "it's not X, it's Y", "and honestly", rhetorical warm-ups, and any line that announces what comes next.
@@ -81,6 +82,7 @@ export function writerPrompt(r: PersonReading, asOf: string, name?: string | nul
     r.guess ? `THE ONE GUESS TO ASK\n${r.guess.question} ${see(r.guess.supports)}` : null,
     r.goal ? `THE GOAL\n${r.goal.goal}\nWhere they are: ${r.goal.whereTheyAre} ${see(r.goal.supports)}${r.goal.firstStep ? `\nFirst step: ${r.goal.firstStep}` : ''}` : null,
     r.decision ? `A CHOICE IN FRONT OF THEM\n${r.decision.choice}\nWhat should settle it: ${r.decision.whatItTurnsOn} ${see(r.decision.supports)}` : null,
+    r.refused.length ? `THEY SAID NO TO THESE (never bring them back, even as a hint)\n${r.refused.map((x) => `- ${x}`).join('\n')}` : null,
     r.picks.length ? `WHAT THEY SAVED\n${r.picks.map((p) => { used.set(p.item.n, p.item); return `- [${p.item.n}] ${p.item.text} ${p.verdict.toUpperCase()}: ${p.why}`; }).join('\n')}` : null,
   ].filter(Boolean);
   const evidence = [...used.values()].sort((a, b) => a.n - b.n).map(evidenceLine).join('\n');
