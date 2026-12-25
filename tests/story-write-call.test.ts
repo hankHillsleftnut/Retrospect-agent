@@ -123,3 +123,8 @@ test('the checker is told whose evidence it is', () => {
   assert.match(checkPrompt(one, p.asOf, [], 'Maya'), /\nTHE PERSON: Maya\n/);
   assert.doesNotMatch(checkPrompt(one, p.asOf), /THE PERSON/);
 });
+
+test('last week\'s step is asked about first when nothing shows what became of it', () => {
+  assert.match(writerPrompt({ ...reading, openStep: 'Price one box.' }, p.asOf), /nothing shows what became of it\)\nPrice one box\.\nThe very first sentence/);
+  assert.doesNotMatch(writerPrompt(reading, p.asOf), /LAST CALL'S STEP/);
+});
