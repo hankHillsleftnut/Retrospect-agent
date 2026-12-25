@@ -77,6 +77,7 @@ export function writerPrompt(r: PersonReading, asOf: string, name?: string | nul
     name ? `THEIR NAME: ${name} (use it once at most)` : null,
     `HOW TO TALK TO THEM: ${r.tone}`,
     r.since ? `SINCE LAST TIME (open with this, in one or two plain sentences, no scolding and no gold star)\n${r.since.what} ${see(r.since.supports)}` : null,
+    r.openStep ? `LAST CALL'S STEP (nothing shows what became of it)\n${r.openStep}\nThe very first sentence of the call asks how that went, in under twelve words, stance "ask", the way a friend would ("Did you ever ring the dentist?"). Don't guess the answer, don't mention it again, and go straight on to the moment.` : null,
     r.thread ? `THE TENSION\nThey want: ${r.thread.wants}\nThey do: ${r.thread.does} ${see(r.thread.supports)}` : null,
     r.readings.length ? `WHAT IT ADDS UP TO (thoughts, not facts)\n${r.readings.map((x) => `- (${x.kind}) ${x.claim} ${see(x.supports)}`).join('\n')}` : null,
     r.guess ? `THE ONE GUESS TO ASK\n${r.guess.question} ${see(r.guess.supports)}` : null,
@@ -134,7 +135,7 @@ export async function writeCall(r: PersonReading, options: { asOf: string; name?
 
   // A thought may lean on readings that already passed their own gates.
   const checked = [
-    ...(r.since ? [r.since.what] : []),
+    ...(r.since ? [r.since.what] : []), ...(r.openStep ? [`Last week's call left them with this step: ${r.openStep}`] : []),
     ...r.readings.map((x) => x.claim), ...(r.thread ? [r.thread.wants, r.thread.does] : []),
     ...(r.goal ? [r.goal.whereTheyAre, r.goal.firstStep].filter(Boolean) : []), ...(r.decision ? [r.decision.choice, r.decision.whatItTurnsOn] : []),
     ...r.picks.map((p) => `${p.item.text} ${p.why}`),
