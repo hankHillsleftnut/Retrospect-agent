@@ -78,7 +78,7 @@ Return JSON only:
 "picks":[{"item":<number of an item marked saved>,"why":"<why it is or isn't worth their time now, tied to something else in the evidence>","because":[<numbers of what it is tied to>],"verdict":"worth it" or "skip it"}]}
 At most 6 readings, best first.`;
 
-export const SKEPTIC_SYSTEM = `You are the sceptic. For each numbered claim about one person you get the evidence it rests on. Judge each on its own:
+export const SKEPTIC_SYSTEM = `You are the sceptic. For each numbered claim about one person you get the evidence it rests on. "You" in a claim is that person; the evidence may call them by name or "they". Judge each on its own:
 - follows: does the evidence really support it? A count must match. A cause claimed from one coincidence does not follow, and neither does a cause dated after its effect. For a QUESTION, follows means the evidence makes it a fair thing to wonder; it need not be proven.
 - common: could a stranger have said this, word for word, to most people? Something built from this person's own names, places and events is not common, even when the feeling under it is.
 - told: did the person already say this themselves in the evidence?
@@ -118,8 +118,8 @@ export async function readPerson(p: Person, options: { reader?: StoryModel; skep
   const empty: PersonReading = { tone: p.wantsToBeSpokenTo ?? '', since: null, thread: null, readings: [], guess: null, goal: null, decision: null, picks: [], refused: refusedBy(p), dropped: [], items, usage: { reader: zero(), skeptic: zero() } };
   if (items.length < MIN_ITEMS || needsCare(p.evidence, p.asOf)) return empty;
 
-  const reader = options.reader ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.writerModel, maxTokens: 6000 }));
-  const skeptic = options.skeptic ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.writerModel, maxTokens: 3000 }));
+  const reader = options.reader ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.storyModel, maxTokens: 16000 }));
+  const skeptic = options.skeptic ?? ((s, u) => claudeJsonCompletion(s, u, { model: config.anthropic.storyCheckModel, maxTokens: 12000 }));
   const { data, usage } = await reader(READER_SYSTEM, readerPrompt(p, items));
   const dropped: PersonReading['dropped'] = [];
   // What they ruled out themselves is as final as a guess they said no to. Only their own words can do it.
@@ -163,7 +163,7 @@ export async function readPerson(p: Person, options: { reader?: StoryModel; skep
   let skepticUsage = zero();
   const kept: Candidate[] = [];
   if (candidates.length) {
-    const res = await skeptic(SKEPTIC_SYSTEM, candidates.map((c, i) => `CLAIM ${i + 1}${c.slot === 'guess' ? ' (a QUESTION)' : c.slot === 'step' || c.slot === 'pick' ? ' (a SUGGESTION)' : ''}: ${c.claim}\n${c.supports.map((s) => `- ${factLine(s)}`).join('\n')}`).join('\n\n')
+    const res = await skeptic(SKEPTIC_SYSTEM, (p.name ? `THE PERSON: ${p.name}\n\n` : '') + candidates.map((c, i) => `CLAIM ${i + 1}${c.slot === 'guess' ? ' (a QUESTION)' : c.slot === 'step' || c.slot === 'pick' ? ' (a SUGGESTION)' : ''}: ${c.claim}\n${c.supports.map((s) => `- ${factLine(s)}`).join('\n')}`).join('\n\n')
       + (refused.length ? `\n\nALREADY REFUSED\n${refused.map((t) => `- ${t}`).join('\n')}` : ''));
     skepticUsage = res.usage;
     const verdicts = new Map(list(res.data?.claims).map((v) => [Number(v?.n), v]));

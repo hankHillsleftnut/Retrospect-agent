@@ -124,7 +124,7 @@ export async function runPodcastV2(options: PodcastOptions, deps: PodcastV2Deps 
     if (!first && storyOn(options.userId)) {
       try {
         const { data: t } = await supabase.from(Tables.USER_PREFERENCES).select('tone').eq('user_id', options.userId).maybeSingle();
-        story = await (deps.story ?? storyWeek)(options.userId, { now, tone: (t as { tone?: string } | null)?.tone ?? null, spent: (u) => trace.addCost({ anthropic_tokens_input: u.inputTokens, anthropic_tokens_output: u.outputTokens }, config.anthropic.writerModel) });
+        story = await (deps.story ?? storyWeek)(options.userId, { now, tone: (t as { tone?: string } | null)?.tone ?? null, spent: (u, model) => trace.addCost({ anthropic_tokens_input: u.inputTokens, anthropic_tokens_output: u.outputTokens }, model) });
       } catch (err) {
         console.warn(`[podcast-v2] story skipped: ${(err as Error).name}`);
       }

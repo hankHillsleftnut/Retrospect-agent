@@ -137,7 +137,7 @@ export async function rememberGuess(userId: string, guess: Guess, db: typeof sup
   const { data, error } = await db.from('hypotheses').insert({
     user_id: userId, framework: STORY_FRAMEWORK, domain_id: null, question: guess.question, rationale: null,
     supports: ids.map((id): Support => ({ kind: 'raw_content', id, of: ids.length })),
-    status: 'offered', offered_count: 1, last_offered_at: now.toISOString(), model_version: config.anthropic.writerModel,
+    status: 'offered', offered_count: 1, last_offered_at: now.toISOString(), model_version: config.anthropic.storyModel,
   }).select('id').single();
   if (error) throw new Error(`remember the guess: ${error.message}`);
   return (data as { id: string }).id;
