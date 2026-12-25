@@ -27,7 +27,7 @@ test('a thought must sound like one, a question must ask, a fact must rest on so
   assert.equal(l('craft', 'You have a disorder.'), 'clinical');
 });
 
-test('failed lines go back once with the reason, and a line that fails twice is cut', async () => {
+test('failed lines go back twice with the reason, and a line that still fails is cut', async () => {
   const prompts: string[] = [];
   const bad = line('open', 'fact', 'You sold two boxes.', [2]);
   const call = await writeCall(reading, {
@@ -35,11 +35,11 @@ test('failed lines go back once with the reason, and a line that fails twice is 
     writer: async (_s, u) => { prompts.push(u); return { data: { title: 'The number', lines: [bad, line('tension', 'think', 'I think the yes comes easier.')] }, usage }; },
     checker: async (_s, u) => ({ data: { lines: [{ i: 0, ok: false, why: 'one box' }, { i: 1, ok: true }] }, usage: (assert.match(u, /You sold two boxes/), usage) }),
   });
-  assert.equal(prompts.length, 2);
+  assert.equal(prompts.length, 3);
   assert.match(prompts[1]!, /CAN'T BE SAID\n- "You sold two boxes." \(not supported: one box\)/);
   assert.equal(callText(call!), 'I think the yes comes easier.');
-  assert.equal(call!.cut.length, 2);
-  assert.deepEqual(call!.usage.writer, { inputTokens: 4, outputTokens: 6 });
+  assert.equal(call!.cut.length, 3);
+  assert.deepEqual(call!.usage.writer, { inputTokens: 6, outputTokens: 9 });
 });
 
 test('a line the checker did not judge is not said', async () => {
@@ -98,4 +98,11 @@ test('the title comes from the final draft, and is plain when it is clinical or 
 test('still far too long after the rewrite: no call, so nobody pays to voice it', async () => {
   const lines = Array.from({ length: 60 }, () => line('tension', 'think', 'I think the yes comes easier than the number does on most days.'));
   assert.equal(await writeCall(reading, { asOf: '2026-10-20', writer: async () => ({ data: { title: 'T', lines }, usage }), checker: passAll }), null);
+});
+
+test('when the step is cut, what was said about the step goes with it', async () => {
+  const lines = [line('tension', 'think', 'I think the yes comes easier.'), line('next', 'suggest', 'Send the message on Tuesday.'), line('next', 'craft', 'That is the whole of it.')];
+  const failStep: StoryModel = async (_s, u) => ({ data: { lines: [...u.matchAll(/^(\d+)\. \[(.*)$/gm)].map((m) => ({ i: Number(m[1]), ok: !m[2]!.includes('Send the message'), why: 'no message in the evidence' })) }, usage });
+  const call = await writeCall(reading, { asOf: p.asOf, writer: async () => ({ data: { title: 'T', lines }, usage }), checker: failStep });
+  assert.equal(callText(call!), 'I think the yes comes easier.');
 });

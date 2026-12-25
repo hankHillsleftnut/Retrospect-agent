@@ -44,6 +44,10 @@ How it sounds:
 - Second person. Retro is "I". Contractions. Mostly short sentences, with a longer one when the thought needs it. One idea per sentence.
 - Follow HOW TO TALK TO THEM closely. It matters more than your own taste.
 - The ear holds very little. In the whole call use at most three numbers and three dates, and quote them at most three times. Say the rest as a person would: "most Saturdays", "back in the spring".
+- "Every", "each time", "only", "always" and "never" need every single case in the evidence. With two cases, say "twice".
+- You don't know what time they are hearing this, so never say "tonight", "this morning" or "earlier today". Name the day the step is for.
+- The step deals with the very thing the call opened on. If the call is about a message they haven't sent, the step sends it or lets it go for good.
+- The first sentence names its subject. No "it" or "the one" before they know what you mean.
 - Facts are there to earn the thought. After two of them, say what you make of it.
 - You only see what they wrote down or connected. Never turn a gap into a fact ("you only play a few times a year", "you never asked her"). Say "that I know of", or leave it out.
 - Each beat grows out of the one before it.
@@ -143,17 +147,20 @@ export async function writeCall(r: PersonReading, options: { asOf: string; name?
   add('writer', first.usage);
   let title = first.data?.title, lines = parse(first.data);
   let problems = await check(lines);
-  const much = tooMuch(lines);
-  if (problems.some(Boolean) || much.length) {
-    // One rewrite with the reasons, so a cut never leaves a hole in the story.
-    const again = await writer(WRITER_SYSTEM, `${prompt}\n\nYOUR DRAFT\n${JSON.stringify({ title: first.data?.title, lines: lines.map((l) => ({ beat: l.beat, stance: l.stance, text: l.text, because: l.supports.map((s) => s.n) })) })}\n\nTHESE LINES CAN'T BE SAID\n${lines.flatMap((l, i) => (problems[i] ? [`- "${l.text}" (${problems[i]})`] : [])).join('\n') || '- (none)'}${much.length ? `\n\nTOO MUCH FOR ONE LISTEN\n${much.map((m) => `- ${m}`).join('\n')}` : ''}\n\nReturn the whole call again. Fix or drop these so it still flows, and leave the good lines alone.`);
+  let much = tooMuch(lines);
+  // Two rewrites with the reasons, so a cut never leaves a hole in the story. The second is only for lines that still can't be said.
+  for (let round = 0; round < 2 && (problems.some(Boolean) || (round === 0 && much.length)); round++) {
+    const again = await writer(WRITER_SYSTEM, `${prompt}\n\nYOUR DRAFT\n${JSON.stringify({ title, lines: lines.map((l) => ({ beat: l.beat, stance: l.stance, text: l.text, because: l.supports.map((s) => s.n) })) })}\n\nTHESE LINES CAN'T BE SAID\n${lines.flatMap((l, i) => (problems[i] ? [`- "${l.text}" (${problems[i]})`] : [])).join('\n') || '- (none)'}${much.length ? `\n\nTOO MUCH FOR ONE LISTEN\n${much.map((m) => `- ${m}`).join('\n')}` : ''}\n\nReturn the whole call again. Fix or drop these so it still flows, and leave the good lines alone. The call still needs its one step.`);
     add('writer', again.usage);
     lines.forEach((l, i) => { if (problems[i]) cut.push({ text: l.text, why: problems[i]! }); });
     lines = parse(again.data);
     title = again.data?.title;
     problems = await check(lines);
+    much = tooMuch(lines);
   }
-  const kept = lines.filter((l, i) => { if (problems[i]) cut.push({ text: l.text, why: problems[i]! }); return !problems[i]; });
+  const passed = lines.filter((l, i) => { if (problems[i]) cut.push({ text: l.text, why: problems[i]! }); return !problems[i]; });
+  // Remarks about a step make no sense once the step itself is gone.
+  const kept = passed.some((l) => l.beat === 'next' && l.stance === 'suggest') ? passed : passed.filter((l) => l.beat !== 'next');
   if (!kept.some((l) => l.beat === 'tension' || l.beat === 'attention')) return null;
   kept.sort((a, b) => BEATS.indexOf(a.beat) - BEATS.indexOf(b.beat));
   const words = callText({ lines: kept }).split(/\s+/).filter(Boolean).length;
