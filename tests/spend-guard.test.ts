@@ -60,15 +60,18 @@ test('at the cap, it is refused, with a message a person can read', async () => 
   if (!d.allowed) assert.match(d.message, /Daily limit reached: \$8\.20 of \$8/);
 });
 
+/** These two are about one person's ceiling; the database here holds more than the one on everyone. */
+const PERSON_ONLY = { PROJECT_DAILY_SPEND_CAP_USD: '0' } as NodeJS.ProcessEnv;
+
 test('a cap of 0 turns the ceiling off', async () => {
   const userId = await insertUser(db);
   await run(userId, 'podcast', 50, hoursAgo(1));
-  assert.equal((await checkDailySpend(userId, { capUsd: 0, now: NOW })).allowed, true);
+  assert.equal((await checkDailySpend(userId, { capUsd: 0, now: NOW, env: PERSON_ONLY })).allowed, true);
 });
 
 test("one person's spending does not count against another", async () => {
   const heavy = await insertUser(db);
   const light = await insertUser(db);
   await run(heavy, 'podcast', 20, hoursAgo(1));
-  assert.equal((await checkDailySpend(light, { capUsd: 8, now: NOW })).allowed, true);
+  assert.equal((await checkDailySpend(light, { capUsd: 8, now: NOW, env: PERSON_ONLY })).allowed, true);
 });

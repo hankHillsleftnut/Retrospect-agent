@@ -177,3 +177,9 @@ if (process.env.SENTRY_DSN) {
 export function captureException(error: unknown, context?: Record<string, unknown>): void {
   Sentry.captureException(error, { extra: context });
 }
+
+/** Something the founder should see that is not a bug. A new `key` is a new issue, so the tracker emails about it. Never a person's words. */
+export function captureAlert(key: string[], message: string): void {
+  console.warn(`[alert] ${message}`);
+  Sentry.captureMessage(message, { level: 'warning', fingerprint: key });
+}
