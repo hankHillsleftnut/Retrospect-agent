@@ -13,7 +13,7 @@ import { freshDatabase, insertUser, type PGlite } from './support/fresh-database
 import { supabaseOnPglite } from './support/supabase-on-pglite';
 import { supabase } from '../src/db/supabase';
 import { config } from '../src/config';
-import { checkDailySpend, spendSince, projectSpendSince } from '../src/pipelines/spend-guard';
+import { checkDailySpend, spendSince, projectSpendSince, alertOnProjectSpend, projectCapUsd } from '../src/pipelines/spend-guard';
 import { recordSpend, usageLines } from '../src/pipelines/spend-ledger';
 import { makeConversationRouter } from '../src/routes/conversation';
 import { makeCorrectionsRouter } from '../src/routes/corrections';
@@ -224,11 +224,46 @@ test('the staging cap stops everyone in staging only', async () => {
     assert.equal(refused.capUsd, 3, 'the project cap, not the per-person one');
     assert.match(refused.message, /Staging limit reached/);
   }
-  // The same numbers outside staging, or with no staging cap set, refuse nobody.
+  // The staging figure means nothing in production, and staging with none set refuses nobody.
   assert.equal((await checkDailySpend(c, { capUsd: 15, now: NOW, env: { RETROSPECT_ENV: 'production', STAGING_DAILY_CAP_USD: '3' } })).allowed, true);
   assert.equal((await checkDailySpend(c, { capUsd: 15, now: NOW, env: { RETROSPECT_ENV: 'staging' } })).allowed, true);
   // Under the project cap, staging lets people through.
   assert.equal((await checkDailySpend(c, { capUsd: 15, now: NOW, env: { RETROSPECT_ENV: 'staging', STAGING_DAILY_CAP_USD: String(Math.ceil(project) + 50) } })).allowed, true);
+});
+
+test('outside staging everyone together stops at $50, or the figure set; 0 is none, a typo is $50', async () => {
+  assert.equal(projectCapUsd({}), 50);
+  assert.equal(projectCapUsd({ PROJECT_DAILY_SPEND_CAP_USD: '120' }), 120);
+  assert.equal(projectCapUsd({ PROJECT_DAILY_SPEND_CAP_USD: '0' }), 0);
+  assert.equal(projectCapUsd({ PROJECT_DAILY_SPEND_CAP_USD: 'fifty' }), 50);
+  assert.equal(projectCapUsd({ RETROSPECT_ENV: 'staging' }), 0);
+
+  const spender = await insertUser(db), other = await insertUser(db);
+  await trace(spender, 2);
+  const project = (await projectSpendSince(hoursAgo(24))).totalUsd;
+  const alerts: string[] = [];
+  const ask = (cap: number) => checkDailySpend(other, {
+    capUsd: 15, now: NOW, env: { RETROSPECT_ENV: 'production', PROJECT_DAILY_SPEND_CAP_USD: String(cap) }, alert: (_key, message) => { alerts.push(message); },
+  });
+  const refused = await ask(project);
+  assert.equal(refused.allowed, false);
+  if (!refused.allowed) {
+    assert.equal(refused.scope, 'project');
+    assert.match(refused.message, /^Daily limit reached: .* across everyone/);
+  }
+  assert.equal((await ask(project * 10)).allowed, true);
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0]!, /paused for everyone/);
+});
+
+test('one alert per level a day: 50%, 80%, 100%, and none on the way back down', () => {
+  const said: string[] = [];
+  const at = (usd: number, day: string) => alertOnProjectSpend(usd, 50, new Date(`${day}T12:00:00Z`), (_key, m) => { said.push(m.match(/passed (\d+)%/)?.[1] ?? 'stop'); });
+  for (const usd of [10, 25, 26, 41, 30, 50, 60, 41]) at(usd, '2031-01-01');
+  assert.deepEqual(said, ['50', '80', 'stop']);
+  at(45, '2031-01-02');
+  at(30, '2031-01-02');
+  assert.deepEqual(said, ['50', '80', 'stop', '80']);
 });
 
 test('a busy day of more than a thousand rows is summed in full', async () => {

@@ -13,14 +13,22 @@
  * spend_limited. Reads are never refused (founder rule): refusing to show
  * someone their own data would strand it.
  *
- * In staging (RETROSPECT_ENV=staging) STAGING_DAILY_CAP_USD adds a ceiling on
- * the whole project, so a test fleet cannot run up a bill either.
+ * There is also a ceiling on everyone together (founder, F386: "$50/day"),
+ * because a per-person one alone grows with the number of people: a hundred
+ * strangers at $15 each is $1,500 a day. PROJECT_DAILY_SPEND_CAP_USD changes
+ * it, 0 turns it off. Passing 50%, 80% and 100% of it each raise one alert a
+ * day. In staging STAGING_DAILY_CAP_USD is used instead, and unset means none.
+ *
+ * Not stopped by either ceiling, only counted: reading in a connected source
+ * (the integration worker) and the backend's own small calls (first-run
+ * replies, spoken lines), which have their own per-person limits.
  */
 
 import { supabase } from '../db/supabase';
 import { Tables } from '../db/tables';
 import { envInt } from '../services/token-budget';
 import { selectAll } from '../db/paged';
+import { captureAlert } from '../services/telemetry';
 
 /** Dollars per person per rolling 24 hours. USER_DAILY_SPEND_CAP_USD overrides; 0 turns the ceiling off. */
 export const DAILY_SPEND_CAP_USD = envInt('USER_DAILY_SPEND_CAP_USD', 15);
@@ -108,16 +116,43 @@ export async function spendSince(userId: string, since: string, db: typeof supab
   return { userId, since, ...(await readSources(since, db, userId)) };
 }
 
-/** Everyone's spending since `since`: the staging project cap. */
+/** Everyone's spending since `since`: the ceiling on everyone together. */
 export async function projectSpendSince(since: string, db: typeof supabase = supabase): Promise<{ since: string; byKind: Record<string, number>; totalUsd: number }> {
   return { since, ...(await readSources(since, db)) };
 }
 
-/** The project-wide ceiling, only in staging. 0 or unset means none. */
-export function stagingCapUsd(env: NodeJS.ProcessEnv = process.env): number {
-  if (env.RETROSPECT_ENV !== 'staging') return 0;
-  const raw = Number(env.STAGING_DAILY_CAP_USD ?? '');
-  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+/** Dollars for everyone together per rolling 24 hours, outside staging (F386, 16 Nov). */
+export const DEFAULT_PROJECT_CAP_USD = 50;
+
+/** The ceiling on everyone together; 0 means none. A value that is not a number is a typo, and gets the default. */
+export function projectCapUsd(env: NodeJS.ProcessEnv = process.env): number {
+  if (env.RETROSPECT_ENV === 'staging') {
+    const raw = Number(env.STAGING_DAILY_CAP_USD ?? '');
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  }
+  const set = env.PROJECT_DAILY_SPEND_CAP_USD?.trim();
+  if (!set) return DEFAULT_PROJECT_CAP_USD;
+  const raw = Number(set);
+  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_PROJECT_CAP_USD;
+}
+
+const ALERT_AT = [100, 80, 50] as const;
+const alerted = new Set<string>();
+
+/** One alert per level per UTC day (per process), so a busy hour is one message and not hundreds. */
+export function alertOnProjectSpend(totalUsd: number, capUsd: number, now: Date, alert: typeof captureAlert = captureAlert): void {
+  const percent = ALERT_AT.find((p) => totalUsd >= (capUsd * p) / 100);
+  if (percent === undefined) return;
+  const day = now.toISOString().slice(0, 10);
+  const key = `${day}:${percent}`;
+  if (alerted.has(key)) return;
+  for (const old of alerted) if (!old.startsWith(day)) alerted.delete(old);
+  // The lower levels are passed too: falling back under 80% must not send "50%" as if it were news.
+  for (const p of ALERT_AT) if (p <= percent) alerted.add(`${day}:${p}`);
+  const spent = `$${totalUsd.toFixed(2)} of $${capUsd} in the last 24 hours`;
+  alert(['project-spend', key], percent === 100
+    ? `Daily spend limit reached: ${spent}. New replies, briefs and episodes are paused for everyone.`
+    : `Spend passed ${percent}% of the daily limit: ${spent}.`);
 }
 
 export type SpendDecision =
@@ -127,7 +162,7 @@ export type SpendDecision =
 /** May this person start something expensive now? */
 export async function checkDailySpend(
   userId: string,
-  options: { capUsd?: number; now?: Date; db?: typeof supabase; env?: NodeJS.ProcessEnv } = {},
+  options: { capUsd?: number; now?: Date; db?: typeof supabase; env?: NodeJS.ProcessEnv; alert?: typeof captureAlert } = {},
 ): Promise<SpendDecision> {
   const capUsd = options.capUsd ?? DAILY_SPEND_CAP_USD;
   const since = new Date((options.now ?? new Date()).getTime() - 24 * 60 * 60 * 1000).toISOString();
@@ -141,9 +176,12 @@ export async function checkDailySpend(
       message: `Daily limit reached: $${totalUsd.toFixed(2)} of $${capUsd} in the last 24 hours. Try again tomorrow.`,
     };
   }
-  const projectCap = stagingCapUsd(options.env);
+  const env = options.env ?? process.env;
+  const projectCap = projectCapUsd(env);
   if (projectCap > 0) {
     const project = await projectSpendSince(since, options.db);
+    const staging = env.RETROSPECT_ENV === 'staging';
+    if (!staging) alertOnProjectSpend(project.totalUsd, projectCap, options.now ?? new Date(), options.alert);
     if (project.totalUsd >= projectCap) {
       // The figures are the project's: that is the ceiling that was hit.
       return {
@@ -151,7 +189,7 @@ export async function checkDailySpend(
         spentUsd: project.totalUsd,
         capUsd: projectCap,
         scope: 'project',
-        message: `Staging limit reached: $${project.totalUsd.toFixed(2)} of $${projectCap} across everyone in the last 24 hours.`,
+        message: `${staging ? 'Staging' : 'Daily'} limit reached: $${project.totalUsd.toFixed(2)} of $${projectCap} across everyone in the last 24 hours.`,
       };
     }
   }
